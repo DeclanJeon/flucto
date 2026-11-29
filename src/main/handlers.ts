@@ -18,6 +18,11 @@ import { getStoredDownloadSettings, getStoredUpdateSettings, isUpdateSettings, s
 import { runMediaDownload } from './services/mediaDownload.js';
 import { createPlatformRegistry } from './platforms/createRegistry.js';
 import { fetchRepoStarCount, isRepoStarred, starRepo } from './services/githubStar.js';
+import {
+  assertValidCodexBinaryPath,
+  encodeGitHubTokenStrict,
+  handleTrustedIpc,
+} from './security/ipcGuard.js';
 import type { AppUpdateEvent, GitHubStarResult, GitHubStarState, NetworkStatusEvent } from '../shared/types.js';
 
 const NETWORK_STATUS_CHANNEL = 'network-status-change';
@@ -25,8 +30,8 @@ const APP_UPDATE_CHANNEL = 'app-update-event';
 const FLUCTO_REPO = { owner: 'DeclanJeon', repo: 'flucto' } as const;
 const PLAIN_TOKEN_PREFIX = 'plain:';
 
-// Token storage: safeStorage (OS keychain) when available, otherwise a
-// `plain:`-prefixed plaintext fallback in the local settings file.
+// Token storage uses OS keychain encryption via safeStorage. Legacy `plain:` entries
+// from older builds are still readable until cleared, but new saves refuse plaintext.
 const decodeGitHubToken = (): string | null => {
   const stored = settingsStore.get('githubTokenCipher');
   if (!stored) return null;
@@ -39,19 +44,7 @@ const decodeGitHubToken = (): string | null => {
   }
 };
 
-const encodeGitHubToken = (token: string): string => {
-  try {
-    if (safeStorage.isEncryptionAvailable()) {
-      return safeStorage.encryptString(token).toString('base64');
-    }
-  } catch {
-    // Fall through to the plaintext marker.
-  }
-  return `${PLAIN_TOKEN_PREFIX}${token}`;
-};
-
-ipcMain.handle('get-codex-vision-settings', (event) => {
-  assertTrustedRenderer(event);
+handleTrustedIpc('get-codex-vision-settings', () => {
   const value = settingsStore.get('codexVision');
   return {
     modelID: value && typeof value.modelID === 'string' ? value.modelID : '',
@@ -59,22 +52,28 @@ ipcMain.handle('get-codex-vision-settings', (event) => {
   };
 });
 
-ipcMain.handle('save-codex-vision-settings', (event, raw: unknown): void => {
-  assertTrustedRenderer(event);
+handleTrustedIpc('pick-codex-binary', async () => {
+  const result = await dialog.showOpenDialog({
+    title: 'Select Codex CLI executable',
+    properties: ['openFile'],
+  });
+  if (result.canceled || !result.filePaths[0]) return null;
+  return assertValidCodexBinaryPath(result.filePaths[0]);
+});
+
+handleTrustedIpc('save-codex-vision-settings', (_event, raw: unknown): void => {
   if (!raw || typeof raw !== 'object') throw new Error('Invalid Codex vision settings.');
   const value = raw as Record<string, unknown>;
   const modelID = typeof value.modelID === 'string' ? value.modelID.trim() : '';
-  const binaryPath = typeof value.binaryPath === 'string' ? value.binaryPath.trim() : '';
+  const binaryPath = assertValidCodexBinaryPath(value.binaryPath);
   if (!modelID || !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$/.test(modelID)) throw new Error('Select an image-capable Codex model.');
-  if (binaryPath.length > 4096 || /[\0\r\n]/.test(binaryPath)) throw new Error('Codex CLI path is invalid.');
   settingsStore.set('codexVision', { modelID, binaryPath });
 });
 
-ipcMain.handle('list-codex-vision-models', async (event, rawPath?: unknown) => {
-  assertTrustedRenderer(event);
+handleTrustedIpc('list-codex-vision-models', async (_event, rawPath?: unknown) => {
   const stored = settingsStore.get('codexVision');
-  const binaryPath = typeof rawPath === 'string' ? rawPath.trim() : stored?.binaryPath ?? '';
-  if (binaryPath.length > 4096 || /[\0\r\n]/.test(binaryPath)) throw new Error('Codex CLI path is invalid.');
+  const candidate = typeof rawPath === 'string' ? rawPath : stored?.binaryPath ?? '';
+  const binaryPath = assertValidCodexBinaryPath(candidate);
   return listCodexVisionModels(binaryPath ? { binaryPath } : {});
 });
 
@@ -82,46 +81,31 @@ const CRAFT_ANALYSIS_PROGRESS_CHANNEL = 'craft-analysis-progress';
 let pickedVideoPath: string | null = null;
 let pickedCraftDir: string | null = null;
 let pickedOutputBaseDir: string | null = null;
-const assertTrustedRenderer = (event: { senderFrame?: { url?: string } | null }): void => {
-  const rawUrl = event.senderFrame?.url;
-  if (!rawUrl) throw new Error('Untrusted IPC sender.');
-  let url: URL;
-  try { url = new URL(rawUrl); } catch { throw new Error('Untrusted IPC sender.'); }
-  const trusted = url.protocol === 'file:' || (
-    url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname) && url.port === '5173'
-  );
-  if (!trusted) throw new Error('Untrusted IPC sender.');
-};
-ipcMain.handle('pick-analysis-video', async (event) => {
-  assertTrustedRenderer(event);
+handleTrustedIpc('pick-analysis-video', async () => {
   const result = await dialog.showOpenDialog({ properties: ['openFile'], filters: [{ name: 'Video', extensions: ['mp4', 'mov', 'mkv', 'webm', 'm4v', 'avi'] }] });
   pickedVideoPath = result.canceled ? null : result.filePaths[0] ?? null;
   return pickedVideoPath;
 });
-ipcMain.handle('pick-analysis-craft-directory', async (event) => {
-  assertTrustedRenderer(event);
+handleTrustedIpc('pick-analysis-craft-directory', async () => {
   const result = await dialog.showOpenDialog({ properties: ['openDirectory'] });
   pickedCraftDir = result.canceled ? null : result.filePaths[0] ?? null;
   return pickedCraftDir;
 });
 const defaultAnalysisOutputDirectory = (): string => path.join(app.getPath('documents'), 'flucto');
-ipcMain.handle('get-default-analysis-output-directory', (event) => {
-  assertTrustedRenderer(event);
+handleTrustedIpc('get-default-analysis-output-directory', () => {
   const outputDir = defaultAnalysisOutputDirectory();
   fs.mkdirSync(outputDir, { recursive: true });
   pickedOutputBaseDir = outputDir;
   return outputDir;
 });
-ipcMain.handle('pick-analysis-output-directory', async (event) => {
-  assertTrustedRenderer(event);
+handleTrustedIpc('pick-analysis-output-directory', async () => {
   const defaultPath = pickedOutputBaseDir ?? defaultAnalysisOutputDirectory();
   fs.mkdirSync(defaultPath, { recursive: true });
   const result = await dialog.showOpenDialog({ defaultPath, properties: ['openDirectory', 'createDirectory'] });
   if (!result.canceled) pickedOutputBaseDir = result.filePaths[0] ?? pickedOutputBaseDir;
   return result.canceled ? null : pickedOutputBaseDir;
 });
-ipcMain.handle('start-craft-analysis', async (event, raw: unknown) => {
-  assertTrustedRenderer(event);
+handleTrustedIpc('start-craft-analysis', async (event, raw: unknown) => {
   if (!raw || typeof raw !== 'object') throw new Error('Invalid analysis request.');
   const value = raw as Record<string, unknown>;
   if ((typeof value.videoPath !== 'string' && typeof value.videoUrl !== 'string') || typeof value.craftDir !== 'string' || typeof value.outputBaseDir !== 'string') throw new Error('Select a video or enter a supported URL, craft taxonomy folder, and output folder.');
@@ -203,24 +187,22 @@ ipcMain.handle('start-craft-analysis', async (event, raw: unknown) => {
     });
 });
 
-ipcMain.handle('get-github-star-state', async (): Promise<GitHubStarState> => {
+handleTrustedIpc('get-github-star-state', async (): Promise<GitHubStarState> => {
   const token = decodeGitHubToken();
   const starCount = await fetchRepoStarCount(FLUCTO_REPO);
   const starred = token ? await isRepoStarred(FLUCTO_REPO, token) : null;
   return { hasToken: Boolean(token), starred, starCount };
 });
 
-ipcMain.handle('save-github-token', (_event, token: unknown): void => {
-  const trimmed = typeof token === 'string' ? token.trim() : '';
-  if (!trimmed) {
-    settingsStore.set('githubTokenCipher', '');
-    return;
+handleTrustedIpc('save-github-token', (_event, token: unknown): void => {
+  const encoded = encodeGitHubTokenStrict(token, safeStorage);
+  settingsStore.set('githubTokenCipher', encoded);
+  if (encoded) {
+    logger.info('GitHub token saved for repo starring.');
   }
-  settingsStore.set('githubTokenCipher', encodeGitHubToken(trimmed));
-  logger.info('GitHub token saved for repo starring.');
 });
 
-ipcMain.handle('star-flucto-repo', async (): Promise<GitHubStarResult> => {
+handleTrustedIpc('star-flucto-repo', async (): Promise<GitHubStarResult> => {
   const token = decodeGitHubToken();
   if (!token) {
     return { starred: false, message: 'No GitHub token is configured. Add one for one-click starring.' };
@@ -260,11 +242,11 @@ onAppUpdateEvent((event) => {
   emitAppUpdate(event);
 });
 
-ipcMain.handle('get-update-settings', () => {
+handleTrustedIpc('get-update-settings', () => {
   return getStoredUpdateSettings();
 });
 
-ipcMain.handle('save-update-settings', (_event, settings: unknown): void => {
+handleTrustedIpc('save-update-settings', (_event, settings: unknown): void => {
   if (!isUpdateSettings(settings)) {
     throw new Error('Invalid update settings payload');
   }
@@ -272,23 +254,23 @@ ipcMain.handle('save-update-settings', (_event, settings: unknown): void => {
   settingsStore.set('updateSettings', settings);
 });
 
-ipcMain.handle('get-app-update-state', () => {
+handleTrustedIpc('get-app-update-state', () => {
   return getCurrentAppUpdateEvent();
 });
 
-ipcMain.handle('check-app-updates', async (_event, force?: boolean) => {
+handleTrustedIpc('check-app-updates', async (_event, force?: boolean) => {
   await checkForAppUpdates(Boolean(force));
 });
 
-ipcMain.handle('download-app-update', async () => {
+handleTrustedIpc('download-app-update', async () => {
   await downloadAppUpdate();
 });
 
-ipcMain.handle('install-app-update', async () => {
+handleTrustedIpc('install-app-update', async () => {
   await installDownloadedAppUpdate();
 });
 
-ipcMain.handle('check-binary-updates', async () => {
+handleTrustedIpc('check-binary-updates', async () => {
   try {
     const ytDlpPath = getBinaryPath('yt-dlp');
     const ffmpegPath = getBinaryPath('ffmpeg');

@@ -425,6 +425,7 @@ export interface IElectronAPI {
   getCodexVisionSettings: () => Promise<CodexVisionSettings>;
   saveCodexVisionSettings: (settings: CodexVisionSettings) => Promise<void>;
   listCodexVisionModels: (binaryPath?: string) => Promise<CodexVisionModel[]>;
+  pickCodexBinary?: () => Promise<string | null>;
   pickAnalysisVideo: () => Promise<string | null>;
   pickAnalysisCraftDirectory: () => Promise<string | null>;
   getDefaultAnalysisOutputDirectory: () => Promise<string>;

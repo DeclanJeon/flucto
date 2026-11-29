@@ -1,4 +1,5 @@
-import { clipboard, dialog, ipcMain } from 'electron';
+import { clipboard, dialog } from 'electron';
+import path from 'path';
 import { config } from '../config.js';
 import { appendHistoryEntry } from '../historyStore.js';
 import { logger } from '../logger.js';
@@ -13,7 +14,10 @@ import {
   normalizeTranscriptSettings,
 } from '../services/transcriptMarkdown.js';
 import { checkAndRefreshBinaries } from '../services/binaryRefresh.js';
+import { assertValidTranscriptNetwork, handleTrustedIpc } from '../security/ipcGuard.js';
 import { TranscriptError, toTranscriptError } from './transcriptError.js';
+
+let pickedCookiesPath: string | null = null;
 
 const TRANSCRIPT_PROGRESS_CHANNEL = 'transcript-progress';
 const TRANSCRIPT_BATCH_CONCURRENCY = 2;
@@ -64,7 +68,7 @@ const transcriptConversionDeps = (sender: Electron.WebContents) => ({
   refreshYtDlp: refreshTranscriptYtDlp,
 });
 
-ipcMain.handle('get-transcript-languages', async (_event, url: string) => {
+handleTrustedIpc('get-transcript-languages', async (_event, url: string) => {
   try {
     return await listTranscriptLanguages(url, getTranscriptBinaries(), getTranscriptNetwork());
   } catch (error: unknown) {
@@ -73,25 +77,36 @@ ipcMain.handle('get-transcript-languages', async (_event, url: string) => {
   }
 });
 
-ipcMain.handle('get-transcript-settings', () => {
+handleTrustedIpc('get-transcript-settings', () => {
   return getStoredTranscriptSettings();
 });
 
-ipcMain.handle('set-transcript-settings', (_event, settings: TranscriptSettings) => {
-  settingsStore.set('transcriptSettings', normalizeTranscriptSettings(settings, getStoredTranscriptSettings()));
+handleTrustedIpc('set-transcript-settings', (_event, settings: TranscriptSettings) => {
+  const current = getStoredTranscriptSettings();
+  const allowedCookies = new Set<string>();
+  if (pickedCookiesPath) allowedCookies.add(path.resolve(pickedCookiesPath));
+  if (current.network?.cookiesPath) allowedCookies.add(path.resolve(current.network.cookiesPath));
+  const validatedNetwork = settings?.network === undefined
+    ? current.network ?? null
+    : assertValidTranscriptNetwork(settings.network, allowedCookies);
+  settingsStore.set(
+    'transcriptSettings',
+    normalizeTranscriptSettings({ ...settings, network: validatedNetwork }, current),
+  );
 });
 
-ipcMain.handle('pick-cookies-file', async () => {
+handleTrustedIpc('pick-cookies-file', async () => {
   const result = await dialog.showOpenDialog({
     title: 'Select cookies.txt',
     properties: ['openFile'],
     filters: [{ name: 'Cookies file', extensions: ['txt'] }],
   });
   if (result.canceled || result.filePaths.length === 0) return null;
-  return result.filePaths[0];
+  pickedCookiesPath = path.resolve(result.filePaths[0]);
+  return pickedCookiesPath;
 });
 
-ipcMain.handle('convert-transcript-to-markdown', async (event, request: TranscriptRequest) => {
+handleTrustedIpc('convert-transcript-to-markdown', async (event, request: TranscriptRequest) => {
   const response = await convertTranscriptToMarkdown(request, transcriptConversionDeps(event.sender));
 
   if (!response.success) {
@@ -105,7 +120,7 @@ ipcMain.handle('convert-transcript-to-markdown', async (event, request: Transcri
   return response;
 });
 
-ipcMain.handle('convert-multiple-transcripts-to-markdown', async (event, requests: TranscriptRequest[]): Promise<TranscriptBatchSummary> => {
+handleTrustedIpc('convert-multiple-transcripts-to-markdown', async (event, requests: TranscriptRequest[]): Promise<TranscriptBatchSummary> => {
   return convertMultipleTranscriptsToMarkdown(
     requests,
     transcriptConversionDeps(event.sender),

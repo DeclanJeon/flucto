@@ -43,13 +43,63 @@ const networkOf = (settings: TranscriptSettingsType): TranscriptNetworkSettings 
 export const TranscriptSettings: React.FC<TranscriptSettingsProps> = ({ settings, onSettingsChange, previewUrl }) => {
   const [showNetwork, setShowNetwork] = useState(false);
   const [languageHint, setLanguageHint] = useState<string | null>(null);
+  const network = networkOf(settings);
+  const [syncedProxy, setSyncedProxy] = useState(network.proxy ?? '');
+  const [proxyDraft, setProxyDraft] = useState(network.proxy ?? '');
+  const [syncedImpersonate, setSyncedImpersonate] = useState(network.impersonate ?? '');
+  const [impersonateDraft, setImpersonateDraft] = useState(network.impersonate ?? '');
+  const [networkError, setNetworkError] = useState<string | null>(null);
+
+  if (syncedProxy !== (network.proxy ?? '')) {
+    setSyncedProxy(network.proxy ?? '');
+    setProxyDraft(network.proxy ?? '');
+  }
+  if (syncedImpersonate !== (network.impersonate ?? '')) {
+    setSyncedImpersonate(network.impersonate ?? '');
+    setImpersonateDraft(network.impersonate ?? '');
+  }
 
   const update = (patch: Partial<TranscriptSettingsType>) => {
     onSettingsChange({ ...settings, ...patch });
   };
 
   const updateNetwork = (patch: Partial<TranscriptNetworkSettings>) => {
+    setNetworkError(null);
     onSettingsChange({ ...settings, network: { ...networkOf(settings), ...patch } });
+  };
+
+  const commitProxyDraft = () => {
+    const trimmed = proxyDraft.trim();
+    if (trimmed) {
+      try {
+        const parsed = new URL(trimmed);
+        if (!['http:', 'https:', 'socks4:', 'socks5:', 'socks5h:'].includes(parsed.protocol)) {
+          setNetworkError('Proxy must use http, https, socks4, socks5, or socks5h.');
+          return;
+        }
+      } catch {
+        setNetworkError('Proxy must be a valid URL (e.g. http://127.0.0.1:8080 or socks5://...).');
+        return;
+      }
+    }
+    if ((network.proxy ?? '') !== trimmed) {
+      updateNetwork({ proxy: trimmed || null });
+    } else {
+      setNetworkError(null);
+    }
+  };
+
+  const commitImpersonateDraft = () => {
+    const trimmed = impersonateDraft.trim();
+    if (trimmed && !/^[A-Za-z0-9._:-]{1,64}$/.test(trimmed)) {
+      setNetworkError('Impersonate target may only contain letters, numbers, dots, hyphens, colons, or underscores.');
+      return;
+    }
+    if ((network.impersonate ?? '') !== trimmed) {
+      updateNetwork({ impersonate: trimmed || null });
+    } else {
+      setNetworkError(null);
+    }
   };
 
   const handleLanguageChange = async (value: string) => {
@@ -76,13 +126,13 @@ export const TranscriptSettings: React.FC<TranscriptSettingsProps> = ({ settings
   const handlePickCookiesFile = async () => {
     try {
       const path = await window.api.pickCookiesFile();
-      updateNetwork({ cookiesPath: path });
+      if (path !== null) {
+        updateNetwork({ cookiesPath: path });
+      }
     } catch {
       // Dialog failures leave the current value untouched.
     }
   };
-
-  const network = networkOf(settings);
 
   return (
     <div className="rounded-2xl border border-white/10 bg-[#1c1c1e]/85 p-4 text-sm text-gray-300">
@@ -178,10 +228,10 @@ export const TranscriptSettings: React.FC<TranscriptSettingsProps> = ({ settings
             <div className="flex gap-2">
               <input
                 type="text"
+                readOnly
                 value={network.cookiesPath ?? ''}
                 placeholder="Select a Netscape cookies.txt file"
-                onChange={(event) => updateNetwork({ cookiesPath: event.target.value || null })}
-                className="w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-gray-200 outline-none focus:border-blue-500/60"
+                className="w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-gray-200 outline-none"
               />
               <button
                 type="button"
@@ -190,6 +240,15 @@ export const TranscriptSettings: React.FC<TranscriptSettingsProps> = ({ settings
               >
                 Browse
               </button>
+              {network.cookiesPath && (
+                <button
+                  type="button"
+                  onClick={() => updateNetwork({ cookiesPath: null })}
+                  className="shrink-0 rounded-xl border border-white/10 bg-black/40 px-3 py-2 text-gray-400 hover:border-red-400/60 hover:text-red-300"
+                >
+                  Clear
+                </button>
+              )}
             </div>
           </label>
 
@@ -213,24 +272,47 @@ export const TranscriptSettings: React.FC<TranscriptSettingsProps> = ({ settings
             <span className="flex items-center gap-2 text-xs uppercase tracking-wide text-gray-500">
               <Globe size={13} /> Proxy
             </span>
-            <input
-              type="text"
-              value={network.proxy ?? ''}
-              placeholder="http://127.0.0.1:8080 or socks5://..."
-              onChange={(event) => updateNetwork({ proxy: event.target.value || null })}
-              className="w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-gray-200 outline-none focus:border-blue-500/60"
-            />
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={proxyDraft}
+                placeholder="http://127.0.0.1:8080 or socks5://..."
+                onChange={(event) => setProxyDraft(event.target.value)}
+                onBlur={commitProxyDraft}
+                onKeyDown={(event) => { if (event.key === 'Enter') commitProxyDraft(); }}
+                className="w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-gray-200 outline-none focus:border-blue-500/60"
+              />
+              <button
+                type="button"
+                onClick={commitProxyDraft}
+                className="shrink-0 rounded-xl border border-white/10 bg-black/40 px-3 py-2 text-gray-200 hover:border-blue-500/60"
+              >
+                Apply
+              </button>
+            </div>
           </label>
 
           <label className="space-y-2">
             <span className="text-xs uppercase tracking-wide text-gray-500">Impersonate (optional)</span>
-            <input
-              type="text"
-              value={network.impersonate ?? ''}
-              placeholder="e.g. chrome"
-              onChange={(event) => updateNetwork({ impersonate: event.target.value || null })}
-              className="w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-gray-200 outline-none focus:border-blue-500/60"
-            />
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={impersonateDraft}
+                placeholder="e.g. chrome"
+                onChange={(event) => setImpersonateDraft(event.target.value)}
+                onBlur={commitImpersonateDraft}
+                onKeyDown={(event) => { if (event.key === 'Enter') commitImpersonateDraft(); }}
+                className="w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-gray-200 outline-none focus:border-blue-500/60"
+              />
+              <button
+                type="button"
+                onClick={commitImpersonateDraft}
+                className="shrink-0 rounded-xl border border-white/10 bg-black/40 px-3 py-2 text-gray-200 hover:border-blue-500/60"
+              >
+                Apply
+              </button>
+            </div>
+            {networkError && <p role="alert" className="text-xs text-red-400">{networkError}</p>}
             <p className="text-xs text-gray-500">
               Values left empty fall back to FLUCTO_* environment variables.
             </p>
