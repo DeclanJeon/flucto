@@ -2,9 +2,11 @@ import crypto from 'crypto';
 import { pipeline } from 'stream/promises';
 import fs from 'fs';
 import path from 'path';
-import { Readable } from 'stream';
+import { Readable, Transform } from 'stream';
 import type { ReadableStream as WebReadableStream } from 'stream/web';
 import type { GitHubReleaseAsset, GitHubReleaseInfo } from './githubRelease.js';
+
+const MAX_RELEASE_ASSET_BYTES = 512 * 1024 * 1024;
 
 export interface ReleaseDownloadProgress {
   percent: number;
@@ -18,6 +20,8 @@ export interface ReleaseDownloadOptions {
   asset: GitHubReleaseAsset;
   outputDir: string;
   onProgress?: (progress: ReleaseDownloadProgress) => void;
+  fetchImpl?: typeof fetch;
+  maxBytes?: number;
 }
 
 export interface ReleaseDownloadResult {
@@ -72,57 +76,85 @@ export const findChecksumAsset = (release: GitHubReleaseInfo): GitHubReleaseAsse
  * and are renamed atomically after verification, and all partial state is removed on
  * failure so a bad download never leaves an executable update behind.
  */
+const assertSafeAssetName = (name: string): string => {
+  if (!name || name === '.' || name === '..' || name.includes('/') || name.includes('\\') || name.includes('\0') || path.basename(name) !== name) {
+    throw new Error(`Invalid release asset name: ${name}`);
+  }
+  return name;
+};
+
 export const downloadReleaseAsset = async (options: ReleaseDownloadOptions): Promise<ReleaseDownloadResult> => {
   const { release, asset } = options;
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const maxBytes = options.maxBytes ?? MAX_RELEASE_ASSET_BYTES;
+  const safeAssetName = assertSafeAssetName(asset.name);
   const outputDir = path.resolve(options.outputDir);
 
   const checksumAsset = findChecksumAsset(release);
   if (!checksumAsset) {
     throw new Error(`Release ${release.tagName} has no checksum manifest; refusing to publish an unverified download.`);
   }
-  const checksumResponse = await fetch(checksumAsset.url, { headers: { 'user-agent': USER_AGENT } });
+  const checksumResponse = await fetchImpl(checksumAsset.url, {
+    headers: { 'user-agent': USER_AGENT },
+    signal: AbortSignal.timeout(30_000),
+  });
   if (!checksumResponse.ok) {
     throw new Error(`Checksum manifest download failed: HTTP ${checksumResponse.status}`);
   }
   const manifest = parseChecksumManifest(await checksumResponse.text());
-  const expected = manifest.entries.get(asset.name);
+  const expected = manifest.entries.get(safeAssetName);
   if (!expected) {
-    throw new Error(`Checksum manifest does not include ${asset.name}`);
+    throw new Error(`Checksum manifest does not include ${safeAssetName}`);
   }
 
   await fs.promises.mkdir(outputDir, { recursive: true });
-  const finalPath = path.join(outputDir, asset.name);
+  const finalPath = path.join(outputDir, safeAssetName);
   // Temp dir sits inside outputDir so the publish rename stays on one volume.
   const tempDir = await fs.promises.mkdtemp(path.join(outputDir, '.flucto-dl-'));
-  const tempPath = path.join(tempDir, asset.name);
+  const tempPath = path.join(tempDir, safeAssetName);
 
   try {
-    const response = await fetch(asset.url, { headers: { 'user-agent': USER_AGENT } });
+    const response = await fetchImpl(asset.url, {
+      headers: { 'user-agent': USER_AGENT },
+      signal: AbortSignal.timeout(300_000),
+    });
     if (!response.ok) throw new Error(`Download failed: HTTP ${response.status} for ${asset.url}`);
-    const total = Number(response.headers.get('content-length')) || asset.size || 0;
+    if (!response.body) throw new Error(`Download response has no body for ${asset.url}`);
+    const contentLength = Number(response.headers.get('content-length'));
+    if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+      throw new Error(`Release asset ${safeAssetName} exceeds size limit (${maxBytes} bytes).`);
+    }
+    const total = contentLength || asset.size || 0;
     const source = Readable.fromWeb(response.body as WebReadableStream);
     const writer = fs.createWriteStream(tempPath);
 
     const startedAt = Date.now();
     let transferred = 0;
-    if (options.onProgress) {
-      source.on('data', (chunk: Buffer | string) => {
+    const limiter = new Transform({
+      transform(chunk: Buffer, _encoding, callback) {
         transferred += chunk.length;
-        const elapsedSeconds = Math.max((Date.now() - startedAt) / 1000, 0.001);
-        options.onProgress?.({
-          percent: total > 0 ? Math.min(100, (transferred / total) * 100) : 0,
-          bytesPerSecond: transferred / elapsedSeconds,
-          transferred,
-          total,
-        });
-      });
-    }
+        if (transferred > maxBytes) {
+          callback(new Error(`Release asset ${safeAssetName} exceeds size limit (${maxBytes} bytes).`));
+          return;
+        }
+        if (options.onProgress) {
+          const elapsedSeconds = Math.max((Date.now() - startedAt) / 1000, 0.001);
+          options.onProgress({
+            percent: total > 0 ? Math.min(100, (transferred / total) * 100) : 0,
+            bytesPerSecond: transferred / elapsedSeconds,
+            transferred,
+            total,
+          });
+        }
+        callback(null, chunk);
+      },
+    });
 
-    await pipeline(source, writer);
+    await pipeline(source, limiter, writer);
 
     const actual = await sha256File(tempPath);
     if (actual !== expected) {
-      throw new Error(`Checksum verification failed for ${asset.name}: expected ${expected}, got ${actual}`);
+      throw new Error(`Checksum verification failed for ${safeAssetName}: expected ${expected}, got ${actual}`);
     }
 
     await fs.promises.rename(tempPath, finalPath);

@@ -1,5 +1,5 @@
 import { execa } from '../spawn.js';
-import { hostMatches } from '../security/urlGuard.js';
+import { assertSafeHttpUrl, hostMatches } from '../security/urlGuard.js';
 
 export type YtDlpMetadata = Record<string, unknown>;
 
@@ -137,16 +137,18 @@ export const parseLastJsonObjectFromStdout = (stdout: string): YtDlpMetadata => 
 };
 
 export const runYtDlpJson = async (url: string, extraArgs: string[], ytDlpPath: string): Promise<YtDlpMetadata> => {
-  const referer = getRefererForUrl(url);
+  const safeUrl = assertSafeHttpUrl(url, 'Media URL');
+  const referer = getRefererForUrl(safeUrl);
   const result = await execa(
     ytDlpPath,
     [
-      url,
       '--dump-json',
       '--no-warnings',
       ...(referer ? ['--add-header', `referer:${referer}`] : []),
-      ...getCommonYtDlpArgs(url),
+      ...getCommonYtDlpArgs(safeUrl),
       ...extraArgs,
+      '--',
+      safeUrl,
     ],
     { reject: false },
   );

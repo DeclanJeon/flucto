@@ -3,7 +3,7 @@ import { execa } from '../spawn.js';
 import { getCommonYtDlpArgs, getRefererForUrl, parseJsonLines, parseLastJsonObjectFromStdout, type YtDlpMetadata } from '../media/ytDlp.js';
 import { createPlatformRegistry } from '../platforms/index.js';
 import type { BinaryResolver } from './binaryResolver.js';
-import { hostMatches } from '../security/urlGuard.js';
+import { assertSafeHttpUrl, hostMatches } from '../security/urlGuard.js';
 
 const registry = createPlatformRegistry();
 
@@ -49,41 +49,40 @@ export const extractBestThumbnail = (info: YtDlpMetadata): string | null => {
 };
 
 export const getMediaInfo = async (url: string, binaries: BinaryResolver): Promise<VideoInfo> => {
+  const safeUrl = assertSafeHttpUrl(url, 'Media URL');
   // Check if a custom adapter handles this URL (e.g. Threads)
-  const adapter = registry.resolve(url);
+  const adapter = registry.resolve(safeUrl);
   if (adapter) {
-    const strategy = adapter.getStrategy(url);
+    const strategy = adapter.getStrategy(safeUrl);
     if ((strategy === 'custom-api' || strategy === 'browser') && adapter.extractInfo) {
-      return adapter.extractInfo(url);
+      return adapter.extractInfo(safeUrl);
     }
   }
 
 
-  const referer = getRefererForUrl(url) ?? '';
+  const referer = getRefererForUrl(safeUrl) ?? '';
 
   const tryFetch = async (retryCount = 0): Promise<YtDlpMetadata> => {
     const args = [
-      url,
       '--dump-json',
       '--no-warnings',
       '--no-playlist',
       '--ignore-errors',
       '--compat-options',
       'no-youtube-unavailable-videos',
-      '--compat-options',
-      'no-youtube-unavailable-videos',
       ...(referer ? ['--add-header', `referer:${referer}`] : []),
-      ...getCommonYtDlpArgs(url),
+      ...getCommonYtDlpArgs(safeUrl),
     ];
 
-    if (hostMatches(url, ['x.com', 'twitter.com']) && retryCount > 0) {
+    if (hostMatches(safeUrl, ['x.com', 'twitter.com']) && retryCount > 0) {
       args.push('--extractor-args', 'twitter:api=graph');
     }
+    args.push('--', safeUrl);
 
     const result = await execa(binaries.ytDlpPath, args, { reject: false });
 
     if (result.failed && !result.stdout.trim()) {
-      if (hostMatches(url, ['x.com', 'twitter.com']) && retryCount < 2) {
+      if (hostMatches(safeUrl, ['x.com', 'twitter.com']) && retryCount < 2) {
         await new Promise((resolve) => setTimeout(resolve, 1000 * (retryCount + 1)));
         return tryFetch(retryCount + 1);
       }
@@ -93,7 +92,7 @@ export const getMediaInfo = async (url: string, binaries: BinaryResolver): Promi
     try {
       return parseLastJsonObjectFromStdout(result.stdout);
     } catch {
-      if (hostMatches(url, ['x.com', 'twitter.com']) && retryCount < 2) {
+      if (hostMatches(safeUrl, ['x.com', 'twitter.com']) && retryCount < 2) {
         await new Promise((resolve) => setTimeout(resolve, 1000 * (retryCount + 1)));
         return tryFetch(retryCount + 1);
       }
@@ -124,27 +123,29 @@ export const normalizeChannelTarget = (input: string): string => {
   if (!raw) {
     throw new Error('Channel URL or @handle is required.');
   }
+  if (raw.startsWith('-')) {
+    throw new Error('Channel URL or @handle cannot start with a dash.');
+  }
 
   if (raw.startsWith('@')) {
     const handle = raw.slice(1).replace(/\/.*$/, '').trim();
-    if (!handle) throw new Error('Invalid channel handle.');
-    return `https://www.youtube.com/@${handle}/videos`;
+    if (!handle || handle.startsWith('-')) throw new Error('Invalid channel handle.');
+    return assertSafeHttpUrl(`https://www.youtube.com/@${handle}/videos`, 'Channel URL');
   }
 
   if (/^https?:\/\//i.test(raw)) {
-    // Prefer the videos tab for pure @channel roots.
-    if (/youtube\.com\/@[^/?#]+\/?$/i.test(raw)) {
-      return raw.replace(/\/?$/, '/videos');
-    }
-    return raw;
+    const normalized = /youtube\.com\/@[^/?#]+\/?$/i.test(raw)
+      ? raw.replace(/\/?$/, '/videos')
+      : raw;
+    return assertSafeHttpUrl(normalized, 'Channel URL');
   }
 
-  // Bare handle without @
-  if (/^[\w.-]+$/.test(raw)) {
-    return `https://www.youtube.com/@${raw}/videos`;
+  // Bare handle without @ (must start with alphanumeric/underscore, never dash/dot)
+  if (/^[A-Za-z0-9_][\w.-]*$/.test(raw)) {
+    return assertSafeHttpUrl(`https://www.youtube.com/@${raw}/videos`, 'Channel URL');
   }
 
-  return raw;
+  return assertSafeHttpUrl(raw, 'Channel URL');
 };
 
 const mapFlatPlaylistEntry = (item: YtDlpMetadata): VideoInfo => {
@@ -190,7 +191,6 @@ export const listChannelVideos = async (
     : undefined;
 
   const args = [
-    channelUrl,
     '--flat-playlist',
     '--dump-single-json',
     '--no-warnings',
@@ -199,6 +199,7 @@ export const listChannelVideos = async (
   if (limit) {
     args.push('--playlist-end', String(limit));
   }
+  args.push('--', channelUrl);
 
   const result = await execa(binaries.ytDlpPath, args, { reject: false });
 
@@ -229,16 +230,18 @@ export const listChannelVideos = async (
 };
 
 export const getAvailableFormats = async (url: string, binaries: BinaryResolver): Promise<FormatOption[]> => {
-  const referer = getRefererForUrl(url);
+  const safeUrl = assertSafeHttpUrl(url, 'Media URL');
+  const referer = getRefererForUrl(safeUrl);
   const result = await execa(
     binaries.ytDlpPath,
     [
-      url,
       '-J',
       '--no-warnings',
       '--no-playlist',
       ...(referer ? ['--add-header', `referer:${referer}`] : []),
-      ...getCommonYtDlpArgs(url),
+      ...getCommonYtDlpArgs(safeUrl),
+      '--',
+      safeUrl,
     ],
     { reject: false },
   );

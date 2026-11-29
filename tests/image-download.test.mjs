@@ -20,7 +20,14 @@ test('downloads every image URL from a multi-image post into the output folder',
   const outputDir = await fs.mkdtemp(path.join(os.tmpdir(), 'flucto-images-'));
   try {
     const base = 'http://127.0.0.1:' + address.port;
-    const result = await downloadImageUrls([base + '/one', base + '/two', base + '/three'], outputDir, 'Carousel');
+    const publicDns = async () => [{ address: '93.184.216.34', family: 4 }];
+    const localFetch = (url, init) => fetch(String(url).replace('https://cdn.example', base), init);
+    const result = await downloadImageUrls(
+      ['https://cdn.example/one', 'https://cdn.example/two', 'https://cdn.example/three'],
+      outputDir,
+      'Carousel',
+      { dnsLookup: publicDns, fetchImpl: localFetch },
+    );
     assert.equal(result.succeeded.length, 3);
     assert.deepEqual(await Promise.all(result.succeeded.map((item) => fs.readFile(item.filePath, 'utf8'))), ['one', 'two', 'three']);
     assert.equal(new Set(result.succeeded.map((item) => path.basename(item.filePath))).size, 3);

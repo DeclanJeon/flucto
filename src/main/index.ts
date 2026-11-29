@@ -19,7 +19,8 @@ import { checkAndRefreshBinaries } from './services/binaryRefresh.js';
 import type { BinaryResolver } from './services/binaryResolver.js';
 import { searchVideos } from './services/videoSearch.js';
 import { discoverAiVideos } from "./services/aiVideoDiscovery.js";
-import { hostMatches } from "./security/urlGuard.js";
+import { parseBatchFileContent } from "./services/batch.js";
+import { assertSafeHttpUrl, hostMatches } from "./security/urlGuard.js";
 import './handlers.js';
 import './transcript/transcriptHandlers.js';
 const registry = createPlatformRegistry();
@@ -221,18 +222,18 @@ const extractBestThumbnail = (info: YtDlpMetadata): string | null => {
 
 // 1. Get Playlist Info Handler [최종 수정]
 ipcMain.handle("get-playlist-info", async (_event, url: string) => {
+  const safeUrl = assertSafeHttpUrl(url, "Playlist URL");
   const ytDlpPath = getBinaryPath("yt-dlp");
 
   try {
-    logger.info(`Fetching playlist info for: ${url}`);
+    logger.info(`Fetching playlist info for: ${safeUrl}`);
 
-    const referer = getRefererForUrl(url) ?? "";
+    const referer = getRefererForUrl(safeUrl) ?? "";
 
     // [보완 1] { reject: false } 추가: 일부 영상 다운 불가 에러로 인해 전체 프로세스가 멈추지 않도록 함
     const result = await execa(
       ytDlpPath,
       [
-        url,
         "--flat-playlist",
         "--dump-json",
         "--no-warnings",
@@ -240,10 +241,10 @@ ipcMain.handle("get-playlist-info", async (_event, url: string) => {
         "--ignore-errors",
         "--compat-options",
         "no-youtube-unavailable-videos", // [보완 2] 삭제된 동영상 정보 제외
-        "--compat-options",
-        "no-youtube-unavailable-videos", // [보완 2] 삭제된 동영상 정보 제외
         ...(referer ? ["--add-header", `referer:${referer}`] : []), // 플랫폼별 Referer 추가
-        ...getCommonYtDlpArgs(url), // [추가] 플랫폼별 특화 옵션 적용
+        ...getCommonYtDlpArgs(safeUrl), // [추가] 플랫폼별 특화 옵션 적용
+        "--",
+        safeUrl,
       ],
       { reject: false },
     ); // <-- 중요: 에러가 발생해도 멈추지 않고 결과 반환
@@ -308,15 +309,16 @@ ipcMain.handle("get-playlist-info", async (_event, url: string) => {
 });
 
 ipcMain.handle('get-post-images', async (_event, url: string) => {
-  const adapter = registry.resolve(url);
+  const safeUrl = assertSafeHttpUrl(url, 'Post URL');
+  const adapter = registry.resolve(safeUrl);
   if (!adapter || adapter.id === 'generic') throw new Error('Image extraction is not available for this platform.');
   if (adapter?.extractImages) {
-    const images = await adapter.extractImages(url);
+    const images = await adapter.extractImages(safeUrl);
     if (!images.length) throw new Error('No downloadable images were found in this post.');
     return images;
   }
-  if (adapter && adapter.getStrategy(url) !== 'yt-dlp') throw new Error('Image extraction is not available for this platform.');
-  const args = [url, '--dump-single-json', '--no-warnings', '--skip-download', '--ignore-errors', ...(adapter?.getYtDlpArgs?.(url) ?? getCommonYtDlpArgs(url))];
+  if (adapter && adapter.getStrategy(safeUrl) !== 'yt-dlp') throw new Error('Image extraction is not available for this platform.');
+  const args = ['--dump-single-json', '--no-warnings', '--skip-download', '--ignore-errors', ...(adapter?.getYtDlpArgs?.(safeUrl) ?? getCommonYtDlpArgs(safeUrl)), '--', safeUrl];
   const result = await execa(getBinaryPath('yt-dlp'), args, { reject: false });
   if (result.failed && !result.stdout.trim()) throw new Error(result.stderr || 'Could not read images from this post.');
   const metadata = parseLastJsonObjectFromStdout(result.stdout) as YtDlpMetadata;
@@ -339,46 +341,45 @@ ipcMain.handle('discover-ai-videos', async (_event, request: AiVideoDiscoveryReq
 
 // 2. Get Video Info Handler [수정됨: SNS 지원 및 에러 방지 강화]
 ipcMain.handle("get-video-info", async (_event, url: string) => {
+  const safeUrl = assertSafeHttpUrl(url, "Video URL");
   const ytDlpPath = getBinaryPath("yt-dlp");
 
   try {
-    logger.info(`Fetching video info for: ${url}`);
+    logger.info(`Fetching video info for: ${safeUrl}`);
 
     // Custom adapter check (e.g. Threads)
-    const adapter = registry.resolve(url);
+    const adapter = registry.resolve(safeUrl);
     if (adapter) {
-      const strategy = adapter.getStrategy(url);
+      const strategy = adapter.getStrategy(safeUrl);
       if ((strategy === 'custom-api' || strategy === 'browser') && adapter.extractInfo) {
-        return await adapter.extractInfo(url);
+        return await adapter.extractInfo(safeUrl);
       }
     }
 
-    const referer = getRefererForUrl(url) ?? "";
+    const referer = getRefererForUrl(safeUrl) ?? "";
 
     // 재시도 로직을 위한 함수
     const tryFetch = async (retryCount = 0): Promise<YtDlpMetadata> => {
       const args = [
-        url,
         "--dump-json",
         "--no-warnings",
         "--no-playlist", // 단일 영상 정보만 요청
         "--ignore-errors", // 에러 무시 (삭제된 트윗 등)
         "--compat-options",
         "no-youtube-unavailable-videos",
-        "--compat-options",
-        "no-youtube-unavailable-videos",
         ...(referer ? ["--add-header", `referer:${referer}`] : []), // 플랫폼별 Referer 추가
         // [추가] 플랫폼별 특화 옵션 적용
-        ...getCommonYtDlpArgs(url),
+        ...getCommonYtDlpArgs(safeUrl),
       ];
 
       // Twitter/X의 경우 재시도 시 다른 API 옵션 시도
       if (
-        hostMatches(url, ["x.com", "twitter.com"]) &&
+        hostMatches(safeUrl, ["x.com", "twitter.com"]) &&
         retryCount > 0
       ) {
         args.push("--extractor-args", "twitter:api=graph");
       }
+      args.push("--", safeUrl);
 
       // { reject: false }로 실행 (경고 무시)
       const result = await execa(ytDlpPath, args, { reject: false });
@@ -387,7 +388,7 @@ ipcMain.handle("get-video-info", async (_event, url: string) => {
       if (result.failed && !result.stdout.trim()) {
         // Twitter/X의 경우 404/403 오류 시 재시도
         if (
-          hostMatches(url, ["x.com", "twitter.com"]) &&
+          hostMatches(safeUrl, ["x.com", "twitter.com"]) &&
           retryCount < 2
         ) {
           logger.warn(`Retrying Twitter/X fetch (attempt ${retryCount + 1})`);
@@ -402,7 +403,7 @@ ipcMain.handle("get-video-info", async (_event, url: string) => {
       } catch {
         // Twitter/X의 경우 재시도
         if (
-          hostMatches(url, ["x.com", "twitter.com"]) &&
+          hostMatches(safeUrl, ["x.com", "twitter.com"]) &&
           retryCount < 2
         ) {
           logger.warn(
@@ -442,17 +443,19 @@ ipcMain.handle("get-video-info", async (_event, url: string) => {
 });
 
 ipcMain.handle("get-available-formats", async (_event, url: string): Promise<FormatOption[]> => {
+  const safeUrl = assertSafeHttpUrl(url, "Video URL");
   const ytDlpPath = getBinaryPath('yt-dlp');
-  const referer = getRefererForUrl(url);
+  const referer = getRefererForUrl(safeUrl);
   const result = await execa(
     ytDlpPath,
     [
-      url,
       '-J',
       '--no-warnings',
       '--no-playlist',
       ...(referer ? ['--add-header', `referer:${referer}`] : []),
-      ...getCommonYtDlpArgs(url),
+      ...getCommonYtDlpArgs(safeUrl),
+      '--',
+      safeUrl,
     ],
     { reject: false },
   );
@@ -632,23 +635,13 @@ ipcMain.handle("read-batch-file", async () => {
 
   try {
     const content = fs.readFileSync(filePaths[0], "utf-8");
-
-    // yt-dlp --batch-file 규칙에 따른 파싱
-    const urls = content
-      .split("\n")
-      .map((line) => line.trim())
-      .filter((line) => {
-        // 빈 줄 제거
-        if (!line) return false;
-        // 주석 제거 (#, ;, ])
-        const firstChar = line.charAt(0);
-        return !["#", ";", "]"].includes(firstChar);
-      });
-
-    return urls;
+    return parseBatchFileContent(content);
   } catch (error: unknown) {
     const errorMessage = getErrorMessage(error);
     logger.error("Batch File Read Error:", { error: errorMessage });
+    if (errorMessage.startsWith("Invalid batch entry")) {
+      throw new Error(errorMessage);
+    }
     throw new Error("Failed to read batch file");
   }
 });
