@@ -434,3 +434,110 @@ test('update apply in source installs points at git instead of release assets', 
   assert.equal(result.applied, false);
   assert.match(result.next, /git pull/);
 });
+
+// ---- private-install update from the GitHub release tarball ----
+const AdmZip = (await import('adm-zip')).default;
+
+const makePrivateInstall = (version) => {
+  const root = makeTempDir();
+  fs.writeFileSync(path.join(root, 'flucto-cli-install.json'), '{}');
+  fs.mkdirSync(path.join(root, 'bin'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'bin', 'node'), '');
+  fs.mkdirSync(path.join(root, 'lib', 'node_modules', 'npm', 'bin'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js'), '');
+  const pkgDir = path.join(root, 'lib', 'node_modules', 'flucto');
+  fs.mkdirSync(pkgDir, { recursive: true });
+  fs.writeFileSync(path.join(pkgDir, 'package.json'), JSON.stringify({ name: 'flucto', version }));
+  return { root, modulePath: path.join(pkgDir, 'dist-electron', 'main', 'services', 'cliUpdater.js'), pkgDir };
+};
+
+const makeReleaseFixture = ({ version, withTgz = true, badChecksum = false }) => {
+  const zip = new AdmZip();
+  if (withTgz) zip.addFile(`flucto-${version}.tgz`, Buffer.from('fake-tarball'));
+  zip.addFile('install.sh', Buffer.from('#!/bin/sh\n'));
+  const zipBuffer = zip.toBuffer();
+  const zipName = `Flucto-${version}-cli-setup.zip`;
+  const hash = badChecksum ? '0'.repeat(64) : createHash('sha256').update(zipBuffer).digest('hex');
+  const release = parseGitHubRelease({
+    tag_name: `v${version}`, html_url: 'https://example.test/r', published_at: '2026-01-01T00:00:00Z',
+    assets: [
+      { name: zipName, browser_download_url: 'https://example.test/cli.zip', size: zipBuffer.length, content_type: 'application/zip' },
+      { name: 'checksums-sha256.txt', browser_download_url: 'https://example.test/sums.txt', size: 10, content_type: 'text/plain' },
+    ],
+  });
+  const fetchImpl = async (url) => (String(url).endsWith('sums.txt')
+    ? new Response(`${hash}  ${zipName}\n`)
+    : new Response(zipBuffer));
+  return { release, fetchImpl };
+};
+
+test('private update installs the release tarball extracted from the verified setup zip and confirms the version', async () => {
+  const { root, modulePath, pkgDir } = makePrivateInstall('1.25.0');
+  const { release, fetchImpl } = makeReleaseFixture({ version: '1.25.1' });
+  const calls = [];
+  const execImpl = async (file, args) => {
+    calls.push({ file, args });
+    const tgz = args.at(-1);
+    assert.ok(fs.readFileSync(tgz, 'utf8') === 'fake-tarball', 'npm must receive the extracted tarball');
+    fs.writeFileSync(path.join(pkgDir, 'package.json'), JSON.stringify({ name: 'flucto', version: '1.25.1' }));
+    return { failed: false, stdout: '', stderr: '' };
+  };
+  const result = await applyCliUpdate({ currentVersion: '1.25.0', release, fetchImpl, execImpl, modulePath });
+  assert.equal(result.applied, true, result.reason);
+  assert.equal(result.installedVersion, '1.25.1');
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].args.slice(1, 5), ['install', '-g', '--prefix', root]);
+  assert.match(calls[0].args.at(-1), /flucto-1\.25\.1\.tgz$/);
+});
+
+test('private update fails instead of claiming success when the installed version did not change', async () => {
+  const { modulePath } = makePrivateInstall('1.25.0');
+  const { release, fetchImpl } = makeReleaseFixture({ version: '1.25.1' });
+  const execImpl = async () => ({ failed: false, stdout: '', stderr: '' }); // npm "succeeds" but installs nothing new
+  const result = await applyCliUpdate({ currentVersion: '1.25.0', release, fetchImpl, execImpl, modulePath });
+  assert.equal(result.applied, false);
+  assert.match(result.reason, /1\.25\.0.*1\.25\.1|expected 1\.25\.1/);
+});
+
+test('private update refuses a setup zip that fails checksum verification and never runs npm', async () => {
+  const { modulePath } = makePrivateInstall('1.25.0');
+  const { release, fetchImpl } = makeReleaseFixture({ version: '1.25.1', badChecksum: true });
+  let ran = false;
+  const execImpl = async () => { ran = true; return { failed: false, stdout: '', stderr: '' }; };
+  const result = await applyCliUpdate({ currentVersion: '1.25.0', release, fetchImpl, execImpl, modulePath });
+  assert.equal(result.applied, false);
+  assert.equal(ran, false);
+});
+
+test('private update reports a setup zip without a tarball', async () => {
+  const { modulePath } = makePrivateInstall('1.25.0');
+  const { release, fetchImpl } = makeReleaseFixture({ version: '1.25.1', withTgz: false });
+  const result = await applyCliUpdate({ currentVersion: '1.25.0', release, fetchImpl, execImpl: async () => ({ failed: false, stdout: '', stderr: '' }), modulePath });
+  assert.equal(result.applied, false);
+  assert.match(result.reason, /tarball/i);
+});
+
+test('private update is a no-op when already on the latest release', async () => {
+  const { modulePath } = makePrivateInstall('1.25.1');
+  const { release, fetchImpl } = makeReleaseFixture({ version: '1.25.1' });
+  let ran = false;
+  const result = await applyCliUpdate({ currentVersion: '1.25.1', release, fetchImpl, execImpl: async () => { ran = true; return { failed: false }; }, modulePath });
+  assert.equal(result.applied, false);
+  assert.equal(result.upToDate, true);
+  assert.equal(ran, false);
+});
+
+test('npm-mode update refuses to report success while the npm registry lags the GitHub release', async () => {
+  const { release } = makeReleaseFixture({ version: '1.25.1' });
+  const calls = [];
+  const execImpl = async (file, args) => {
+    calls.push(args.join(' '));
+    if (args[0] === 'view') return { failed: false, stdout: '1.25.0\n', stderr: '' };
+    return { failed: false, stdout: '', stderr: '' };
+  };
+  const result = await applyCliUpdate({ currentVersion: '1.25.0', release, execImpl, installMode: 'npm', modulePath: '/usr/lib/node_modules/flucto/x.js' });
+  assert.equal(result.applied, false);
+  assert.match(result.reason, /registry/i);
+  assert.match(result.next, /update download/);
+  assert.ok(!calls.some((c) => c.startsWith('install')), 'must not reinstall the same stale version');
+});
