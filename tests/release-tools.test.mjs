@@ -14,6 +14,7 @@ import {
   fetchNpmPackageInfo,
   main,
   planNpmPublish,
+  runPublish,
   runRecover,
   validateSource,
   validateSourceRun,
@@ -206,7 +207,12 @@ const startGitHub = async ({ run, jobs = jobsFixture(), release = null, latest =
         return json(200, { total_count: jobs.length, jobs });
       }
       if (req.method === 'GET' && p.startsWith(`${repoPrefix}/releases/tags/`)) {
-        return state.release ? json(200, { ...state.release, assets: state.assets }) : respond404();
+        return state.release && !state.release.draft
+          ? json(200, { ...state.release, assets: state.assets })
+          : respond404();
+      }
+      if (req.method === 'GET' && p === `${repoPrefix}/releases`) {
+        return json(200, state.release ? [{ ...state.release, assets: state.assets }] : []);
       }
       if (req.method === 'GET' && p === `${repoPrefix}/releases/latest`) {
         return latest ? json(200, latest) : respond404();
@@ -794,4 +800,39 @@ test('CLI rejects unknown commands and bad arguments', async () => {
 test('CLI verify exits non-zero for a bad artifact dir', async () => {
   const dir = path.join(tmp('rt-cli-'), 'missing');
   assert.equal(await main(['verify', VERSION, dir]), 1);
+});
+
+test('runPublish logs the numeric GitHub release id instead of undefined', async () => {
+  const { dir: artifactDir } = makeArtifacts(VERSION);
+  const repo = makeSourceRepo();
+  const remote = tmp('rt-pub-remote-');
+  gitIn(remote, 'init', '--bare');
+  gitIn(repo.dir, 'remote', 'add', 'origin', remote);
+  gitIn(repo.dir, 'push', '--atomic', 'origin', 'main', `v${VERSION}`);
+  const github = await startGitHub({ run: runFixture(repo.headSha) });
+  const registry = await startRegistry({ status: 404 });
+  const npm = makeNpmExec();
+  const logs = [];
+  const ctx = {
+    ...githubCtx({ controlDir: repo.dir, github, registry, npmExec: npm.exec }),
+    env: {
+      GH_TOKEN: 'ghp_test_secret_token',
+      GITHUB_REPOSITORY: REPO,
+      GITHUB_API_URL: github.baseUrl,
+      GITHUB_SHA: repo.headSha,
+      GITHUB_REF_NAME: 'main',
+      RELEASE_TOOLS_NPM_REGISTRY: registry.baseUrl,
+    },
+    log: (line) => logs.push(line),
+  };
+  try {
+    await runPublish(ctx, VERSION, artifactDir);
+    const publishLog = logs.find((line) => line.includes(`published v${VERSION}:`));
+    assert.ok(publishLog, `expected publish summary log, got: ${JSON.stringify(logs)}`);
+    assert.match(publishLog, /GitHub release 77\b/);
+    assert.ok(!publishLog.includes('undefined'), `log must not contain undefined: ${publishLog}`);
+  } finally {
+    await github.close();
+    await registry.close();
+  }
 });

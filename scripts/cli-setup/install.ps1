@@ -6,10 +6,11 @@
 .DESCRIPTION
   Installs a private Node.js 24 LTS runtime (downloaded from nodejs.org and
   verified against its official SHASUMS256.txt) directly into the install
-  prefix, installs the bundled Flucto npm tarball under that prefix, registers
-  the user PATH without admin rights, and runs `flucto setup` + `flucto doctor`
-  to provision yt-dlp and FFmpeg into a prefix-private bin directory. No system
-  Node.js or npm is required.
+  prefix, installs the bundled Flucto npm tarball under that prefix, creates
+  isolated shims (flucto.cmd, fl.cmd) without exposing private node/npm on PATH,
+  registers the user PATH without admin rights, and runs `flucto setup` +
+  `flucto doctor` to provision yt-dlp and FFmpeg into a prefix-private bin
+  directory. No system Node.js or npm is required.
 
 .PARAMETER InstallDir
   Installation prefix (default: %LOCALAPPDATA%\Flucto\cli).
@@ -29,6 +30,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
 # PowerShell 7 callers can pass a module path incompatible with Windows PowerShell.
 # Load the built-in modules belonging to this interpreter, not an inherited newer edition.
@@ -55,6 +57,7 @@ $InstallDir = [System.IO.Path]::GetFullPath($InstallDir)
 $nodeDir = $InstallDir
 $nodeExe = Join-Path $InstallDir 'node.exe'
 $binDir = Join-Path $InstallDir 'bin'
+$shimDir = Join-Path $InstallDir 'shims'
 $markerPath = Join-Path $InstallDir 'flucto-cli-install.json'
 
 # Only x64 and ARM64 Windows hosts are supported.
@@ -69,6 +72,7 @@ $nodeArch = switch -Regex ($hostArch) {
 Write-Info "Installing Flucto CLI into $InstallDir"
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+New-Item -ItemType Directory -Force -Path $shimDir | Out-Null
 
 # --- Private Node.js 24 LTS runtime ------------------------------------------
 if (Test-Path $nodeExe) {
@@ -77,15 +81,15 @@ if (Test-Path $nodeExe) {
     $indexUrl = 'https://nodejs.org/dist/latest-v24.x/'
     Write-Info "Resolving Node.js 24 LTS from $indexUrl"
     $shasums = (Invoke-WebRequest -Uri "${indexUrl}SHASUMS256.txt" -UseBasicParsing).Content
-    $line = $shasums -split "`n" | Where-Object { $_ -match [regex]::Escape("-win-$nodeArch.zip") } | Select-Object -First 1
-    if (-not $line) { Fail "No win-$nodeArch zip listed in $indexUrl SHASUMS256.txt" }
-    if ($line -match '^([0-9a-fA-F]{64})\s+(.+)$') {
+    $pattern = "^([0-9a-fA-F]{64})\s+(node-v24\.[0-9.]+-win-$([regex]::Escape($nodeArch))\.zip)\s*$"
+    $line = $shasums -split "`r?`n" | Where-Object { $_ -match $pattern } | Select-Object -First 1
+    if (-not $line) { Fail "No node-v24.*-win-$nodeArch.zip entry listed in $indexUrl SHASUMS256.txt" }
+    if ($line -match $pattern) {
         $expectedHash = $Matches[1].ToLower()
         $fileName = $Matches[2].Trim()
     } else {
         Fail "Could not parse SHASUMS256.txt entry: $line"
     }
-    if ($fileName -notlike "node-v24.*-win-$nodeArch.zip") { Fail "Unexpected Node artifact name: $fileName" }
 
     $downloadDir = Join-Path ([System.IO.Path]::GetTempPath()) ("flucto-node-" + [System.Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Force -Path $downloadDir | Out-Null
@@ -114,38 +118,77 @@ $npmCli = Join-Path $nodeDir 'node_modules\npm\bin\npm-cli.js'
 if (-not (Test-Path $npmCli)) { Fail "npm CLI missing from private Node runtime: $npmCli" }
 
 # --- Flucto CLI under the same user prefix ------------------------------------
+# Suppress postinstall skill registration during npm install so the explicit
+# registration step below runs exactly once.
 Write-Info "Installing $($tarball.Name) with the private npm"
-& $nodeExe $npmCli install -g --prefix $InstallDir --loglevel warn $tarball.FullName
-if ($LASTEXITCODE -ne 0) { Fail "npm install of $($tarball.Name) failed (exit $LASTEXITCODE)." }
+$callerSkipSkills = $env:FLUCTO_SKIP_AGENT_SKILLS
+$env:FLUCTO_SKIP_AGENT_SKILLS = '1'
+try {
+    & $nodeExe $npmCli install -g --prefix $InstallDir --loglevel warn $tarball.FullName
+    if ($LASTEXITCODE -ne 0) { Fail "npm install of $($tarball.Name) failed (exit $LASTEXITCODE)." }
+} finally {
+    if ($null -eq $callerSkipSkills) {
+        Remove-Item Env:FLUCTO_SKIP_AGENT_SKILLS -ErrorAction SilentlyContinue
+    } else {
+        $env:FLUCTO_SKIP_AGENT_SKILLS = $callerSkipSkills
+    }
+}
 # The CMD launchers work in restricted PowerShell without changing execution policy.
 Remove-Item -LiteralPath (Join-Path $InstallDir 'flucto.ps1'), (Join-Path $InstallDir 'fl.ps1') -Force -ErrorAction SilentlyContinue
 
-$flucto = Join-Path $InstallDir 'flucto.cmd'
-if (-not (Test-Path $flucto)) { Fail "npm install did not produce $flucto" }
+$cliEntry = Join-Path $InstallDir 'node_modules\flucto\dist-electron\cli\index.js'
+if (-not (Test-Path $cliEntry)) { Fail "npm install did not produce $cliEntry" }
+
+# Dedicated shims invoke the private node.exe directly without exposing private
+# node/npm/ffmpeg/yt-dlp on the user's global PATH.
+$shimBody = "@echo off`r`n`"%~dp0..\node.exe`" `"%~dp0..\node_modules\flucto\dist-electron\cli\index.js`" %*`r`n"
+foreach ($cmd in @('flucto.cmd', 'fl.cmd')) {
+    [System.IO.File]::WriteAllText((Join-Path $shimDir $cmd), $shimBody, [System.Text.Encoding]::ASCII)
+}
+$flucto = Join-Path $shimDir 'flucto.cmd'
 
 $marker = @{
     fluctoCliPrivateInstall = $true
     version                 = $tarball.Name -replace '\.tgz$', '' -replace '^flucto-', ''
     prefix                  = $InstallDir
     binDir                  = $binDir
+    shimDir                 = $shimDir
     nodeDir                 = $nodeDir
     platform                = 'win32'
     installedAt             = (Get-Date).ToUniversalTime().ToString('o')
 }
-$marker | ConvertTo-Json | Set-Content -Path $markerPath -Encoding UTF8
+[System.IO.File]::WriteAllText($markerPath, (($marker | ConvertTo-Json) + "`n"), [System.Text.UTF8Encoding]::new($false))
 
-# --- User-scope PATH (no admin) -----------------------------------------------
-$env:PATH = "$InstallDir;$binDir;$env:PATH"
+# --- User-scope PATH (no admin, shims only) -----------------------------------
+$env:PATH = "$shimDir;$env:PATH"
 $env:FLUCTO_BIN_DIR = $binDir
 if (-not $NoProfile) {
-    $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-    foreach ($entry in @($InstallDir, $binDir)) {
-        if (($userPath -split ';') -notcontains $entry) {
-            $userPath = if ($userPath) { "$entry;$userPath" } else { $entry }
+    $normalizePath = {
+        param([string]$p)
+        if (-not $p) { return '' }
+        return $p.Trim().TrimEnd('\').ToLowerInvariant()
+    }
+    $legacyEntries = @((& $normalizePath $InstallDir), (& $normalizePath $binDir))
+    $targetNorm = & $normalizePath $shimDir
+    $rawUserPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+    $entries = @()
+    if ($rawUserPath) {
+        foreach ($entry in ($rawUserPath -split ';')) {
+            if (-not $entry.Trim()) { continue }
+            $norm = & $normalizePath $entry
+            if ($legacyEntries -contains $norm) { continue }
+            $entries += $entry
         }
     }
-    [Environment]::SetEnvironmentVariable('Path', $userPath, 'User')
-    Write-Info "Registered user PATH entries: $InstallDir, $binDir"
+    $alreadyPresent = $false
+    foreach ($entry in $entries) {
+        if ((& $normalizePath $entry) -eq $targetNorm) { $alreadyPresent = $true; break }
+    }
+    if (-not $alreadyPresent) {
+        $entries = @($shimDir) + $entries
+    }
+    [Environment]::SetEnvironmentVariable('Path', ($entries -join ';'), 'User')
+    Write-Info "Registered user PATH entry: $shimDir"
 } else {
     Write-Info "NoProfile set - user PATH, profile and existing bin dirs left untouched."
 }
@@ -174,5 +217,5 @@ Write-Info "Done. Installed command: $flucto"
 if (-not $NoProfile) {
     Write-Info 'Open a new terminal (or refresh PATH) and run: flucto doctor'
 } else {
-    Write-Info "For this shell only: `$env:PATH = `"$InstallDir;$binDir;`$env:PATH`""
+    Write-Info "For this shell only: `$env:PATH = `"$shimDir;`$env:PATH`""
 }

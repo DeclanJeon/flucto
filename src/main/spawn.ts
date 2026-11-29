@@ -1,4 +1,4 @@
-import { spawn, exec } from 'child_process';
+import { spawn } from 'child_process';
 
 export interface ExecaResult {
   stdout: string;
@@ -126,23 +126,4 @@ export function execa(
   result.kill = childProcess.kill.bind(childProcess);
 
   return result;
-}
-
-export function execaCommand(command: string, options?: ExecaOptions): Promise<ExecaResult> {
-  const shouldReject = options?.reject !== false;
-  
-  return new Promise((resolve, reject) => {
-    exec(command, { windowsHide: true }, (error, stdout, stderr) => {
-      if (error && shouldReject) {
-        reject(error);
-      } else {
-        resolve({
-          stdout: stdout || '',
-          stderr: stderr || '',
-          failed: !!error,
-          command,
-        });
-      }
-    });
-  });
 }

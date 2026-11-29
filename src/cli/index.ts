@@ -59,9 +59,7 @@ const privateInstallRoot = findPrivateInstallRoot(moduleFile);
 /** Base output directory (parent). Multi-file jobs create a dedicated subfolder under this. */
 const outputBaseDir = (options: CliOptions): string => path.resolve(options.outputDir ?? process.cwd());
 const analysisOutputBaseDir = (options: CliOptions): string => path.resolve(options.outputDir ?? defaultAnalysisOutputDirectory());
-const ffprobeSetupGuidance = process.platform === 'darwin'
-  ? 'Install a compatible ffprobe next to ffmpeg and pass --bin-dir; Flucto has no verified macOS ffprobe download source yet.'
-  : 'Run `flucto setup --force` to provision ffmpeg/ffprobe, or pass matching --ffmpeg/--bin-dir paths.';
+const ffprobeSetupGuidance = 'Run `flucto setup --force` to provision ffmpeg/ffprobe, or pass matching --ffmpeg/--bin-dir paths.';
 
 /** @deprecated single-file jobs still write directly into base */
 const outputDir = (options: CliOptions): string => outputBaseDir(options);

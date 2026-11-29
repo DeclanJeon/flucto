@@ -91,7 +91,7 @@ test('TAR extraction preserves non-UTF8 executable bytes from one nested regular
     const sourceDir = path.join(dir, 'source'); fs.mkdirSync(path.join(sourceDir, 'nested'), { recursive: true });
     fs.writeFileSync(path.join(sourceDir, 'nested', testExecutableName), executableBytes);
     const archivePath = path.join(dir, 'fixture.tar');
-    await tar.c({ cwd: sourceDir, file: archivePath }, ['nested']);
+    await tar.c({ sync: true, cwd: sourceDir, file: archivePath }, ['nested']);
     const output = path.join(dir, 'out');
     await extractTarMember(archivePath, testExecutableName, output);
     assert.deepEqual(fs.readFileSync(output), executableBytes);
@@ -105,7 +105,7 @@ test('TAR rejects traversal and links; .tar.xz provisions when xz is installed',
     fs.writeFileSync(path.join(sourceDir, testExecutableName), executableBytes);
 
     const traversalTar = path.join(dir, 'traversal.tar');
-    await tar.c({ cwd: sourceDir, file: traversalTar }, [testExecutableName]);
+    await tar.c({ sync: true, cwd: sourceDir, file: traversalTar }, [testExecutableName]);
     const traversalBytes = fs.readFileSync(traversalTar);
     traversalBytes.fill(0, 0, 100);
     Buffer.from(`../${testExecutableName}`).copy(traversalBytes, 0);
@@ -119,7 +119,7 @@ test('TAR rejects traversal and links; .tar.xz provisions when xz is installed',
     try {
       fs.linkSync(path.join(sourceDir, testExecutableName), hardlinkPath);
       const hardlinkTar = path.join(dir, 'hardlink.tar');
-      await tar.c({ cwd: sourceDir, file: hardlinkTar }, [testExecutableName, 'hardlink']);
+      await tar.c({ sync: true, cwd: sourceDir, file: hardlinkTar }, [testExecutableName, 'hardlink']);
       await assert.rejects(extractTarMember(hardlinkTar, testExecutableName, path.join(dir, 'hardlink-out')), /links\/special/);
     } catch (error) {
       if (process.platform === 'win32' && ['EPERM', 'EACCES', 'ENOTSUP'].includes(error.code)) t.diagnostic('Hardlink fixture skipped: current Windows environment does not permit hardlinks');
@@ -130,7 +130,7 @@ test('TAR rejects traversal and links; .tar.xz provisions when xz is installed',
     try {
       fs.symlinkSync(testExecutableName, linkPath);
       const linkTar = path.join(dir, 'link.tar');
-      await tar.c({ cwd: sourceDir, file: linkTar }, ['link']);
+      await tar.c({ sync: true, cwd: sourceDir, file: linkTar }, ['link']);
       await assert.rejects(extractTarMember(linkTar, testExecutableName, path.join(dir, 'link-out')), /links\/special/);
     } catch (error) {
       if (process.platform === 'win32' && ['EPERM', 'EACCES', 'ENOTSUP'].includes(error.code)) t.diagnostic('Symlink fixture skipped: current Windows environment lacks symlink support');
@@ -139,7 +139,7 @@ test('TAR rejects traversal and links; .tar.xz provisions when xz is installed',
 
     try { execFileSync('xz', ['--version'], { stdio: 'ignore' }); } catch { t.diagnostic('xz success/failure subtests skipped: xz utility unavailable on this platform'); return; }
     const plainTar = path.join(dir, 'valid.tar');
-    await tar.c({ cwd: sourceDir, file: plainTar }, [testExecutableName]);
+    await tar.c({ sync: true, cwd: sourceDir, file: plainTar }, [testExecutableName]);
     const xzPath = path.join(dir, 'valid.tar.xz');
     const xzFd = fs.openSync(xzPath, 'w');
     try { execFileSync('xz', ['-c', plainTar], { stdio: ['ignore', xzFd, 'ignore'] }); }

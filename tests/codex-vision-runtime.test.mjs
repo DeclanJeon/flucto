@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { listCodexVisionModels, requestCodexVisionLabels } from '../dist-electron/main/services/codexVisionRuntime.js';
+import { listCodexVisionModels } from '../dist-electron/main/services/codexVisionRuntime.js';
 import { labelShotFrames } from '../dist-electron/main/services/visionProvider.js';
 import { writeStructuredAnalysisReport, assertAnalysisReferences } from '../dist-electron/main/services/analysisReport.js';
 

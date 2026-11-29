@@ -205,7 +205,7 @@ This feature analyzes a local or permitted reference video to help plan a simila
 - **Privacy and consent:** Frames are sent to Codex only after you explicitly approve the run. Flucto passes frame data in memory and does not save frame images or Codex credentials. Codex-side handling/retention is governed by Codex policies.
 - **Setup:** Install and authenticate Codex CLI with `codex login`, then select an image-capable model in the desktop settings. CLI users set `FLUCTO_VISION_PROVIDER=codex-cli` and `FLUCTO_VISION_MODEL`; the CLI also requires `--allow-vision-api` for consent. Account access and quota are not guaranteed.
 - **Reviewable output:** `analysis.json` is canonical; CSV files provide review/export views. Evidence references, request outcomes and partial-analysis reasons are included.
-- **Early implementation limits:** Live Codex use has passed only a one-call integration smoke; this is not an accuracy benchmark. Real-video FFmpeg/FFprobe analysis was exercised on Linux x64 only. Cross-platform package validation passed on Windows, Linux, and macOS (macOS package smoke on Intel); GPL redistribution/source obligations still need legal review. Do not treat analysis accuracy as validated.
+- **Early implementation limits:** Live Codex use has passed only a one-call integration smoke; this is not an accuracy benchmark. Real-video FFmpeg/FFprobe analysis was exercised on Linux x64 only. Cross-platform package validation passed on Windows, Linux, and macOS (including Intel macOS) using LGPL-2.1-or-later FFmpeg/FFprobe binaries. Do not treat analysis accuracy as validated.
 
 See the [analysis guide](docs/cinematic-craft-analysis-user-guide.md) for setup, CLI examples, output details, and limitations.
 
@@ -344,7 +344,7 @@ Packaged releases expose both commands through `package.json`'s `bin` entry. Sho
 | `flucto download <url>` | `fl d <url>` | Download MP4 video or MP3 audio | Generated media file |
 | `flucto languages <url>` | `fl l <url>` | List available caption languages | language code/name and auto/manual flag |
 | `flucto transcript <url>` | `fl t <url>` | Convert available captions/subtitles to Markdown | `.md` file or stdout Markdown |
-| `flucto md <url>` | `fl md <url>` | Download media and convert to Markdown in one step | `.md` file with metadata + transcript |
+| `flucto md <url>` | `fl md <url>` | Extract metadata and available captions/transcripts to Markdown without downloading video/audio | `.md` file with metadata + transcript |
 | `flucto batch urls.txt` or `flucto batch <Threads-profile-url>` | `fl b <source>` | Process URL lists or enumerate public video posts from a Threads profile, with bounded concurrency | Caller-selected output directory, per-item results and progress |
 | `flucto channel to-md <channel>` | — | Export a capped channel to numbered Markdown notes | Dedicated channel job folder and ordered `.md` files |
 | `flucto update check` | `fl u check` | Check GitHub releases for a newer Flucto version | Current/latest version and recommended asset |
@@ -585,31 +585,13 @@ For user-facing changes, include concrete behavior in the commit subject or body
    npm install
    ```
 
-3. **Setup Binaries** - This script will detect your OS and download the required `yt-dlp` and `ffmpeg` binaries to the `/bin` directory.
+3. **Setup Binaries** - This script will detect your OS and download the required `yt-dlp`, `ffmpeg`, and `ffprobe` binaries to the `/bin` directory.
 
    ```bash
-   npm run postinstall
+   node scripts/setup-binaries.mjs
    ```
 
-4. **Set Supabase environment variables** before running forum features
-
-   ```bash
-   cp .env.example .env
-   ```
-
-   Required values:
-
-   - `SUPABASE_URL`
-   - `SUPABASE_PUBLISHABLE_KEY` (or `SUPABASE_ANON_KEY`)
-   - `SUPABASE_SERVICE_ROLE_KEY` (optional)
-
-   You can verify Supabase auth/RLS write behavior with:
-
-   ```bash
-   npm run supabase:smoke
-   ```
-
-5. **Start the development server** - This runs both the Vite renderer and the Electron main process concurrently.
+4. **Start the development server** - This runs both the Vite renderer and the Electron main process concurrently.
 
    ```bash
    npm run dev
@@ -655,9 +637,11 @@ Contributions are welcome! Whether it's fixing bugs, improving the documentation
 4. Push to the Branch (`git push origin feature/AmazingFeature`)
 5. Open a Pull Request
 
-## Source code
+## License
 
-The source is publicly available on GitHub. This repository currently has no `LICENSE` file; do not infer redistribution terms from its public visibility.
+Flucto is released under the [MIT License](LICENSE).
+
+Bundled and managed `ffmpeg`/`ffprobe` binaries are LGPL-2.1-or-later builds (compiled without `--enable-gpl` or `--enable-nonfree`) executed as separate child processes. See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) and [licenses/COPYING.LGPLv2.1](licenses/COPYING.LGPLv2.1) for full third-party license notices and corresponding source information.
 
 <p align="center">
 <strong>Made with ❤️ by Flucto Team</strong>

@@ -60,7 +60,7 @@ test('popularity is platform-relative and missing views remain unknown', async (
 });
 
 test('one failed query retains candidates and reports the source failure', async () => {
-  const restore = installDailymotionSearch((query) => [item('available', 5)], { failOn: 'AI generated routine animation' });
+  const restore = installDailymotionSearch((_query) => [item('available', 5)], { failOn: 'AI generated routine animation' });
   try {
     const result = await discoverAiVideos({ query: 'routine', platform: 'dailymotion', limit: 5 });
     assert.ok(result.candidates.length > 0);

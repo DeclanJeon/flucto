@@ -2,7 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { pipeline } from 'stream/promises';
 import { fileURLToPath } from 'url';
-import { execFileSync, execSync, spawn } from 'child_process';
+import { execFileSync, spawn } from 'child_process';
 import { Readable, Transform } from 'stream';
 import { createHash } from 'crypto';
 
@@ -28,29 +28,21 @@ const MAX_AV_DECOMPRESSED_TAR_BYTES = 1024 * 1024 * 1024;
 const MAX_AV_MEMBER_BYTES = 256 * 1024 * 1024;
 const MAC_UNIVERSAL_ARCHES = ['x86_64', 'arm64'];
 const NODE_TO_MACHO_ARCH = { x64: 'x86_64', arm64: 'arm64' };
+const YT_DLP_CHECKSUMS_URL = 'https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/latest/download/SHA2-256SUMS';
 
-// GPL-enabled binaries: redistribution/licensing review remains a release gate.
-const PINNED_AV = {
-  'win32/x64': {
-    ffmpeg: { url: 'https://github.com/GyanD/codexffmpeg/releases/download/8.1.2/ffmpeg-8.1.2-essentials_build.zip', sha256: 'db580001caa24ac104c8cb856cd113a87b0a443f7bdf47d8c12b1d740584a2ec' },
-    ffprobe: { url: 'https://github.com/GyanD/codexffmpeg/releases/download/8.1.2/ffmpeg-8.1.2-essentials_build.zip', sha256: 'db580001caa24ac104c8cb856cd113a87b0a443f7bdf47d8c12b1d740584a2ec' },
-  },
-  'linux/x64': { ffmpeg: { url: 'https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-11-16-15-29/ffmpeg-N-128959-g4dbee3b241-linux64-gpl.tar.xz', sha256: '098bdc14d7a5a62d7f5a1452e748a192cef66e045146e869a15ae20d1ab50544' }, ffprobe: { url: 'https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-11-16-15-29/ffmpeg-N-128959-g4dbee3b241-linux64-gpl.tar.xz', sha256: '098bdc14d7a5a62d7f5a1452e748a192cef66e045146e869a15ae20d1ab50544' } },
-  'linux/arm64': { ffmpeg: { url: 'https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-11-16-15-29/ffmpeg-N-128959-g4dbee3b241-linuxarm64-gpl.tar.xz', sha256: '59c27c4fbf895c12fa2e2add1847e90ade02582ace8dd58bda07089407033633' }, ffprobe: { url: 'https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-11-16-15-29/ffmpeg-N-128959-g4dbee3b241-linuxarm64-gpl.tar.xz', sha256: '59c27c4fbf895c12fa2e2add1847e90ade02582ace8dd58bda07089407033633' } },
-  'darwin/x64': { ffmpeg: { url: 'https://ffmpeg.martin-riedl.de/download/macos/amd64/1789931006_9.0.2/ffmpeg.zip', sha256: '7c6b4125b191cbf773832dc51f424cf2b6bb7da43007d1e066f95909e47cacd4' }, ffprobe: { url: 'https://ffmpeg.martin-riedl.de/download/macos/amd64/1789931006_9.0.2/ffprobe.zip', sha256: '2322438ed2f6319a691291b247d09c69dcaa3a982460d1f269a7e1af335cfdfd' } },
-  'darwin/arm64': { ffmpeg: { url: 'https://ffmpeg.martin-riedl.de/download/macos/arm64/1789931890_9.0.2/ffmpeg.zip', sha256: 'c8ed4c4e6978a03c485edbfe4e0a5dc2380f8a30bba5150531b31b094492d924' }, ffprobe: { url: 'https://ffmpeg.martin-riedl.de/download/macos/arm64/1789931890_9.0.2/ffprobe.zip', sha256: 'fcbe839537485eaee7a7a8bc5cbc0f90d53617e80943e8a5b2e31cb851197ea6' } },
-};
+const PINNED_AV_MANIFEST = JSON.parse(
+  fs.readFileSync(new URL('../src/shared/avBinarySources.json', import.meta.url), 'utf8'),
+);
 
 export const pinnedAvSourceFor = (name, os = OS, arch = HOST_ARCH) => {
-  const source = PINNED_AV[`${os}/${arch}`]?.[name];
+  if (name !== 'ffmpeg' && name !== 'ffprobe') {
+    throw new Error(`Unsupported AV utility: ${name}`);
+  }
+  const source = PINNED_AV_MANIFEST[`${os}/${arch}`];
   if (!source) throw new Error(`No pinned ${name} source for ${os}/${arch}`);
   return source;
 };
 
-// URL configuration. Order matters: earlier entries are tried first and
-// fallbacks are only used when they are architecturally compatible with the
-// requested CPU. evermeet.cx only ships x86_64, so it is never offered to
-// arm64; ffmpeg-static ships per-arch gzip'd binaries for both slices.
 const URLS = {
   yt_dlp: {
     win32: 'https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/latest/download/yt-dlp.exe',
@@ -75,28 +67,62 @@ export const ytDlpUrlFor = (os = OS, arch = HOST_ARCH) => {
 
 export const ffmpegSourcesFor = (os = OS, arch = HOST_ARCH) => [pinnedAvSourceFor('ffmpeg', os, arch).url];
 
-async function downloadFile(url, destPath, maxBytes = MAX_AV_ARCHIVE_BYTES) {
-  const response = await fetch(url, {
+export function parseSha256Manifest(text) {
+  const entries = new Map();
+  for (const rawLine of String(text).split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const match = /^([0-9a-fA-F]{64})\s+\*?(.+)$/.exec(line);
+    if (!match) continue;
+    const digest = match[1].toLowerCase();
+    const filename = path.basename(match[2].trim().replace(/\\/g, '/'));
+    if (filename) entries.set(filename, digest);
+  }
+  return entries;
+}
+
+export function isLgplVersionOutput(output) {
+  if (!output) return false;
+  return !/--enable-(?:gpl|nonfree)\b/i.test(output);
+}
+
+const versionTagFromOutput = (output) => {
+  const firstLine = String(output ?? '').split(/\r?\n/).find((line) => line.trim())?.trim() ?? '';
+  return firstLine.match(/version ([^ ]+)/)?.[1] ?? null;
+};
+
+export function matchesExpectedAvVersion(output, expectedPrefix) {
+  if (!output || !isLgplVersionOutput(output)) return false;
+  const tag = versionTagFromOutput(output);
+  if (!tag) return false;
+  return tag === expectedPrefix || tag.startsWith(`${expectedPrefix}-`) || tag.startsWith(`${expectedPrefix}.`);
+}
+
+async function downloadFile(url, destPath, { maxBytes = MAX_AV_ARCHIVE_BYTES, fetchImpl = fetch } = {}) {
+  const response = await fetchImpl(url, {
     headers: { 'User-Agent': `Flucto binary setup (${OS})`, Accept: 'application/octet-stream,*/*' },
-    signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS), redirect: 'follow',
+    signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
+    redirect: 'follow',
   });
   if (!response.ok) throw new Error(`Failed to download ${url}: HTTP ${response.status}`);
   const size = Number(response.headers.get('content-length'));
   if (Number.isFinite(size) && size > maxBytes) throw new Error('Downloaded archive exceeds size limit');
   if (!response.body) throw new Error('Download response has no body');
   let total = 0;
-  const cap = new Transform({ transform(chunk, _encoding, callback) {
-    total += chunk.length;
-    callback(total > maxBytes ? new Error('Downloaded archive exceeds size limit') : null, chunk);
-  } });
+  const cap = new Transform({
+    transform(chunk, _encoding, callback) {
+      total += chunk.length;
+      callback(total > maxBytes ? new Error('Downloaded archive exceeds size limit') : null, chunk);
+    },
+  });
   await pipeline(Readable.fromWeb(response.body), cap, fs.createWriteStream(destPath, { flags: 'wx' }));
 }
 
-async function downloadFileWithRetry(url, destPath, { attempts = 3, delayMs = 1500 } = {}) {
+async function downloadFileWithRetry(url, destPath, { attempts = 3, delayMs = 1500, fetchImpl = fetch } = {}) {
   let lastError = null;
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     try {
-      await downloadFile(url, destPath);
+      await downloadFile(url, destPath, { fetchImpl });
       return;
     } catch (error) {
       lastError = error;
@@ -111,10 +137,12 @@ async function downloadFileWithRetry(url, destPath, { attempts = 3, delayMs = 15
 }
 
 const sha256File = (file) => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
-const pinnedSourceForUrl = (url) => Object.values(PINNED_AV).flatMap((pair) => Object.values(pair)).find((source) => source.url === url);
+
 const safeArchivePath = (value) => {
   const p = value.replace(/\\/g, '/');
-  if (!p || p.startsWith('/') || /^[A-Za-z]:/.test(p) || p.split('/').includes('..')) throw new Error(`Unsafe archive member path: ${value}`);
+  if (!p || p.startsWith('/') || /^[A-Za-z]:/.test(p) || p.split('/').includes('..')) {
+    throw new Error(`Unsafe archive member path: ${value}`);
+  }
   return p;
 };
 
@@ -134,8 +162,14 @@ export async function extractAvMember(archivePath, memberName, destination, deco
     });
     if (matches.length !== 1) throw new Error(`Expected exactly one ${memberName} archive member; found ${matches.length}`);
     const entry = matches[0];
-    if (!Number.isFinite(entry.header.size) || entry.header.size > MAX_AV_MEMBER_BYTES || !Number.isFinite(entry.header.compressedSize)
-      || entry.header.size / Math.max(1, entry.header.compressedSize) > 1000) throw new Error('ZIP member size/compression ratio exceeds limit');
+    if (
+      !Number.isFinite(entry.header.size)
+      || entry.header.size > MAX_AV_MEMBER_BYTES
+      || !Number.isFinite(entry.header.compressedSize)
+      || entry.header.size / Math.max(1, entry.header.compressedSize) > 1000
+    ) {
+      throw new Error('ZIP member size/compression ratio exceeds limit');
+    }
     const data = entry.getData();
     if (data.length !== entry.header.size || data.length > MAX_AV_MEMBER_BYTES) throw new Error('ZIP member actual size invalid');
     fs.writeFileSync(destination, data);
@@ -144,7 +178,8 @@ export async function extractAvMember(archivePath, memberName, destination, deco
   let tarFile = archivePath;
   let ownsTarFile = false;
   if (lower.endsWith('.tar.xz')) {
-    tarFile = decompressedTarCache?.get(archivePath) ?? path.join(path.dirname(destination), `archive-${decompressedTarCache?.size ?? 0}.decompressed.tar`);
+    tarFile = decompressedTarCache?.get(archivePath)
+      ?? path.join(path.dirname(destination), `archive-${decompressedTarCache?.size ?? 0}.decompressed.tar`);
     const cached = decompressedTarCache?.has(archivePath) ?? false;
     if (!cached) {
       ownsTarFile = !decompressedTarCache;
@@ -152,17 +187,24 @@ export async function extractAvMember(archivePath, memberName, destination, deco
       const closed = new Promise((resolve, reject) => { child.once('error', reject); child.once('close', resolve); });
       const timer = setTimeout(() => child.kill(), DOWNLOAD_TIMEOUT_MS);
       let expandedBytes = 0;
-      const cap = new Transform({ transform(chunk, _encoding, callback) {
-        expandedBytes += chunk.length;
-        callback(expandedBytes > MAX_AV_DECOMPRESSED_TAR_BYTES ? new Error('Decompressed TAR exceeds size limit') : null, chunk);
-      } });
+      const cap = new Transform({
+        transform(chunk, _encoding, callback) {
+          expandedBytes += chunk.length;
+          callback(expandedBytes > MAX_AV_DECOMPRESSED_TAR_BYTES ? new Error('Decompressed TAR exceeds size limit') : null, chunk);
+        },
+      });
       try {
         await pipeline(child.stdout, cap, fs.createWriteStream(tarFile, { flags: 'wx' }));
         const code = await closed;
         if (code !== 0) throw new Error(`xz failed with exit code ${code}`);
       } catch (error) {
-        child.kill(); await closed.catch(() => undefined); fs.rmSync(tarFile, { force: true }); throw error;
-      } finally { clearTimeout(timer); }
+        child.kill();
+        await closed.catch(() => undefined);
+        fs.rmSync(tarFile, { force: true });
+        throw error;
+      } finally {
+        clearTimeout(timer);
+      }
       decompressedTarCache?.set(archivePath, tarFile);
     }
   }
@@ -172,49 +214,46 @@ export async function extractAvMember(archivePath, memberName, destination, deco
   let count = 0;
   let rejected = null;
   try {
-    await x({ file: tarFile, cwd: extractDir, strict: true, filter: (raw, entry) => {
-      let p;
-      try { p = safeArchivePath(raw); } catch (error) { rejected = error; return false; }
-      if (entry.type && !['File', 'Directory'].includes(entry.type)) { rejected = new Error(`TAR link/special member rejected: ${raw}`); return false; }
-      if (p === memberName || p.endsWith(`/${memberName}`)) {
-        count += 1;
-        if (count !== 1 || entry.type !== 'File' || !Number.isFinite(entry.size) || entry.size > MAX_AV_MEMBER_BYTES) { rejected = new Error(`Ambiguous/invalid/oversized TAR member: ${raw}`); return false; }
-        return true;
-      }
-      return entry.type === 'Directory';
-    } });
+    await x({
+      file: tarFile,
+      cwd: extractDir,
+      strict: true,
+      filter: (raw, entry) => {
+        let p;
+        try { p = safeArchivePath(raw); } catch (error) { rejected = error; return false; }
+        if (entry.type && !['File', 'Directory'].includes(entry.type)) {
+          rejected = new Error(`TAR link/special member rejected: ${raw}`);
+          return false;
+        }
+        if (p === memberName || p.endsWith(`/${memberName}`)) {
+          count += 1;
+          if (count !== 1 || entry.type !== 'File' || !Number.isFinite(entry.size) || entry.size > MAX_AV_MEMBER_BYTES) {
+            rejected = new Error(`Ambiguous/invalid/oversized TAR member: ${raw}`);
+            return false;
+          }
+          return true;
+        }
+        return entry.type === 'Directory';
+      },
+    });
     if (rejected) throw rejected;
     if (count !== 1) throw new Error(`Expected one TAR member ${memberName}`);
     const entries = [];
-    const walk = (dir) => { for (const e of fs.readdirSync(dir, { withFileTypes: true })) { const p = path.join(dir, e.name); if (e.isDirectory()) walk(p); else entries.push(p); } };
+    const walk = (dir) => {
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        const p = path.join(dir, e.name);
+        if (e.isDirectory()) walk(p);
+        else entries.push(p);
+      }
+    };
     walk(extractDir);
     if (entries.length !== 1) throw new Error(`Unexpected TAR extraction entries: ${entries.length}`);
     if (fs.statSync(entries[0]).size > MAX_AV_MEMBER_BYTES) throw new Error('Extracted TAR member exceeds size limit');
     fs.copyFileSync(entries[0], destination);
-  } finally { fs.rmSync(extractDir, { recursive: true, force: true }); if (ownsTarFile) fs.rmSync(tarFile, { force: true }); }
-}
-
-async function provisionFromSources(sources, memberName, destPath) {
-  const tempDir = fs.mkdtempSync(path.join(path.dirname(destPath), '.download-'));
-  try {
-    for (const url of sources) {
-      const source = pinnedSourceForUrl(url);
-      if (!source) throw new Error(`No pinned SHA-256 configured for ${url}`);
-      const archivePath = path.join(tempDir, path.basename(new URL(url).pathname));
-      const staged = path.join(tempDir, path.basename(destPath));
-      await downloadFileWithRetry(url, archivePath);
-      const actual = sha256File(archivePath);
-      if (actual !== source.sha256) throw new Error(`SHA-256 mismatch for ${url}`);
-      await extractAvMember(archivePath, memberName, staged);
-      if (OS !== 'win32') fs.chmodSync(staged, 0o755);
-      const args = memberName.toLowerCase().includes('ffprobe') ? ['-version'] : ['-version'];
-      if (!localBinaryVersion(staged, args)) throw new Error(`${memberName} failed staged version check`);
-      fs.mkdirSync(path.dirname(destPath), { recursive: true });
-      fs.renameSync(staged, destPath);
-      return url;
-    }
-  } finally { fs.rmSync(tempDir, { recursive: true, force: true }); }
-  throw new Error(`No pinned source configured for ${memberName}`);
+  } finally {
+    fs.rmSync(extractDir, { recursive: true, force: true });
+    if (ownsTarFile) fs.rmSync(tarFile, { force: true });
+  }
 }
 
 async function fetchLatestYtDlpVersion() {
@@ -236,15 +275,18 @@ async function fetchLatestYtDlpVersion() {
   }
 }
 
-function localBinaryVersion(binaryPath, versionArgs = ['--version']) {
+function localBinaryVersionFull(binaryPath, versionArgs = ['--version']) {
   try {
-    return execFileSync(binaryPath, versionArgs, { encoding: 'utf8' })
-      .split(/\r?\n/)
-      .find((line) => line.trim())
-      ?.trim() || null;
+    const output = execFileSync(binaryPath, versionArgs, { encoding: 'utf8' });
+    return output.trim() || null;
   } catch {
     return null;
   }
+}
+
+function localBinaryVersion(binaryPath, versionArgs = ['--version']) {
+  const full = localBinaryVersionFull(binaryPath, versionArgs);
+  return full?.split(/\r?\n/).find((line) => line.trim())?.trim() || null;
 }
 
 // Pure Mach-O header inspection so architecture checks work on any host
@@ -289,6 +331,16 @@ export function machOArchitectures(filePath) {
   return null;
 }
 
+export function validateUniversalSliceArch(filePath, nodeArch, label) {
+  const expectedMachO = NODE_TO_MACHO_ARCH[nodeArch];
+  if (!expectedMachO) throw new Error(`Unsupported macOS universal slice arch: ${nodeArch}`);
+  const archs = machOArchitectures(filePath);
+  if (!archs || !archs.includes(expectedMachO)) {
+    throw new Error(`${label} ${nodeArch} slice must contain ${expectedMachO} (found: ${archs?.join(', ') || 'not Mach-O'})`);
+  }
+  return archs;
+}
+
 // Runs `binary --version` under each requested CPU slice. The host slice must
 // always execute; non-host slices are exercised when the host can run them
 // (arm64 Macs run x86_64 through Rosetta 2) and otherwise verified
@@ -322,7 +374,6 @@ export function assertUniversalMachO(filePath, label) {
   return archs;
 }
 
-// Runs `lipo -create` to fuse per-arch binaries into a universal Mach-O.
 function lipoCreateUniversal(inputs, output) {
   execFileSync('lipo', ['-create', '-output', output, ...inputs], { stdio: 'inherit' });
 }
@@ -333,6 +384,63 @@ function assertMachOForHost(filePath, label) {
   const archs = machOArchitectures(filePath);
   if (archs && !archs.includes(hostMachO)) {
     throw new Error(`${label} cannot run on this Mac (contains ${archs.join(', ')}, needs ${hostMachO})`);
+  }
+}
+
+export async function provisionYtDlpAtomically({
+  url,
+  checksumsUrl = YT_DLP_CHECKSUMS_URL,
+  targetPath,
+  platform = OS,
+  universal = false,
+  fetchImpl = fetch,
+  validateStaged = null,
+}) {
+  const assetName = path.basename(new URL(url).pathname);
+  const manifestResponse = await fetchImpl(checksumsUrl, {
+    headers: { 'User-Agent': `Flucto binary setup (${platform})` },
+    signal: AbortSignal.timeout(30000),
+    redirect: 'follow',
+  });
+  if (!manifestResponse.ok) {
+    throw new Error(`Failed to fetch yt-dlp checksum manifest (${checksumsUrl}): HTTP ${manifestResponse.status}`);
+  }
+  const expectedSha256 = parseSha256Manifest(await manifestResponse.text()).get(assetName);
+  if (!expectedSha256) {
+    throw new Error(`yt-dlp checksum manifest does not include ${assetName}`);
+  }
+
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  const stageDir = fs.mkdtempSync(path.join(path.dirname(targetPath), '.yt-dlp-'));
+  try {
+    const stagedPath = path.join(stageDir, path.basename(targetPath));
+    await downloadFileWithRetry(url, stagedPath, { fetchImpl });
+    const actualSha256 = sha256File(stagedPath);
+    if (actualSha256 !== expectedSha256) {
+      throw new Error(`yt-dlp SHA-256 mismatch for ${assetName} (expected ${expectedSha256}, got ${actualSha256})`);
+    }
+    if (platform !== 'win32') {
+      fs.chmodSync(stagedPath, 0o755);
+    }
+    if (validateStaged) {
+      const version = validateStaged(stagedPath);
+      if (!version) throw new Error('Staged yt-dlp failed validation');
+    } else {
+      if (platform === 'darwin') {
+        if (universal) {
+          assertUniversalMachO(stagedPath, 'yt-dlp');
+          executableArchs(stagedPath, MAC_UNIVERSAL_ARCHES);
+        } else {
+          assertMachOForHost(stagedPath, 'yt-dlp');
+        }
+      }
+      if (!localBinaryVersion(stagedPath)) {
+        throw new Error('Staged yt-dlp failed --version check');
+      }
+    }
+    fs.renameSync(stagedPath, targetPath);
+  } finally {
+    fs.rmSync(stageDir, { recursive: true, force: true });
   }
 }
 
@@ -348,7 +456,7 @@ async function setupYtDlp() {
     && localYtDlpVersion
     && localYtDlpVersion !== latestYtDlpVersion,
   );
-  const shouldRefreshYtDlp = FORCE || !ytDlpExists || ytDlpOutdated;
+  const shouldRefreshYtDlp = FORCE || !ytDlpExists || !localYtDlpVersion || ytDlpOutdated;
 
   if (!shouldRefreshYtDlp) {
     console.log(`✅ yt-dlp already up to date (${localYtDlpVersion ?? 'unknown'}).`);
@@ -360,10 +468,12 @@ async function setupYtDlp() {
     } else {
       console.log('⬇️  Downloading yt-dlp...');
     }
-    await downloadFileWithRetry(ytDlpUrlFor(), ytDlpPath);
-    if (OS !== 'win32') {
-      execSync(`chmod +x "${ytDlpPath}"`);
-    }
+    await provisionYtDlpAtomically({
+      url: ytDlpUrlFor(),
+      targetPath: ytDlpPath,
+      platform: OS,
+      universal: OS === 'darwin' && UNIVERSAL,
+    });
   }
 
   if (OS === 'darwin') {
@@ -378,38 +488,6 @@ async function setupYtDlp() {
 
   const installedVersion = localBinaryVersion(ytDlpPath) ?? 'unknown';
   console.log(`✅ yt-dlp ready (${installedVersion}).`);
-}
-
-async function setupFfmpegUniversal() {
-  const ffmpegPath = path.join(BIN_DIR, 'ffmpeg');
-  if (fs.existsSync(ffmpegPath) && !FORCE) {
-    const archs = machOArchitectures(ffmpegPath);
-    if (archs && MAC_UNIVERSAL_ARCHES.every((arch) => archs.includes(arch))) {
-      console.log('✅ FFmpeg already universal.');
-      executableArchs(ffmpegPath, MAC_UNIVERSAL_ARCHES, { versionArgs: ['-version'] });
-      return;
-    }
-    console.log('⬇️  Existing FFmpeg is not universal; rebuilding slices...');
-  }
-
-  const slicePaths = [];
-  for (const arch of ['x64', 'arm64']) {
-    const slicePath = path.join(BIN_DIR, `ffmpeg-${arch}`);
-    console.log(`⬇️  Provisioning FFmpeg ${arch} slice...`);
-    await provisionFromSources(ffmpegSourcesFor('darwin', arch), 'ffmpeg', slicePath);
-    execSync(`chmod +x "${slicePath}"`);
-    slicePaths.push(slicePath);
-  }
-
-  console.log('🔀 Creating universal FFmpeg with lipo...');
-  lipoCreateUniversal(slicePaths, ffmpegPath);
-  for (const slicePath of slicePaths) fs.rmSync(slicePath, { force: true });
-  execSync(`chmod +x "${ffmpegPath}"`);
-
-  assertUniversalMachO(ffmpegPath, 'FFmpeg');
-  const executed = executableArchs(ffmpegPath, MAC_UNIVERSAL_ARCHES, { versionArgs: ['-version'] });
-  const version = localBinaryVersion(ffmpegPath, ['-version']) ?? 'unknown';
-  console.log(`✅ FFmpeg universal (x86_64+arm64, ${version}); executed on ${executed.join(', ') || 'host slice only'}.`);
 }
 
 export function replaceAvPairAtomically(pairs, { rename = fs.renameSync, remove = fs.rmSync, exists = fs.existsSync } = {}) {
@@ -434,131 +512,117 @@ export function replaceAvPairAtomically(pairs, { rename = fs.renameSync, remove 
     for (const item of backups.reverse()) {
       try { rename(item.backup, item.target); } catch (rollbackError) { rollbackErrors.push(rollbackError); }
     }
-    if (rollbackErrors.length) throw new AggregateError([error, ...rollbackErrors], `FFmpeg/FFprobe replacement failed and rollback was incomplete; preserved backups at ${backupDir}`);
+    if (rollbackErrors.length) {
+      throw new AggregateError(
+        [error, ...rollbackErrors],
+        `FFmpeg/FFprobe replacement failed and rollback was incomplete; preserved backups at ${backupDir}`,
+      );
+    }
     remove(backupDir, { recursive: true, force: true });
     throw error;
   }
   remove(backupDir, { recursive: true, force: true });
 }
 
+function existingAvPairIsValid(expectedPrefix) {
+  const ext = OS === 'win32' ? '.exe' : '';
+  const ffmpegPath = path.join(BIN_DIR, `ffmpeg${ext}`);
+  const ffprobePath = path.join(BIN_DIR, `ffprobe${ext}`);
+  if (!fs.existsSync(ffmpegPath) || !fs.existsSync(ffprobePath)) return false;
+  if (OS === 'darwin' && UNIVERSAL) {
+    try {
+      assertUniversalMachO(ffmpegPath, 'ffmpeg');
+      assertUniversalMachO(ffprobePath, 'ffprobe');
+    } catch {
+      return false;
+    }
+  }
+  const ffmpegOut = localBinaryVersionFull(ffmpegPath, ['-version']);
+  const ffprobeOut = localBinaryVersionFull(ffprobePath, ['-version']);
+  if (!matchesExpectedAvVersion(ffmpegOut, expectedPrefix) || !matchesExpectedAvVersion(ffprobeOut, expectedPrefix)) {
+    return false;
+  }
+  const fTag = versionTagFromOutput(ffmpegOut);
+  const pTag = versionTagFromOutput(ffprobeOut);
+  return Boolean(fTag && pTag && fTag === pTag);
+}
+
 async function setupAvPair() {
+  const hostSource = pinnedAvSourceFor('ffmpeg', OS, HOST_ARCH);
+  if (!FORCE && existingAvPairIsValid(hostSource.expectedVersionPrefix)) {
+    console.log(`✅ FFmpeg/FFprobe LGPL pair already valid (${hostSource.expectedVersionPrefix}).`);
+    return;
+  }
+
   const stageDir = fs.mkdtempSync(path.join(BIN_DIR, '.av-pair-'));
   try {
     const staged = [];
     const arches = OS === 'darwin' && UNIVERSAL ? ['x64', 'arm64'] : [HOST_ARCH];
-    const sourcePairs = arches.flatMap((arch) => ['ffmpeg', 'ffprobe'].map((tool) => ({ tool, arch, source: pinnedAvSourceFor(tool, OS, arch) })));
+    const sourcePairs = arches.flatMap((arch) =>
+      ['ffmpeg', 'ffprobe'].map((tool) => ({ tool, arch, source: pinnedAvSourceFor(tool, OS, arch) })),
+    );
     const archives = new Map();
     for (const { source } of sourcePairs) {
       if (archives.has(source.url)) continue;
+      if (!source.sha256 || !/^[a-f0-9]{64}$/.test(source.sha256)) {
+        throw new Error(`Invalid pinned SHA-256 configured for ${source.url}`);
+      }
       const archivePath = path.join(stageDir, `archive-${archives.size}-${path.basename(new URL(source.url).pathname)}`);
       await downloadFileWithRetry(source.url, archivePath);
       if (sha256File(archivePath) !== source.sha256) throw new Error(`SHA-256 mismatch for ${source.url}`);
       archives.set(source.url, archivePath);
     }
     const decompressedTarCache = new Map();
-    const stageMember = async (tool, source, output) => {
+    const extractStaged = async (memberName, source, output) => {
       const archivePath = archives.get(source.url);
       if (!archivePath) throw new Error(`Pinned archive missing: ${source.url}`);
-      await extractAvMember(archivePath, tool, output, decompressedTarCache);
+      await extractAvMember(archivePath, memberName, output, decompressedTarCache);
       if (OS !== 'win32') fs.chmodSync(output, 0o755);
-      if (!localBinaryVersion(output, ['-version'])) throw new Error(`${tool} staged version validation failed`);
     };
     if (OS === 'darwin' && UNIVERSAL) {
       const slices = { ffmpeg: [], ffprobe: [] };
       for (const { tool, arch, source } of sourcePairs) {
         const slice = path.join(stageDir, `${tool}-${arch}`);
-        await stageMember(tool, source, slice);
+        await extractStaged(tool, source, slice);
+        // Validate per-arch Mach-O header without executing foreign CPU slices.
+        validateUniversalSliceArch(slice, arch, tool);
         slices[tool].push(slice);
       }
       for (const tool of ['ffmpeg', 'ffprobe']) {
         const output = path.join(stageDir, tool);
         lipoCreateUniversal(slices[tool], output);
+        fs.chmodSync(output, 0o755);
         assertUniversalMachO(output, tool);
-        if (!localBinaryVersion(output, ['-version'])) throw new Error(`${tool} universal staged version check failed`);
+        executableArchs(output, MAC_UNIVERSAL_ARCHES, { versionArgs: ['-version'] });
+        const fullOut = localBinaryVersionFull(output, ['-version']);
+        if (!matchesExpectedAvVersion(fullOut, hostSource.expectedVersionPrefix)) {
+          throw new Error(`${tool} universal staged binary failed LGPL/version check`);
+        }
         staged.push({ staged: output, target: path.join(BIN_DIR, tool) });
       }
     } else {
       for (const { tool, source } of sourcePairs) {
         const executable = OS === 'win32' ? `${tool}.exe` : tool;
         const output = path.join(stageDir, executable);
-        await stageMember(executable, source, output);
+        await extractStaged(executable, source, output);
+        const fullOut = localBinaryVersionFull(output, ['-version']);
+        if (!matchesExpectedAvVersion(fullOut, source.expectedVersionPrefix)) {
+          throw new Error(`${tool} staged binary failed LGPL/version check`);
+        }
         staged.push({ staged: output, target: path.join(BIN_DIR, executable) });
       }
     }
-    const versions = staged.map(({ staged: file }) => localBinaryVersion(file, ['-version']));
-    const versionTag = (value) => value?.match(/version ([^ ]+)/)?.[1];
-    if (!versions[0] || !versions[1] || versionTag(versions[0]) !== versionTag(versions[1])) throw new Error('Pinned FFmpeg/FFprobe staged versions do not match');
+    const versions = staged.map(({ staged: file }) => localBinaryVersionFull(file, ['-version']));
+    const fTag = versionTagFromOutput(versions[0]);
+    const pTag = versionTagFromOutput(versions[1]);
+    if (!fTag || !pTag || fTag !== pTag) {
+      throw new Error('Pinned FFmpeg/FFprobe staged versions do not match');
+    }
     replaceAvPairAtomically(staged);
-    console.log(`✅ FFmpeg/FFprobe pinned pair installed (${versionTag(versions[0])}).`);
-  } finally { fs.rmSync(stageDir, { recursive: true, force: true }); }
-}
-
-async function setupFfprobeUniversal() {
-  const target = path.join(BIN_DIR, 'ffprobe');
-  const ffmpegVersion = localBinaryVersion(path.join(BIN_DIR, 'ffmpeg'), ['-version']);
-  if (fs.existsSync(target) && !FORCE) {
-    try {
-      assertUniversalMachO(target, 'FFprobe');
-      const current = localBinaryVersion(target, ['-version']);
-      if (current && ffmpegVersion && current.includes(ffmpegVersion.match(/version ([^ ]+)/)?.[1] ?? '\u0000')) return;
-    } catch { /* rebuild invalid or mismatched installed probe */ }
+    console.log(`✅ FFmpeg/FFprobe LGPL pair installed (${fTag}).`);
+  } finally {
+    fs.rmSync(stageDir, { recursive: true, force: true });
   }
-  const slices = [];
-  for (const arch of ['x64', 'arm64']) {
-    const slice = path.join(BIN_DIR, `ffprobe-${arch}`);
-    await provisionFromSources([pinnedAvSourceFor('ffprobe', 'darwin', arch).url], 'ffprobe', slice);
-    slices.push(slice);
-  }
-  const staged = path.join(BIN_DIR, '.ffprobe-universal-staged');
-  lipoCreateUniversal(slices, staged);
-  assertUniversalMachO(staged, 'FFprobe');
-  if (!localBinaryVersion(staged, ['-version'])) throw new Error('Universal FFprobe failed version check');
-  fs.renameSync(staged, target);
-  for (const slice of slices) fs.rmSync(slice, { force: true });
-}
-
-async function setupFfprobe() {
-  if (OS === 'darwin' && UNIVERSAL) return setupFfprobeUniversal();
-  const target = path.join(BIN_DIR, OS === 'win32' ? 'ffprobe.exe' : 'ffprobe');
-  const ffmpegVersion = localBinaryVersion(path.join(BIN_DIR, OS === 'win32' ? 'ffmpeg.exe' : 'ffmpeg'), ['-version']);
-  if (fs.existsSync(target) && !FORCE) {
-    const currentVersion = localBinaryVersion(target, ['-version']);
-    if (currentVersion && ffmpegVersion && currentVersion.includes(ffmpegVersion.match(/version ([^ ]+)/)?.[1] ?? '\u0000')) return;
-  }
-  const source = pinnedAvSourceFor('ffprobe', OS, HOST_ARCH);
-  await provisionFromSources([source.url], OS === 'win32' ? 'ffprobe.exe' : 'ffprobe', target);
-}
-
-async function setupFfmpeg() {
-  const ffmpegName = OS === 'win32' ? 'ffmpeg.exe' : 'ffmpeg';
-  const ffmpegPath = path.join(BIN_DIR, ffmpegName);
-
-  if (OS === 'darwin' && UNIVERSAL) {
-    await setupFfmpegUniversal();
-    return;
-  }
-
-  if (fs.existsSync(ffmpegPath) && !FORCE) {
-    console.log('✅ FFmpeg already exists.');
-    return;
-  }
-
-  console.log(FORCE && fs.existsSync(ffmpegPath) ? '⬇️  Re-downloading FFmpeg (--force)...' : '⬇️  Downloading FFmpeg...');
-  const memberName = OS === 'win32' ? 'ffmpeg.exe' : 'ffmpeg';
-  await provisionFromSources(ffmpegSourcesFor(), memberName, ffmpegPath);
-  if (OS !== 'win32') {
-    execSync(`chmod +x "${ffmpegPath}"`);
-  }
-
-  if (OS === 'darwin') {
-    assertMachOForHost(ffmpegPath, 'FFmpeg');
-  }
-
-  const version = localBinaryVersion(ffmpegPath, ['-version']);
-  if (!version) {
-    throw new Error(`FFmpeg was provisioned to ${ffmpegPath} but failed its -version check`);
-  }
-  console.log(`✅ FFmpeg ready (${version}).`);
 }
 
 export async function setup() {

@@ -77,36 +77,3 @@ export const checkSystemHealth = async (): Promise<{ valid: boolean; missing: st
     missing,
   };
 };
-
-/**
- * yt-dlp 실행 인자 생성
- * @param url YouTube URL
- * @param outputPath 다운로드 경로
- * @param format 포맷 (mp4/mp3)
- * @returns string[]
- */
-export const createYtDlpArgs = (url: string, outputPath: string, format: 'mp4' | 'mp3'): string[] => {
-  const baseArgs = [
-    '--no-warnings',
-    '--no-playlist',
-    '--no-overwrites',
-    '--continue',
-  ];
-
-  if (format === 'mp3') {
-    return [
-      ...baseArgs,
-      '-x', '--audio-format', 'mp3',
-      '--audio-quality', '0',
-      '-o', path.join(outputPath, '%(title)s.%(ext)s'),
-      url,
-    ];
-  } else {
-    return [
-      ...baseArgs,
-      '-f', 'best[height<=720]',
-      '-o', path.join(outputPath, '%(title)s.%(ext)s'),
-      url,
-    ];
-  }
-};

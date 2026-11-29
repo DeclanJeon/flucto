@@ -44,3 +44,11 @@ That run also exposed an FFmpeg 9 command incompatibility: `-vsync 0` is rejecte
 2. Approve redistribution/licensing obligations for each binary/build.
 3. Run native install/package smoke for Windows x64, Linux x64/arm64, and macOS x64/arm64. Execute `-version`, verify architecture, and probe a generated fixture with the packaged FFmpeg/FFprobe pair.
 4. Confirm the universal macOS pair contains both architectures and that packaged app signing/quarantine behavior works.
+
+## Superseded by LGPL-2.1-or-later immutable migration (2026-11-30)
+
+All GPL and expiring-autobuild candidates listed above have been retired and replaced by **LGPL-2.1-or-later** FFmpeg/FFprobe binaries hosted immutably under release tag `ffmpeg-lgpl-8.1.2` and defined in a single shared manifest at `src/shared/avBinarySources.json`:
+
+- **Windows (`x64`, `arm64`) and Linux (`x64`, `arm64`):** Verified LGPL `n8.1` builds mirrored from `BtbN/FFmpeg-Builds` via `.github/workflows/build-ffmpeg-lgpl.yml`.
+- **macOS (`x64`, `arm64`):** Reproducibly compiled by `.github/workflows/build-ffmpeg-lgpl.yml` from pinned official `ffmpeg-8.1.2.tar.xz`, `lame-3.100.tar.gz`, and `dav1d-1.5.1.tar.xz` tarballs with `--disable-gpl --disable-nonfree --disable-version3 --disable-autodetect --enable-securetransport --enable-libmp3lame --enable-libdav1d` and zero Homebrew dylib dependencies.
+- Both `binaryInstaller.ts` and `scripts/setup-binaries.mjs` reject any binary whose `-version` output includes `--enable-gpl` or `--enable-nonfree`. Unpacked license texts (`LICENSE`, `THIRD-PARTY-NOTICES.md`, `licenses/COPYING.LGPLv2.1`) are distributed alongside `resources/bin/` in desktop installers.
