@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.24.0](https://github.com/DeclanJeon/flucto/compare/v1.23.0...v1.24.0) (2026-11-29)
+
+### Features
+
+* **license:** add MIT license, unpacked LGPLv2.1 notices, and immutable LGPL FFmpeg manifest ([85d2da5](https://github.com/DeclanJeon/flucto/commit/85d2da53264327a193a37063afcdd8c040fa347a))
+
+### Bug Fixes
+
+* **cli-setup:** isolate PATH via shims, migrate legacy PATH entries, and harden installers ([df2dbf6](https://github.com/DeclanJeon/flucto/commit/df2dbf62612e22619379fbf78feed3912ea99c3a))
+* **package-smoke:** exit 0 from PowerShell Get-Command absence check ([46cb7ae](https://github.com/DeclanJeon/flucto/commit/46cb7ae7f8e0de5ad808d12c6d4926d28876179c))
+* **release-tools:** reuse existing draft releases on 404 and log numeric release id ([96f5b01](https://github.com/DeclanJeon/flucto/commit/96f5b010aa919d737470484c56041a148e33e87c))
+* **setup-binaries:** verify yt-dlp checksums atomically, skip valid LGPL pairs, and fix macOS universal validation ([175da73](https://github.com/DeclanJeon/flucto/commit/175da7357ccfa5ea479da00e94df1351b08e693e))
+* **stage2:** address whole-branch review findings (Windows URL paths, PS1 anchoring/BOM, runtime audit) ([9f7ccd3](https://github.com/DeclanJeon/flucto/commit/9f7ccd3feb09621c2b80c744fc06d60981a1503b))
+
 ## [1.23.0](https://github.com/DeclanJeon/flucto/compare/v1.22.0...v1.23.0) (2026-11-29)
 
 ### Features
