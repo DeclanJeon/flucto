@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.23.0](https://github.com/DeclanJeon/flucto/compare/v1.22.0...v1.23.0) (2026-11-29)
+
+### Features
+
+* **search:** finalize social search JSON contract, relevance matching, and docs ([4b89ff1](https://github.com/DeclanJeon/flucto/commit/4b89ff1a6ccdf55e4a93a8e2b8d14e2a3dc658f6))
+* **security:** add urlGuard and replace substring host matching ([37136d4](https://github.com/DeclanJeon/flucto/commit/37136d4fcf29df88297c3458d54aba4e4f3f9714))
+* **security:** enable sandboxed CJS preload, dual CSP, and centralized IPC guards ([625d18e](https://github.com/DeclanJeon/flucto/commit/625d18e8a35b4da33a288c7bb7b4dba0c89c6bc4))
+
+### Bug Fixes
+
+* correct cutScoreMax, analysis task arrays, auto transcript language, and skill version gate ([4e818f2](https://github.com/DeclanJeon/flucto/commit/4e818f2fd4c3c19aef5fc6dab889afb516fe6a6b))
+* **security:** address whole-branch review findings ([ee48a72](https://github.com/DeclanJeon/flucto/commit/ee48a722640141268ab1cd0faf3e45f6dca90837))
+* **security:** harden yt-dlp args, batch parsing, TLS, SSRF, and downloads ([53a9f88](https://github.com/DeclanJeon/flucto/commit/53a9f8877bca71486a972029bd603b00215a5cc6))
+* **security:** verify yt-dlp SHA2-256SUMS and stop loading binaries from cwd/bin ([b714712](https://github.com/DeclanJeon/flucto/commit/b714712ffe45d346edc5765a27e3e7448964094a))
+* **threads:** validate video URL and redirect hops without breaking offline fetch mocks ([5786c17](https://github.com/DeclanJeon/flucto/commit/5786c173ec24a4db64c847952439b44f2448154a))
+
 ## [1.22.0](https://github.com/DeclanJeon/flucto/compare/v1.21.0...v1.22.0) (2026-11-17)
 
 ### Features
