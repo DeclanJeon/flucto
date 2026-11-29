@@ -21,7 +21,21 @@ import subprocess
 import time
 from urllib.parse import parse_qs, urlsplit
 
-ADAPTER_VERSION = "1.19.0"
+ADAPTER_VERSION = ">=1.19.0,<2.0.0"
+MIN_ADAPTER_VERSION = (1, 19, 0)
+MAX_ADAPTER_MAJOR = 1
+
+
+def parse_semver(text: str) -> tuple[int, int, int] | None:
+    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?", text.strip())
+    if not match:
+        return None
+    return (int(match.group(1)), int(match.group(2)), int(match.group(3)))
+
+
+def is_supported_flucto_version(text: str) -> bool:
+    parsed = parse_semver(text)
+    return parsed is not None and parsed >= MIN_ADAPTER_VERSION and parsed[0] <= MAX_ADAPTER_MAJOR
 # Reviewed host/path boundaries, not a guarantee these sites currently work.
 SITES = {
     "youtube": ({"youtube.com", "youtu.be"}, r"unused"),
@@ -225,8 +239,8 @@ def search_report(args, runner):
     version = runner.call(["--version"])
     version_text = version.get("stdout", "").strip().removeprefix("v")
     report["runtime_version"] = clean(version_text)
-    if version.get("exit_code") != 0 or version_text != ADAPTER_VERSION:
-        report.update(status="blocked", warnings=["Flucto 1.19.0 adapter only: unavailable/unreviewed version; no search started"])
+    if version.get("exit_code") != 0 or not is_supported_flucto_version(version_text):
+        report.update(status="blocked", warnings=[f"Flucto {ADAPTER_VERSION} adapter only: unavailable/unreviewed version; no search started"])
         return report
     seen = {}
     for query in args.query:

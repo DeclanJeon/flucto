@@ -428,7 +428,7 @@ export const computeShotSignals = (
     : ((lastLuma - firstLuma) / (duration || 1)) / 128;
   return {
     motion: Number((stddev(lumaInShot) / 128).toFixed(4)),
-    cutScoreMax: Number(mean(scoresInShot.length > 0 ? scoresInShot : [0]).toFixed(4)),
+    cutScoreMax: Number((scoresInShot.length > 0 ? Math.max(...scoresInShot) : 0).toFixed(4)),
     lumaMean: Number(mean(lumaInShot).toFixed(2)),
     lumaStddev: Number(stddev(lumaInShot).toFixed(2)),
     brightnessTrend: Number(trend.toFixed(4)),

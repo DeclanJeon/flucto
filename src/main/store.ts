@@ -151,12 +151,7 @@ export const getStoredDownloadSettings = (): {
 export const getStoredTranscriptSettings = (): TranscriptSettings => {
   const stored: unknown = settingsStore.get('transcriptSettings');
   if (isTranscriptSettings(stored)) {
-    const settings = { ...getTranscriptSettingsDefaults(), ...stored };
-    if (settings.language === null) {
-      settings.language = defaultTranscriptSettings.language;
-      settingsStore.set('transcriptSettings', settings);
-    }
-    return settings;
+    return { ...getTranscriptSettingsDefaults(), ...stored };
   }
   const defaults = getTranscriptSettingsDefaults();
   settingsStore.set('transcriptSettings', defaults);

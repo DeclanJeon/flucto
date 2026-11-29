@@ -313,6 +313,9 @@ export const writeStructuredAnalysisReport = async (input: {
       output: `Candidate shot for ${observation.shotId}`,
       acceptanceCriteria: ['Compare framing, subject placement, duration, and visible lighting against the reference.', 'Reject unsupported assumptions about original production equipment.', 'Keep generated or captured footage rights-cleared.'],
       promptDraft: null,
+      evidenceIds: [...evidenceIds],
+      limitations: [...base.limitations],
+      toolRecommendationIds: [] as string[],
     };
     const edit = {
       ...base,
@@ -324,6 +327,9 @@ export const writeStructuredAnalysisReport = async (input: {
       output: `Edited shot segment ${observation.shotId}`,
       acceptanceCriteria: ['In/out and duration are reviewed against the reference.', 'Transition and audio treatment remain explicitly unknown until inspected.'],
       promptDraft: null,
+      evidenceIds: [...evidenceIds],
+      limitations: [...base.limitations],
+      toolRecommendationIds: [] as string[],
     };
     return [base, production, edit];
   });

@@ -147,7 +147,7 @@ export const TranscriptSettings: React.FC<TranscriptSettingsProps> = ({ settings
             <Languages size={13} /> Language
           </span>
           <select
-            value={settings.language ?? 'en'}
+            value={settings.language ?? 'auto'}
             onChange={(event) => void handleLanguageChange(event.target.value)}
             className="w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-gray-200 outline-none focus:border-blue-500/60"
           >
