@@ -1,17 +1,9 @@
-import { chromium } from 'playwright-core';
 import type { VideoInfo } from '../../shared/types.js';
 import { VIDEO_SEARCH_SITES } from '../../shared/videoSearchPlatforms.js';
+import { withAnonymousPage } from './webIndexSearch.js';
 
 export async function searchBrowserVideos(platform: 'bilibili' | 'dailymotion' | 'nicovideo' | 'ok' | 'vkvideo', query: string, limit: number): Promise<VideoInfo[]> {
-  const browser = await chromium.launch({
-    ...(process.env.FLUCTO_CHROME_PATH ? { executablePath: process.env.FLUCTO_CHROME_PATH } : { channel: 'chrome' }),
-    headless: true,
-    timeout: 15_000,
-  }).catch(() => {
-    throw new Error('Browser search needs locally installed Google Chrome, or FLUCTO_CHROME_PATH pointing to Chromium.');
-  });
-  try {
-    const page = await browser.newPage();
+  return withAnonymousPage(async (page) => {
     const site = VIDEO_SEARCH_SITES[platform];
     await page.goto(site.searchUrl(query), { waitUntil: 'domcontentloaded', timeout: 20_000 });
     const rule = { host: site.hosts[0], path: site.mediaPath };
@@ -49,7 +41,5 @@ export async function searchBrowserVideos(platform: 'bilibili' | 'dailymotion' |
       }
       return Array.from(videos.values()).slice(0, limit);
     }, { rule, limit });
-  } finally {
-    await browser.close();
-  }
+  });
 }

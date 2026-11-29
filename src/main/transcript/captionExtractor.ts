@@ -154,7 +154,14 @@ export const resolveCaptionLanguageCandidates = (
 };
 
 export const parseJson3Captions = (payload: string): TranscriptSegment[] => {
-  const root = JSON.parse(payload) as Record<string, unknown>;
+  let root: Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(payload) as unknown;
+    if (!parsed || typeof parsed !== 'object') return [];
+    root = parsed as Record<string, unknown>;
+  } catch {
+    return [];
+  }
   const events = Array.isArray(root.events) ? root.events : [];
   const segments: TranscriptSegment[] = [];
 
@@ -347,6 +354,44 @@ export const buildCaptionDownloadArgs = (
   ];
 };
 
+const DEFAULT_CAPTION_TIMEOUT_MS = 60_000;
+
+export interface ScheduleRetryAttemptOptions<T> {
+  scheduler: { run<R>(task: () => Promise<R>, minIntervalMs?: number): Promise<R> };
+  minIntervalMs?: number;
+  maxRetries: number;
+  attemptFn: (attempt: number) => Promise<T>;
+  shouldRetry: (error: unknown, attempt: number) => boolean;
+  getDelayMs: (error: unknown, attempt: number) => number;
+}
+
+/**
+ * Runs each attempt through the rate-limiting scheduler, while sleeping for
+ * retry backoffs OUTSIDE the scheduler lock so concurrent requests are not blocked.
+ */
+export const scheduleRetryAttempt = async <T>({
+  scheduler,
+  minIntervalMs,
+  maxRetries,
+  attemptFn,
+  shouldRetry,
+  getDelayMs,
+}: ScheduleRetryAttemptOptions<T>): Promise<T> => {
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    try {
+      return await scheduler.run(() => attemptFn(attempt), minIntervalMs);
+    } catch (error: unknown) {
+      lastError = error;
+      if (attempt >= maxRetries || !shouldRetry(error, attempt)) {
+        throw error;
+      }
+      await sleepMs(getDelayMs(error, attempt));
+    }
+  }
+  throw lastError ?? new Error('Scheduled retry attempts exhausted.');
+};
+
 const downloadCaptionLanguage = async (
   url: string,
   language: string,
@@ -358,7 +403,7 @@ const downloadCaptionLanguage = async (
   const downloadResult = await execa(
     ytDlpPath,
     buildCaptionDownloadArgs(url, language, tmpDir, network),
-    { reject: false },
+    { reject: false, timeoutMs: DEFAULT_CAPTION_TIMEOUT_MS },
   );
 
   const files = listCaptionFiles(tmpDir);
@@ -403,10 +448,7 @@ export const extractTranscript = async (
   const ytBinaries = options.binaries ?? binaries;
   const network = resolveCaptionNetworkOptions(options.network ?? {});
 
-  return globalCaptionScheduler.run(
-    () => extractTranscriptNow(url, language, ytBinaries, network),
-    network.minIntervalMs,
-  );
+  return extractTranscriptNow(url, language, ytBinaries, network);
 };
 
 const extractTranscriptNow = async (
@@ -442,27 +484,17 @@ const extractTranscriptNow = async (
   let tmpDir: string | null = null;
   try {
     const maxRetries = Math.max(0, network.maxRetries ?? 3);
-    let info: YtDlpMetadata | null = null;
-    let lastError: unknown = null;
-
-    for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
-      try {
-        info = await fetchCaptionInfo(url, binaries, network);
-        lastError = null;
-        break;
-      } catch (error: unknown) {
-        lastError = error;
+    const info = await scheduleRetryAttempt({
+      scheduler: globalCaptionScheduler,
+      minIntervalMs: network.minIntervalMs,
+      maxRetries,
+      attemptFn: () => fetchCaptionInfo(url, binaries, network),
+      shouldRetry: (error) => toTranscriptError(error).code === 'RATE_LIMITED',
+      getDelayMs: (error, attempt) => {
         const transcriptError = toTranscriptError(error);
-        if (transcriptError.code !== 'RATE_LIMITED' || attempt >= maxRetries) {
-          throw transcriptError;
-        }
-        await sleepMs(backoffDelayMs(attempt, parseRetryAfterMs(transcriptError.detail ?? transcriptError.message)));
-      }
-    }
-
-    if (!info) {
-      throw toTranscriptError(lastError ?? new Error('Caption metadata fetch failed.'));
-    }
+        return backoffDelayMs(attempt, parseRetryAfterMs(transcriptError.detail ?? transcriptError.message));
+      },
+    });
 
     const availableLanguages = listCaptionLanguagesFromInfo(info);
     const languageCandidates = resolveCaptionLanguageCandidates(info, requestedLanguage);
@@ -478,7 +510,10 @@ const extractTranscriptNow = async (
     for (const candidateLanguage of limitCaptionLanguageCandidates(languageCandidates)) {
       attemptedLanguages.push(candidateLanguage);
       for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
-        const download = await downloadCaptionLanguage(url, candidateLanguage, tmpDir, ytDlpPath, network);
+        const download = await globalCaptionScheduler.run(
+          () => downloadCaptionLanguage(url, candidateLanguage, tmpDir!, ytDlpPath, network),
+          network.minIntervalMs,
+        );
         if (download.segments.length > 0) {
           const extraction = {
             segments: download.segments,
