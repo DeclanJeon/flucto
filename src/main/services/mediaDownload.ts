@@ -22,6 +22,7 @@ export interface MediaDownloadOptions {
   title?: string;
   forceOverwrite?: boolean;
   network?: CaptionNetworkOptions;
+  signal?: AbortSignal;
 }
 
 export interface MediaDownloadDeps {
@@ -193,20 +194,35 @@ export const runMediaDownload = async (
     return { success: false, message, requestId, title, url: options.url, format: options.format };
   }
 
+  const isCancelledError = (error: unknown): boolean =>
+    Boolean(options.signal?.aborted || (error && typeof error === 'object' && 'cancelled' in error && (error as { cancelled?: unknown }).cancelled === true));
+
+  if (options.signal?.aborted) {
+    deps.onProgress?.({ requestId, url: safeUrl, status: 'cancelled', progress: 0, error: 'Download cancelled.', title });
+    return { success: false, cancelled: true, message: 'Download cancelled.', requestId, title, url: safeUrl, format: options.format };
+  }
+
   // Check if a custom adapter handles this URL (e.g. Threads)
   const adapter = registry.resolve(safeUrl);
   if (adapter) {
     const strategy = adapter.getStrategy(safeUrl);
     if ((strategy === 'custom-api' || strategy === 'browser') && adapter.download) {
       const result = await adapter.download(
-        { url: safeUrl, outputDir: options.outputDir, format: options.format, requestId, title: options.title },
+        { url: safeUrl, outputDir: options.outputDir, format: options.format, requestId, title: options.title, signal: options.signal },
         deps.onProgress,
       );
+      if (options.signal?.aborted) {
+        deps.onProgress?.({ requestId, url: safeUrl, status: 'cancelled', progress: 0, error: 'Download cancelled.', title });
+        return { success: false, cancelled: true, message: 'Download cancelled.', requestId, title, url: safeUrl, format: options.format };
+      }
       return { ...result, requestId, title, url: safeUrl, format: options.format };
     }
   }
 
   const tryDownload = async (retryCount = 0): Promise<void> => {
+    if (options.signal?.aborted) {
+      throw Object.assign(new Error('Download cancelled.'), { cancelled: true });
+    }
     const retryExtraArgs = hostMatches(options.url, ['x.com', 'twitter.com']) && retryCount > 0
       ? ['--extractor-args', 'twitter:api=graph']
       : [];
@@ -221,7 +237,7 @@ export const runMediaDownload = async (
     });
 
     try {
-      const subprocess = execa(deps.binaries.ytDlpPath, args);
+      const subprocess = execa(deps.binaries.ytDlpPath, args, { signal: options.signal });
       subprocess.stdout?.on('data', (data) => {
         const output = data.toString();
         const progress = parseDownloadProgress(output);
@@ -238,8 +254,14 @@ export const runMediaDownload = async (
       const result = await subprocess;
       finalFilePath = parseFinalFilePath(result.stdout) ?? undefined;
     } catch (error: unknown) {
+      if (isCancelledError(error)) {
+        throw Object.assign(new Error('Download cancelled.'), { cancelled: true });
+      }
       if (hostMatches(options.url, ['x.com', 'twitter.com']) && retryCount < 2) {
         await sleep(1000 * (retryCount + 1));
+        if (options.signal?.aborted) {
+          throw Object.assign(new Error('Download cancelled.'), { cancelled: true });
+        }
         return tryDownload(retryCount + 1);
       }
       throw error;
@@ -268,6 +290,25 @@ export const runMediaDownload = async (
       format: options.format,
     };
   } catch (error: unknown) {
+    if (isCancelledError(error)) {
+      deps.onProgress?.({
+        requestId,
+        url: safeUrl,
+        status: 'cancelled',
+        progress: 0,
+        error: 'Download cancelled.',
+        title,
+      });
+      return {
+        success: false,
+        cancelled: true,
+        message: 'Download cancelled.',
+        requestId,
+        title,
+        url: safeUrl,
+        format: options.format,
+      };
+    }
     const message = error instanceof Error ? error.message : String(error);
     deps.onProgress?.({
       requestId,

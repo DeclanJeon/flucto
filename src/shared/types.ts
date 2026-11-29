@@ -75,6 +75,7 @@ export interface TranscriptBatchSummary {
   total: number;
   succeeded: number;
   failed: number;
+  failedUrls?: string[];
 }
 
 export interface GitHubStarState {
@@ -138,6 +139,24 @@ export interface DownloadResponse {
   success: boolean;
   message: string;
   filePath?: string;
+  cancelled?: boolean;
+}
+
+export interface BatchDownloadItemResult {
+  url: string;
+  requestId: string;
+  success: boolean;
+  cancelled?: boolean;
+  filePath?: string;
+  message: string;
+}
+
+export interface BatchDownloadSummary {
+  total: number;
+  succeeded: number;
+  failed: number;
+  cancelled: number;
+  results: BatchDownloadItemResult[];
 }
 
 /**
@@ -290,7 +309,7 @@ export interface SearchJsonResponse extends Omit<VideoSearchResponse, 'videos' |
 export interface DownloadProgress {
   requestId: string;
   url: string;
-  status: 'pending' | 'downloading' | 'completed' | 'error';
+  status: 'pending' | 'downloading' | 'completed' | 'error' | 'cancelled';
   progress: number;
   speed?: string;
   eta?: string;
@@ -421,8 +440,10 @@ export interface IElectronAPI {
     titles?: string[],
     formatOverrides?: { videoFormatId: string | null; audioFormatId: string | null },
     notifyPerItemInBatch?: boolean,
-  ) => Promise<void>;
-  downloadSingle: (data: SingleDownloadRequest) => Promise<void>;
+  ) => Promise<BatchDownloadSummary>;
+  downloadSingle: (data: SingleDownloadRequest) => Promise<DownloadResponse>;
+  cancelDownload?: (requestId?: string) => Promise<{ cancelledIds: string[] }>;
+  notifyRendererReady?: () => void;
   getVideoInfo: (url: string) => Promise<VideoInfo>;
   getPostImages: (url: string) => Promise<PostImageInfo[]>;
   downloadImages: (items: Array<{ url: string; title: string }>) => Promise<ImageDownloadSummary>;
@@ -432,6 +453,7 @@ export interface IElectronAPI {
   getAvailableFormats: (url: string) => Promise<FormatOption[]>;
   openDownloadsFolder: () => Promise<void>;
   onDownloadProgress: (callback: (progress: DownloadProgress) => void) => void;
+  offDownloadProgress?: (callback: (progress: DownloadProgress) => void) => void;
   getTranscriptLanguages: (url: string) => Promise<CaptionLanguage[]>;
   getGitHubStarState: () => Promise<GitHubStarState>;
   starFluctoRepo: () => Promise<GitHubStarResult>;
