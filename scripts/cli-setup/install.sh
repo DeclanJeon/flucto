@@ -3,13 +3,15 @@
 #
 # Installs a private Node.js 24 LTS runtime (downloaded from nodejs.org and
 # verified against its official SHASUMS256.txt) directly into the install
-# prefix, installs the bundled Flucto npm tarball under that prefix, registers
-# the user PATH in shell profiles (no admin), and runs `flucto setup` +
-# `flucto doctor` to provision yt-dlp and FFmpeg into a prefix-private bin
+# prefix, installs the bundled Flucto npm tarball under that prefix, creates
+# isolated shims (flucto, fl) without exposing private node/npm on PATH,
+# registers the user PATH in shell profiles (no admin), and runs `flucto setup`
+# + `flucto doctor` to provision yt-dlp and FFmpeg into a prefix-private bin
 # directory. No system Node.js or npm is required.
 #
 # Resulting layout (InstallDir is the npm prefix AND the Node root):
-#   InstallDir/bin/{node,npm,npx,flucto,yt-dlp,ffmpeg}
+#   InstallDir/shims/{flucto,fl}                 <- only directory added to PATH
+#   InstallDir/bin/{node,npm,npx,yt-dlp,ffmpeg,ffprobe}
 #   InstallDir/lib/node_modules/{npm,flucto}
 #   InstallDir/flucto-cli-install.json
 #
@@ -60,12 +62,13 @@ if [ -z "$INSTALL_DIR" ]; then
   fi
 fi
 mkdir -p "$INSTALL_DIR" || fail "Cannot create install directory: $INSTALL_DIR"
-INSTALL_DIR=$(CDPATH= cd "$INSTALL_DIR" && pwd)
+INSTALL_DIR=$(CDPATH= cd -- "$INSTALL_DIR" && pwd)
 # Node extracts straight into the prefix: InstallDir/bin/node + InstallDir/lib/node_modules.
 NODE_BIN_DIR="$INSTALL_DIR/bin"
 BIN_DIR="$INSTALL_DIR/bin"
+SHIM_DIR="$INSTALL_DIR/shims"
 MARKER="$INSTALL_DIR/flucto-cli-install.json"
-mkdir -p "$BIN_DIR"
+mkdir -p "$BIN_DIR" "$SHIM_DIR"
 
 # Only x64 and arm64 hosts are supported.
 ARCH=$(uname -m)
@@ -115,7 +118,7 @@ else
   TMPDIR_DL=$(mktemp -d "${TMPDIR:-/tmp}/flucto-node.XXXXXX")
   download "${INDEX_URL}SHASUMS256.txt" "$TMPDIR_DL/SHASUMS256.txt" \
     || fail "Failed to download Node.js SHASUMS256.txt"
-  LINE=$(grep "node-v[0-9.]*-$NODE_PLATFORM-$NODE_ARCH.tar.gz" "$TMPDIR_DL/SHASUMS256.txt" | head -1)
+  LINE=$(grep -E "^[0-9a-fA-F]{64}[[:space:]]+node-v24\.[0-9.]+-${NODE_PLATFORM}-${NODE_ARCH}\.tar\.gz$" "$TMPDIR_DL/SHASUMS256.txt" | head -1)
   [ -n "$LINE" ] || fail "No $NODE_PLATFORM-$NODE_ARCH tarball listed in $INDEX_URL SHASUMS256.txt"
   EXPECTED=$(printf '%s' "$LINE" | awk '{print $1}' | tr 'A-F' 'a-f')
   NODE_FILE=$(printf '%s' "$LINE" | awk '{print $NF}')
@@ -140,29 +143,92 @@ NPM_CLI="$INSTALL_DIR/lib/node_modules/npm/bin/npm-cli.js"
 [ -f "$NPM_CLI" ] || fail "npm CLI missing from private Node runtime: $NPM_CLI"
 
 # --- Flucto CLI under the same user prefix ------------------------------------
+# Suppress postinstall skill registration during npm install so the explicit
+# registration step below runs exactly once.
 info "Installing $(basename "$TARBALL") with the private npm"
-"$NODE_BIN_DIR/node" "$NPM_CLI" install -g --prefix "$INSTALL_DIR" --loglevel warn "$TARBALL" \
+FLUCTO_SKIP_AGENT_SKILLS=1 "$NODE_BIN_DIR/node" "$NPM_CLI" install -g --prefix "$INSTALL_DIR" --loglevel warn "$TARBALL" \
   || fail "npm install of $(basename "$TARBALL") failed."
 
-FLUCTO="$BIN_DIR/flucto"
-if [ ! -f "$FLUCTO" ]; then fail "npm install did not produce $FLUCTO"; fi
-chmod +x "$FLUCTO" 2>/dev/null || true
+CLI_ENTRY="$INSTALL_DIR/lib/node_modules/flucto/dist-electron/cli/index.js"
+[ -f "$CLI_ENTRY" ] || fail "npm install did not produce $CLI_ENTRY"
+
+# Dedicated shims invoke the private Node runtime directly without putting
+# InstallDir/bin (node, npm, npx, ffmpeg, yt-dlp) on the user's global PATH.
+for cmd in flucto fl; do
+  cat > "$SHIM_DIR/$cmd" <<'SHIM_EOF'
+#!/bin/sh
+DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+exec "$DIR/bin/node" "$DIR/lib/node_modules/flucto/dist-electron/cli/index.js" "$@"
+SHIM_EOF
+  chmod 0755 "$SHIM_DIR/$cmd"
+done
+FLUCTO="$SHIM_DIR/flucto"
 
 VERSION=$(basename "$TARBALL" .tgz | sed 's/^flucto-//')
-cat > "$MARKER" <<EOF
-{"fluctoCliPrivateInstall":true,"version":"$VERSION","prefix":"$INSTALL_DIR","binDir":"$BIN_DIR","nodeDir":"$INSTALL_DIR","platform":"$NODE_PLATFORM","installedAt":"$(date -u +%Y-%m-%dT%H:%M:%SZ)"}
-EOF
+FLUCTO_MARKER_PATH="$MARKER" \
+FLUCTO_MARKER_VERSION="$VERSION" \
+FLUCTO_MARKER_PREFIX="$INSTALL_DIR" \
+FLUCTO_MARKER_BIN_DIR="$BIN_DIR" \
+FLUCTO_MARKER_SHIM_DIR="$SHIM_DIR" \
+FLUCTO_MARKER_PLATFORM="$NODE_PLATFORM" \
+"$NODE_BIN_DIR/node" -e '
+  const fs = require("fs");
+  const payload = {
+    fluctoCliPrivateInstall: true,
+    version: process.env.FLUCTO_MARKER_VERSION,
+    prefix: process.env.FLUCTO_MARKER_PREFIX,
+    binDir: process.env.FLUCTO_MARKER_BIN_DIR,
+    shimDir: process.env.FLUCTO_MARKER_SHIM_DIR,
+    nodeDir: process.env.FLUCTO_MARKER_PREFIX,
+    platform: process.env.FLUCTO_MARKER_PLATFORM,
+    installedAt: new Date().toISOString(),
+  };
+  fs.writeFileSync(process.env.FLUCTO_MARKER_PATH, JSON.stringify(payload) + "\n", "utf8");
+'
 
-# --- User-scope PATH (no admin) ------------------------------------------------
-export PATH="$BIN_DIR:$PATH"
+# --- User-scope PATH (no admin, shims only) -----------------------------------
+export PATH="$SHIM_DIR:$PATH"
 export FLUCTO_BIN_DIR="$BIN_DIR"
 
-PROFILE_LINE='export PATH="'"$BIN_DIR"':$PATH"'
+ESCAPED_SHIM_DIR=$(printf '%s' "$SHIM_DIR" | sed "s/'/'\\\\''/g")
+PROFILE_LINE="export PATH='${ESCAPED_SHIM_DIR}':\$PATH"
+LEGACY_PROFILE_LINE="export PATH=\"${BIN_DIR}:\$PATH\""
+
 add_profile_line() {
   file="$1"
   [ -n "$file" ] || return 0
   touch "$file" 2>/dev/null || return 0
-  grep -Fqs "$BIN_DIR" "$file" || printf '\n# Flucto CLI\n%s\n' "$PROFILE_LINE" >> "$file"
+  FLUCTO_PROFILE_FILE="$file" \
+  FLUCTO_PROFILE_LINE="$PROFILE_LINE" \
+  FLUCTO_LEGACY_LINE="$LEGACY_PROFILE_LINE" \
+  "$NODE_BIN_DIR/node" -e '
+    const fs = require("fs");
+    const file = process.env.FLUCTO_PROFILE_FILE;
+    const target = process.env.FLUCTO_PROFILE_LINE;
+    const legacy = process.env.FLUCTO_LEGACY_LINE;
+    const raw = fs.readFileSync(file, "utf8");
+    const lines = raw.length ? raw.split(/\r?\n/) : [];
+    const cleaned = [];
+    for (let i = 0; i < lines.length; i += 1) {
+      if (lines[i] === legacy) {
+        if (cleaned.length && cleaned[cleaned.length - 1] === "# Flucto CLI") {
+          cleaned.pop();
+          if (cleaned.length && cleaned[cleaned.length - 1] === "") cleaned.pop();
+        }
+        continue;
+      }
+      cleaned.push(lines[i]);
+    }
+    const hasTarget = cleaned.includes(target);
+    let out = cleaned.join("\n");
+    if (!hasTarget) {
+      if (out.length && !out.endsWith("\n")) out += "\n";
+      out += "\n# Flucto CLI\n" + target + "\n";
+    } else if (out.length && !out.endsWith("\n")) {
+      out += "\n";
+    }
+    fs.writeFileSync(file, out, "utf8");
+  '
 }
 
 if [ "$NO_PROFILE" -eq 0 ]; then
@@ -174,7 +240,7 @@ if [ "$NO_PROFILE" -eq 0 ]; then
     add_profile_line "$HOME/.profile"
     add_profile_line "$HOME/.bashrc"
   fi
-  info "Registered user PATH entry: $BIN_DIR"
+  info "Registered user PATH entry: $SHIM_DIR"
 else
   info "--no-profile set — shell profiles, PATH and existing bin dirs left untouched."
 fi
@@ -200,5 +266,5 @@ info "Done. Installed command: $FLUCTO"
 if [ "$NO_PROFILE" -eq 0 ]; then
   info "Open a new terminal (or source your profile) and run: flucto doctor"
 else
-  info "For this shell only: export PATH=\"$BIN_DIR:\$PATH\""
+  info "For this shell only: $PROFILE_LINE"
 fi

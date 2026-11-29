@@ -88,14 +88,22 @@ try {
   const registration = JSON.parse(await cli(['skill', 'install', '--agent', 'all', '--skill', 'flucto-media-research', '--if-missing', '--json']));
   assert.deepEqual(registration.results.map((item) => item.status), ['skipped', 'skipped'], 'Installer must have registered skills before manual retry');
   if (process.platform === 'win32') {
+    const cliShims = path.join(cliHome, 'shims');
     const launcherVersions = await run('powershell.exe', [
       '-NoProfile', '-ExecutionPolicy', 'Restricted', '-Command',
-      `$ErrorActionPreference='Stop'; $env:PATH='${cliHome};'+$env:SystemRoot+'\\System32'; flucto --version; fl.cmd --version`,
+      `$ErrorActionPreference='Stop'; $env:PATH='${cliShims};'+$env:SystemRoot+'\\System32'; flucto --version; fl.cmd --version`,
     ], { env: cliEnv });
     assert.deepEqual(launcherVersions.split(/\r?\n/), [version, version]);
+    const leakedNode = await run('powershell.exe', [
+      '-NoProfile', '-ExecutionPolicy', 'Restricted', '-Command',
+      `$env:PATH='${cliShims};'+$env:SystemRoot+'\\System32'; $n = Get-Command node -ErrorAction SilentlyContinue; if ($n) { $n.Source }`,
+    ], { env: cliEnv });
+    assert.equal(leakedNode, '', `Private node.exe leaked onto shims PATH: ${leakedNode}`);
   } else if (!cliOnly) {
     const profile = path.join(profileHome, process.platform === 'darwin' ? '.bash_profile' : '.profile');
-    assert.equal(await run('bash', ['-c', '. "$1"; command -v flucto', 'profile-proof', profile], { env: cliEnv }), path.join(cliHome, 'bin/flucto'));
+    assert.equal(await run('bash', ['-c', '. "$1"; command -v flucto', 'profile-proof', profile], { env: cliEnv }), path.join(cliHome, 'shims/flucto'));
+    const resolvedNode = await run('bash', ['-c', '. "$1"; command -v node || true', 'profile-proof', profile], { env: cliEnv });
+    assert.notEqual(resolvedNode, path.join(cliHome, 'bin/node'), 'Private node must not be exposed on user PATH');
     const shellHealth = JSON.parse(await run('bash', ['-c', '. "$1"; flucto doctor --json', 'profile-proof', profile], { env: cliEnv }));
     assert.equal(shellHealth.valid, true, JSON.stringify(shellHealth));
     assert.equal(path.dirname(shellHealth.paths.ffmpegPath), path.join(cliHome, 'bin'));
@@ -105,7 +113,8 @@ try {
   assert.equal(path.dirname(health.paths.ytDlpPath), path.join(cliHome, 'bin'));
   assert.equal(path.dirname(health.paths.ffmpegPath), path.join(cliHome, 'bin'));
   assert.ok(health.paths.ffprobePath, 'CLI install did not provision FFprobe');
-  await run(health.paths.ffmpegPath, ['-version']);
+  const cliFfmpegVersion = await run(health.paths.ffmpegPath, ['-version']);
+  assert.ok(!/--enable-(gpl|nonfree)\b/i.test(cliFfmpegVersion), `CLI FFmpeg must be LGPL-only: ${cliFfmpegVersion}`);
   await run(health.paths.ffprobePath, ['-version']);
   const cliProbeFixture = path.join(root, 'cli-probe-fixture.nut');
   await run(health.paths.ffmpegPath, ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=black:s=64x64:r=10', '-t', '1', '-c:v', 'rawvideo', '-f', 'nut', cliProbeFixture]);
@@ -113,7 +122,7 @@ try {
   assert.ok(Number(cliProbe.format?.duration) > 0, 'CLI-installed FFprobe failed to probe generated fixture');
   await fs.mkdir(mediaDir);
   const fixture = path.join(root, 'fixture.mp4');
-  await run(health.paths.ffmpegPath, ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=black:s=64x64:r=10', '-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=mono', '-t', '1', '-c:v', 'libx264', '-c:a', 'aac', '-shortest', '-movflags', '+faststart', fixture]);
+  await run(health.paths.ffmpegPath, ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=black:s=64x64:r=10', '-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=mono', '-t', '1', '-c:v', 'mpeg4', '-c:a', 'aac', '-shortest', '-movflags', '+faststart', fixture]);
   const bytes = await fs.readFile(fixture);
   server = http.createServer((request, response) => {
     response.writeHead(200, { 'content-type': 'video/mp4', 'content-length': bytes.length });
@@ -163,7 +172,11 @@ try {
     const bundledFfmpeg = path.join(resources, 'bin', process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
     const bundledYt = path.join(resources, 'bin', process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp');
     await run(bundledYt, ['--version']);
-    await run(bundledFfmpeg, ['-version']);
+    const bundledFfmpegVersion = await run(bundledFfmpeg, ['-version']);
+    assert.ok(!/--enable-(gpl|nonfree)\b/i.test(bundledFfmpegVersion), `Packaged FFmpeg must be LGPL-only: ${bundledFfmpegVersion}`);
+    await fs.access(path.join(resources, 'LICENSE'));
+    await fs.access(path.join(resources, 'THIRD-PARTY-NOTICES.md'));
+    await fs.access(path.join(resources, 'licenses', 'COPYING.LGPLv2.1'));
     await assert.rejects(fs.access(path.join(resources, 'bin', 'opencode')), 'Retired OpenCode runtime must not be packaged');
     const bundledFfprobe = path.join(resources, 'bin', process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe');
     await run(bundledFfprobe, ['-version']);
