@@ -3,7 +3,7 @@ import path from 'path';
 import type { VideoInfo, DownloadResponse, PostImageInfo } from '../../shared/types.js';
 import type { PlatformAdapter, DownloadOptions, ProgressCallback, BatchResult } from './types.js';
 import { PlatformError } from './errors.js';
-import { assertPublicHttpUrl, fetchWithSafeRedirects, hostMatches } from '../security/urlGuard.js';
+import { assertPublicHttpUrl, assertSafeHttpUrl, hostMatches, isPrivateOrReservedIp } from '../security/urlGuard.js';
 import { withAnonymousPage } from '../search/webIndexSearch.js';
 
 // ---------------------------------------------------------------------------
@@ -269,8 +269,18 @@ export function createThreadsAdapter(): PlatformAdapter {
         onProgress?.({ requestId, url: options.url, status: 'downloading', progress: 10, title: resolvedTitle });
 
         // 2. Download via proxy to avoid CORS/referer issues
-        await assertPublicHttpUrl(video.cover, { label: 'Threads video URL' });
-        const proxyUrl = `${THREADS_PROXY_URL}?${new URLSearchParams({ url: video.cover })}`;
+        const safeVideoUrl = assertSafeHttpUrl(video.cover, 'Threads video URL');
+        const videoHost = new URL(safeVideoUrl).hostname.toLowerCase().replace(/^\[|\]$/g, '');
+        if (
+          videoHost === 'localhost'
+          || videoHost.endsWith('.localhost')
+          || videoHost.endsWith('.local')
+          || videoHost.endsWith('.internal')
+          || (/^[\d.]+$|:/.test(videoHost) && isPrivateOrReservedIp(videoHost))
+        ) {
+          throw new Error('Threads video URL cannot target local or private addresses.');
+        }
+        const proxyUrl = `${THREADS_PROXY_URL}?${new URLSearchParams({ url: safeVideoUrl })}`;
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 60_000);
         const MAX_THREADS_VIDEO_BYTES = 1024 * 1024 * 1024;
@@ -281,13 +291,29 @@ export function createThreadsAdapter(): PlatformAdapter {
 
         let partPath: string | null = null;
         try {
-          const res = await fetchWithSafeRedirects(proxyUrl, {
-            init: {
+          let currentUrl = proxyUrl;
+          let res: Response | null = null;
+          for (let hop = 0; hop <= 5; hop += 1) {
+            if (hop > 0) {
+              await assertPublicHttpUrl(currentUrl, { label: 'Threads download redirect' });
+            }
+            const nextRes = await fetch(currentUrl, {
               headers: { Referer: 'https://www.threads.com/' },
               signal: controller.signal,
-            },
-            timeoutMs: 60_000,
-          });
+              redirect: 'manual',
+            });
+            const location = nextRes.headers.get('location');
+            if ([301, 302, 303, 307, 308].includes(nextRes.status) && location) {
+              if (hop === 5) throw new Error('Too many redirects while downloading Threads video.');
+              currentUrl = new URL(location, currentUrl).toString();
+              continue;
+            }
+            res = nextRes;
+            break;
+          }
+          if (!res) {
+            throw new Error('Threads video download did not produce a response.');
+          }
 
           if (!res.ok) {
             throw new Error(`Video download returned ${res.status}`);
