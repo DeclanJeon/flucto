@@ -73,15 +73,40 @@ test('checkOnly rejects mismatched managed AV pair and explicit custom FFmpeg ne
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
-test('pinned source manifest exposes expected immutable archive digests', () => {
-  assert.equal(pinnedAvSourceFor('ffmpeg', 'win32', 'x64').sha256, 'db580001caa24ac104c8cb856cd113a87b0a443f7bdf47d8c12b1d740584a2ec');
-  assert.equal(pinnedAvSourceFor('ffprobe', 'linux', 'arm64').sha256, '59c27c4fbf895c12fa2e2add1847e90ade02582ace8dd58bda07089407033633');
-  assert.equal(pinnedAvSourceFor('ffprobe', 'darwin', 'x64').sha256, '2322438ed2f6319a691291b247d09c69dcaa3a982460d1f269a7e1af335cfdfd');
-  assert.equal(pinnedAvSourceFor('ffmpeg', 'linux', 'x64').sha256, '098bdc14d7a5a62d7f5a1452e748a192cef66e045146e869a15ae20d1ab50544');
-  assert.equal(pinnedAvSourceFor('ffmpeg', 'linux', 'arm64').sha256, '59c27c4fbf895c12fa2e2add1847e90ade02582ace8dd58bda07089407033633');
-  assert.equal(pinnedAvSourceFor('ffmpeg', 'darwin', 'x64').sha256, '7c6b4125b191cbf773832dc51f424cf2b6bb7da43007d1e066f95909e47cacd4');
-  assert.equal(pinnedAvSourceFor('ffmpeg', 'darwin', 'arm64').sha256, 'c8ed4c4e6978a03c485edbfe4e0a5dc2380f8a30bba5150531b31b094492d924');
-  assert.equal(pinnedAvSourceFor('ffprobe', 'darwin', 'arm64').sha256, 'fcbe839537485eaee7a7a8bc5cbc0f90d53617e80943e8a5b2e31cb851197ea6');
+test('pinned source manifest exposes expected immutable LGPL archive digests', () => {
+  assert.equal(pinnedAvSourceFor('ffmpeg', 'win32', 'x64').sha256, 'e7aa51f10da321a79264c8a63f67b49d35ef8ddb3bfba686ec44239cd2770f06');
+  assert.equal(pinnedAvSourceFor('ffmpeg', 'win32', 'arm64').sha256, '9597dc669a62f81f2822574781eb4ada8864d7df73b5f57e234a14930db45766');
+  assert.equal(pinnedAvSourceFor('ffmpeg', 'linux', 'x64').sha256, '8d881413b1a74512f970f1b7d9e6ab3891e1d8a52cd5b942849936275abf1152');
+  assert.equal(pinnedAvSourceFor('ffmpeg', 'linux', 'arm64').sha256, '922e970d6d1ed33ac868aa54b34e3a6d7ae8f95ffbe3abad6e90d1cf90d2f45e');
+  assert.equal(pinnedAvSourceFor('ffprobe', 'linux', 'arm64').sha256, '922e970d6d1ed33ac868aa54b34e3a6d7ae8f95ffbe3abad6e90d1cf90d2f45e');
+  assert.equal(pinnedAvSourceFor('ffmpeg', 'darwin', 'x64').sha256, 'c42dc3a75c5dd56db674b285d2af5817a97964dcc93772a1d087cd4a3c8b6a81');
+  assert.equal(pinnedAvSourceFor('ffprobe', 'darwin', 'x64').sha256, 'c42dc3a75c5dd56db674b285d2af5817a97964dcc93772a1d087cd4a3c8b6a81');
+  assert.equal(pinnedAvSourceFor('ffmpeg', 'darwin', 'arm64').sha256, 'cfcf3d07122a7d38aa5ae5cb63b5c835f9e4b625839e6cec0b1db375977ae72a');
+  assert.equal(pinnedAvSourceFor('ffprobe', 'darwin', 'arm64').sha256, 'cfcf3d07122a7d38aa5ae5cb63b5c835f9e4b625839e6cec0b1db375977ae72a');
+});
+
+test('checkOnly rejects managed GPL FFmpeg builds even when version prefix matches', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-av-gpl-reject-'));
+  const register = createExecutableFixtures();
+  try {
+    const bin = path.join(root, 'bin');
+    fs.mkdirSync(bin);
+    const ffmpeg = path.join(bin, process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
+    const ffprobe = path.join(bin, process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe');
+    const prefix = pinnedAvSourceFor('ffmpeg', process.platform, process.arch).expectedVersionPrefix;
+    register(ffmpeg, `ffmpeg version ${prefix}-test\\nconfiguration: --enable-gpl --enable-libx264`);
+    register(ffprobe, `ffprobe version ${prefix}-test\\nconfiguration: --enable-gpl --enable-libx264`);
+    const gplCheck = await setupUtilities({ checkOnly: true, only: ['ffmpeg', 'ffprobe'], binDir: bin, env: {}, cwd: root });
+    assert.equal(gplCheck.valid, false);
+    assert.match(gplCheck.utilities.find((u) => u.name === 'ffmpeg').error, /GPL|LGPL/);
+
+    register(ffmpeg, `ffmpeg version ${prefix}-test\\nconfiguration: --disable-gpl --enable-libmp3lame`);
+    register(ffprobe, `ffprobe version ${prefix}-test\\nconfiguration: --disable-gpl --enable-libmp3lame`);
+    const lgplCheck = await setupUtilities({ checkOnly: true, only: ['ffmpeg', 'ffprobe'], binDir: bin, env: {}, cwd: root });
+    assert.equal(lgplCheck.valid, true);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('oversized declared download and high-ratio ZIP member are rejected offline', async () => {

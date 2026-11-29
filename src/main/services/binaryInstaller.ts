@@ -11,6 +11,7 @@ import { execa } from '../spawn.js';
 import { ytDlpRuntimeSources } from './ytDlpRuntimeSources.js';
 import { resolveCliBinaries, type BinaryResolver } from './binaryResolver.js';
 import { parseChecksumManifest } from './releaseDownload.js';
+import avBinarySourcesJson from '../../shared/avBinarySources.json' with { type: 'json' };
 
 export type UtilityName = 'yt-dlp' | 'ffmpeg' | 'ffprobe';
 export type UtilityStatus = 'present' | 'downloaded' | 'missing' | 'failed';
@@ -80,32 +81,21 @@ const MAX_ARCHIVE_BYTES = 512 * 1024 * 1024;
 const MAX_DECOMPRESSED_TAR_BYTES = 1024 * 1024 * 1024;
 const MAX_EXECUTABLE_BYTES = 256 * 1024 * 1024;
 
-// These FFmpeg builds include GPL components (and may trigger redistribution obligations); legal review is not represented here.
-export interface PinnedAvSource { url: string; sha256: string; }
-const GYAN_WIN_X64: PinnedAvSource = {
-  url: 'https://github.com/GyanD/codexffmpeg/releases/download/8.1.2/ffmpeg-8.1.2-essentials_build.zip',
-  sha256: 'db580001caa24ac104c8cb856cd113a87b0a443f7bdf47d8c12b1d740584a2ec',
-};
-const BTBN_LINUX: Record<string, PinnedAvSource> = {
-  x64: { url: 'https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-11-16-15-29/ffmpeg-N-128959-g4dbee3b241-linux64-gpl.tar.xz', sha256: '098bdc14d7a5a62d7f5a1452e748a192cef66e045146e869a15ae20d1ab50544' },
-  arm64: { url: 'https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-11-16-15-29/ffmpeg-N-128959-g4dbee3b241-linuxarm64-gpl.tar.xz', sha256: '59c27c4fbf895c12fa2e2add1847e90ade02582ace8dd58bda07089407033633' },
-};
-const MARTIN_MAC: Record<string, { ffmpeg: PinnedAvSource; ffprobe: PinnedAvSource }> = {
-  x64: {
-    ffmpeg: { url: 'https://ffmpeg.martin-riedl.de/download/macos/amd64/1789931006_9.0.2/ffmpeg.zip', sha256: '7c6b4125b191cbf773832dc51f424cf2b6bb7da43007d1e066f95909e47cacd4' },
-    ffprobe: { url: 'https://ffmpeg.martin-riedl.de/download/macos/amd64/1789931006_9.0.2/ffprobe.zip', sha256: '2322438ed2f6319a691291b247d09c69dcaa3a982460d1f269a7e1af335cfdfd' },
-  },
-  arm64: {
-    ffmpeg: { url: 'https://ffmpeg.martin-riedl.de/download/macos/arm64/1789931890_9.0.2/ffmpeg.zip', sha256: 'c8ed4c4e6978a03c485edbfe4e0a5dc2380f8a30bba5150531b31b094492d924' },
-    ffprobe: { url: 'https://ffmpeg.martin-riedl.de/download/macos/arm64/1789931890_9.0.2/ffprobe.zip', sha256: 'fcbe839537485eaee7a7a8bc5cbc0f90d53617e80943e8a5b2e31cb851197ea6' },
-  },
-};
+// All pinned FFmpeg/FFprobe binaries are LGPL-2.1-or-later builds hosted immutably
+// from src/shared/avBinarySources.json (shared with scripts/setup-binaries.mjs).
+export interface PinnedAvSource {
+  url: string;
+  sha256: string;
+  license: string;
+  expectedVersionPrefix: string;
+}
+
+const AV_BINARY_SOURCES: Record<string, PinnedAvSource> = avBinarySourcesJson;
 
 export const pinnedAvSourceFor = (name: 'ffmpeg' | 'ffprobe', platform: NodeJS.Platform, arch: string): PinnedAvSource => {
-  if (platform === 'win32' && arch === 'x64') return GYAN_WIN_X64;
-  if (platform === 'linux' && BTBN_LINUX[arch]) return BTBN_LINUX[arch];
-  if (platform === 'darwin' && MARTIN_MAC[arch]) return MARTIN_MAC[arch][name];
-  throw new Error(`No pinned ${name} source for ${platform}/${arch}`);
+  const source = AV_BINARY_SOURCES[`${platform}/${arch}`];
+  if (!source) throw new Error(`No pinned ${name} source for ${platform}/${arch}`);
+  return source;
 };
 
 export const verifySha256 = (bytes: Buffer, expected: string): boolean => {
@@ -123,7 +113,6 @@ export const verifyFileSha256 = async (filePath: string, expected: string): Prom
 };
 
 const YT_DLP_VERSION = 'latest';
-const FFMPEG_RELEASE = '7.0.2';
 
 const executableExtension = process.platform === 'win32' ? '.exe' : '';
 
@@ -227,15 +216,20 @@ export const fetchLatestYtDlpVersion = async (): Promise<string | null> => {
   }
 };
 
-export const versionFor = async (filePath: string, args: string[], timeoutMs = 15000): Promise<string | null> => {
+export const fullVersionOutputFor = async (filePath: string, args: string[], timeoutMs = 15000): Promise<string | null> => {
   if (!isExecutable(filePath)) return null;
   const result = await execa(filePath, args, { reject: false, timeoutMs });
   if (result.failed) return null;
-  return (result.stdout || result.stderr).split(/\r?\n/).find((line) => line.trim())?.trim() ?? null;
+  return (result.stdout || result.stderr).trim() || null;
+};
+
+export const versionFor = async (filePath: string, args: string[], timeoutMs = 15000): Promise<string | null> => {
+  const full = await fullVersionOutputFor(filePath, args, timeoutMs);
+  return full?.split(/\r?\n/).find((line) => line.trim())?.trim() ?? null;
 };
 
 const downloadFile = async (url: string, destination: string, fetchImpl: typeof fetch = fetch): Promise<void> => {
-  const response = await fetchImpl(url, { headers: { 'user-agent': `Flucto/${YT_DLP_VERSION} (${FFMPEG_RELEASE})` }, signal: AbortSignal.timeout(120000) });
+  const response = await fetchImpl(url, { headers: { 'user-agent': `Flucto/${YT_DLP_VERSION}` }, signal: AbortSignal.timeout(120000) });
   if (!response.ok) throw new Error(`Failed to download ${url}: HTTP ${response.status}`);
   const contentLength = Number(response.headers.get('content-length'));
   if (Number.isFinite(contentLength) && contentLength > MAX_ARCHIVE_BYTES) throw new Error('Downloaded archive exceeds size limit');
@@ -490,9 +484,21 @@ export const provisionUtility = async (spec: UtilitySpec, targetPath: string, on
 
 const managedTargetPath = (binDir: string, name: UtilityName): string => path.join(binDir, executableName(name));
 
-const expectedAvVersionIdentity = (platform: NodeJS.Platform): string =>
-  platform === 'win32' ? '8.1.2' : platform === 'darwin' ? '9.0.2' : 'N-128959-g4dbee3b241';
-const versionIdentity = (value: string | null): string | null => value?.match(/version ([^ ]+)/)?.[1] ?? null;
+export const isLgplVersionOutput = (output: string | null): boolean =>
+  Boolean(output && !/--enable-(?:gpl|nonfree)\b/i.test(output));
+
+const expectedAvVersionPrefix = (platform: NodeJS.Platform, arch: string = process.arch): string =>
+  pinnedAvSourceFor('ffmpeg', platform, arch).expectedVersionPrefix;
+const versionIdentity = (value: string | null): string | null => {
+  const firstLine = value?.split(/\r?\n/).find((line) => line.trim())?.trim() ?? null;
+  return firstLine?.match(/version ([^ ]+)/)?.[1] ?? null;
+};
+const matchesExpectedAvBinary = (fullOutput: string | null, expectedPrefix: string): boolean => {
+  if (!isLgplVersionOutput(fullOutput)) return false;
+  const identity = versionIdentity(fullOutput);
+  if (!identity) return false;
+  return identity === expectedPrefix || identity.startsWith(`${expectedPrefix}-`) || identity.startsWith(`${expectedPrefix}.`);
+};
 const versionsMatch = (left: string | null, right: string | null): boolean => {
   const leftIdentity = versionIdentity(left);
   const rightIdentity = versionIdentity(right);
@@ -553,22 +559,33 @@ export const downloadUniquePinnedAvArchives = async (specs: UtilitySpec[], direc
 };
 
 const provisionManagedAvPair = async (ffmpegSpec: UtilitySpec, ffprobeSpec: UtilitySpec, binDir: string, force: boolean, onStatus?: (message: string) => void, fetchImpl: typeof fetch = fetch): Promise<boolean> => {
-  const expected = expectedAvVersionIdentity(process.platform);
+  const expectedPrefix = expectedAvVersionPrefix(process.platform, process.arch);
   const targets = [managedTargetPath(binDir, 'ffmpeg'), managedTargetPath(binDir, 'ffprobe')];
-  const installedMatches = await Promise.all(targets.map(async (target) => (await versionFor(target, ['-version']))?.includes(expected) ?? false));
-  if (!force && installedMatches.every(Boolean)) return false;
+  const installedOutputs = await Promise.all(targets.map((target) => fullVersionOutputFor(target, ['-version'])));
+  const installedValid = installedOutputs.every((out) => matchesExpectedAvBinary(out, expectedPrefix))
+    && versionsMatch(installedOutputs[0], installedOutputs[1]);
+  if (!force && installedValid) return false;
   const stageDir = await fs.promises.mkdtemp(path.join(binDir, '.av-stage-'));
   try {
     const specs = [ffmpegSpec, ffprobeSpec];
     const stagePaths = specs.map((spec) => path.join(stageDir, spec.executableName));
-    onStatus?.('Downloading pinned FFmpeg/FFprobe archives...');
+    onStatus?.('Downloading pinned LGPL FFmpeg/FFprobe archive...');
     const archives = await downloadUniquePinnedAvArchives(specs, stageDir, fetchImpl);
     const decompressedTarCache = new Map<string, string>();
     for (let index = 0; index < specs.length; index += 1) {
       await extractValidateUtility(specs[index], archives.get(specs[index].downloadUrls[0])!, stagePaths[index], stageDir, decompressedTarCache);
     }
-    const versions = await Promise.all([versionFor(stagePaths[0], ffmpegSpec.versionArgs), versionFor(stagePaths[1], ffprobeSpec.versionArgs)]);
-    if (!versions[0]?.includes(expected) || !versions[1]?.includes(expected)) throw new Error('Staged FFmpeg/FFprobe pair does not match the pinned build identity');
+    const versions = await Promise.all([
+      fullVersionOutputFor(stagePaths[0], ffmpegSpec.versionArgs),
+      fullVersionOutputFor(stagePaths[1], ffprobeSpec.versionArgs),
+    ]);
+    if (
+      !matchesExpectedAvBinary(versions[0], expectedPrefix)
+      || !matchesExpectedAvBinary(versions[1], expectedPrefix)
+      || !versionsMatch(versions[0], versions[1])
+    ) {
+      throw new Error('Staged FFmpeg/FFprobe pair does not match the pinned LGPL build identity');
+    }
     await replaceManagedAvPair(stagePaths.map((staged, i) => ({ staged, target: targets[i] })), binDir);
     return true;
   } finally { await fs.promises.rm(stageDir, { recursive: true, force: true }); }
@@ -591,13 +608,17 @@ export const setupUtilities = async (options: UtilitySetupOptions = {}): Promise
   if (options.checkOnly && selectedAvPair) {
     const ffmpegPath = customFfmpeg ? path.resolve(customFfmpeg) : managedTargetPath(binDir, 'ffmpeg');
     const ffprobePath = customFfmpeg ? path.join(path.dirname(ffmpegPath), executableName('ffprobe')) : managedTargetPath(binDir, 'ffprobe');
-    const ffmpegVersion = await versionFor(ffmpegPath, ['-version']);
-    const ffprobeVersion = await versionFor(ffprobePath, ['-version']);
-    const identitiesMatch = versionsMatch(ffmpegVersion, ffprobeVersion);
-    const expectedMatch = customFfmpeg || (versionIdentity(ffmpegVersion) === expectedAvVersionIdentity(process.platform) && versionIdentity(ffprobeVersion) === expectedAvVersionIdentity(process.platform));
+    const ffmpegFull = await fullVersionOutputFor(ffmpegPath, ['-version']);
+    const ffprobeFull = await fullVersionOutputFor(ffprobePath, ['-version']);
+    const identitiesMatch = versionsMatch(ffmpegFull, ffprobeFull);
+    const expectedPrefix = expectedAvVersionPrefix(process.platform, process.arch);
+    const expectedMatch = Boolean(customFfmpeg) || (
+      matchesExpectedAvBinary(ffmpegFull, expectedPrefix)
+      && matchesExpectedAvBinary(ffprobeFull, expectedPrefix)
+    );
     if (!identitiesMatch || !expectedMatch) avPairError = customFfmpeg
       ? `Explicit FFmpeg/adjacent FFprobe pair is missing or version-incompatible (${ffmpegPath}, ${ffprobePath}).`
-      : 'Managed FFmpeg/FFprobe pair is missing, stale, or version-mismatched for the pinned build.';
+      : 'Managed FFmpeg/FFprobe pair is missing, stale, GPL-enabled, or version-mismatched for the pinned LGPL build.';
   }
   if (!options.checkOnly && selectedAvPair && !customFfmpeg) {
     try {

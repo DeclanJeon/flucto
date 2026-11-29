@@ -12,7 +12,9 @@
     "dist-electron/**/*",
     "dist/**/*",
     "package.json",
+    "LICENSE",
     "THIRD-PARTY-NOTICES.md",
+    "licenses/**/*",
     "schemas/**/*",
     "skills/**/*",
   ],
@@ -24,6 +26,18 @@
       from: "bin",
       to: "bin",
       filter: ["**/*", "!opencode/**/*"]
+    },
+    {
+      from: "LICENSE",
+      to: "LICENSE"
+    },
+    {
+      from: "THIRD-PARTY-NOTICES.md",
+      to: "THIRD-PARTY-NOTICES.md"
+    },
+    {
+      from: "licenses/COPYING.LGPLv2.1",
+      to: "licenses/COPYING.LGPLv2.1"
     }
   ],
 

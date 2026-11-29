@@ -56,14 +56,17 @@ const writeFixture = (name, content) => {
 const CPU_X86_64 = 0x01000007;
 const CPU_ARM64 = 0x0100000c;
 
-test('packaging FFmpeg and FFprobe sources are pinned per supported target', () => {
-  for (const [os, arch] of [['win32', 'x64'], ['linux', 'x64'], ['linux', 'arm64'], ['darwin', 'x64'], ['darwin', 'arm64']]) {
+test('packaging FFmpeg and FFprobe sources are pinned per supported LGPL target', () => {
+  for (const [os, arch] of [['win32', 'x64'], ['win32', 'arm64'], ['linux', 'x64'], ['linux', 'arm64'], ['darwin', 'x64'], ['darwin', 'arm64']]) {
     const ffmpeg = setupPinnedAvSourceFor('ffmpeg', os, arch);
     const ffprobe = setupPinnedAvSourceFor('ffprobe', os, arch);
     assert.match(ffmpeg.sha256, /^[a-f0-9]{64}$/);
     assert.match(ffprobe.sha256, /^[a-f0-9]{64}$/);
+    assert.equal(ffmpeg.license, 'LGPL-2.1-or-later');
     assert.ok(!ffmpeg.url.includes('/latest/'));
-    if (os !== 'darwin') assert.equal(ffmpeg.url, ffprobe.url, `${os}/${arch} pair must come from one archive`);
+    assert.ok(!ffmpeg.url.includes('/autobuild-'));
+    assert.ok(!ffmpeg.url.includes('-gpl'));
+    assert.equal(ffmpeg.url, ffprobe.url, `${os}/${arch} pair must come from one archive`);
   }
   assert.throws(() => setupPinnedAvSourceFor('ffmpeg', 'linux', 'ia32'), /No pinned/);
   assert.equal(ffmpegSourcesFor('linux', 'arm64')[0], setupPinnedAvSourceFor('ffmpeg', 'linux', 'arm64').url);
@@ -87,21 +90,24 @@ test('paired AV replacement rolls both old files back when second install fails'
   assert.equal(fs.readdirSync(dir).sort().join(','), 'ffmpeg,ffprobe,new-ffprobe');
 });
 
-test('Linux source selection is pinned to BtbN GPL assets by architecture', () => {
-  assert.match(ffmpegSourcesFor('linux', 'x64')[0], /linux64-gpl\.tar\.xz$/);
-  assert.match(ffmpegSourcesFor('linux', 'arm64')[0], /linuxarm64-gpl\.tar\.xz$/);
+test('Linux source selection is pinned to immutable LGPL assets by architecture', () => {
+  assert.match(ffmpegSourcesFor('linux', 'x64')[0], /linux64-lgpl-8\.1\.tar\.xz$/);
+  assert.match(ffmpegSourcesFor('linux', 'arm64')[0], /linuxarm64-lgpl-8\.1\.tar\.xz$/);
 });
 
-test('runtime binary installer exposes the same per-arch sources', () => {
+test('runtime binary installer exposes the same per-arch LGPL sources', () => {
   assert.match(installerYtDlpUrlFor('linux', 'arm64'), /yt-dlp_linux_aarch64$/);
   assert.match(installerYtDlpUrlFor('linux', 'x64'), /yt-dlp_linux$/);
   assert.match(installerYtDlpUrlFor('darwin', 'arm64'), /yt-dlp_macos$/);
 
-  for (const [platform, arch] of [['win32', 'x64'], ['linux', 'x64'], ['linux', 'arm64'], ['darwin', 'x64'], ['darwin', 'arm64']]) {
+  for (const [platform, arch] of [['win32', 'x64'], ['win32', 'arm64'], ['linux', 'x64'], ['linux', 'arm64'], ['darwin', 'x64'], ['darwin', 'arm64']]) {
     const ffmpeg = installerPinnedAvSourceFor('ffmpeg', platform, arch);
     const ffprobe = installerPinnedAvSourceFor('ffprobe', platform, arch);
+    const scriptFfmpeg = setupPinnedAvSourceFor('ffmpeg', platform, arch);
     assert.match(ffmpeg.sha256, /^[a-f0-9]{64}$/);
     assert.match(ffprobe.sha256, /^[a-f0-9]{64}$/);
+    assert.equal(ffmpeg.license, 'LGPL-2.1-or-later');
+    assert.deepEqual(ffmpeg, scriptFfmpeg, `${platform}/${arch} runtime and script manifests must stay identical`);
     assert.deepEqual(ffmpegDownloadUrlsFor(platform, arch), [ffmpeg.url]);
     assert.deepEqual(ffprobeDownloadUrlsFor(platform, arch), [ffprobe.url]);
   }
