@@ -10,7 +10,7 @@ import { parseCliArgs, CliUsageError } from '../dist-electron/cli/args.js';
 import { createMultiJobOutputDir, slugifyJobLabel } from '../dist-electron/cli/jobOutput.js';
 import { parseBatchFileContent, runWithConcurrency } from '../dist-electron/main/services/batch.js';
 import { checkBinaryHealth, hasUsableFfprobe, resolveCliBinaries } from '../dist-electron/main/services/binaryResolver.js';
-import { setupUtilities } from '../dist-electron/main/services/binaryInstaller.js';
+import { pinnedAvSourceFor, setupUtilities } from '../dist-electron/main/services/binaryInstaller.js';
 import { applyCliUpdate, checkForCliUpdate, downloadCliUpdate, parseChecksumManifest, verifySha256 } from '../dist-electron/main/services/cliUpdater.js';
 import { compareVersions, parseGitHubRelease } from '../dist-electron/main/services/githubRelease.js';
 import { parseDownloadProgress } from '../dist-electron/main/services/mediaDownload.js';
@@ -232,7 +232,7 @@ test('setupUtilities check-only validates provided bin dir without downloading',
   const ytDlp = path.join(temp, process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp');
   const ffmpeg = path.join(temp, process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
   writeExecutable(ytDlp, '2026.01.01');
-  const pinnedVersion = process.platform === 'win32' ? '8.1.2' : process.platform === 'darwin' ? '9.0.2' : 'N-128959-g4dbee3b241';
+  const pinnedVersion = pinnedAvSourceFor('ffmpeg', process.platform, process.arch).expectedVersionPrefix;
   writeExecutable(ffmpeg, `ffmpeg version ${pinnedVersion}`);
   writeExecutable(path.join(temp, process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe'), `ffprobe version ${pinnedVersion}`);
 
