@@ -96,7 +96,7 @@ try {
     assert.deepEqual(launcherVersions.split(/\r?\n/), [version, version]);
     const leakedNode = await run('powershell.exe', [
       '-NoProfile', '-ExecutionPolicy', 'Restricted', '-Command',
-      `$env:PATH='${cliShims};'+$env:SystemRoot+'\\System32'; $n = Get-Command node -ErrorAction SilentlyContinue; if ($n) { $n.Source }`,
+      `$env:PATH='${cliShims};'+$env:SystemRoot+'\\System32'; $n = Get-Command node -ErrorAction SilentlyContinue; if ($n) { $n.Source }; exit 0`,
     ], { env: cliEnv });
     assert.equal(leakedNode, '', `Private node.exe leaked onto shims PATH: ${leakedNode}`);
     if (!cliOnly) {
