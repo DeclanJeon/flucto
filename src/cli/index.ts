@@ -286,8 +286,9 @@ const runUpdate = async (options: CliOptions): Promise<number> => {
       const result = await applyCliUpdate({ currentVersion });
       if (options.json) writeJson(result);
       else if (result.applied) writeHuman(result.next);
+      else if (result.upToDate) writeHuman(result.reason ?? 'Flucto is up to date.');
       else writeError(`${result.reason ?? 'Update was not applied.'} ${result.next}`);
-      return result.applied ? 0 : 4;
+      return result.applied || result.upToDate ? 0 : 4;
     }
 
     const result = await checkForCliUpdate({ currentVersion });
