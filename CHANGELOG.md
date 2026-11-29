@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.25.0](https://github.com/DeclanJeon/flucto/compare/v1.24.0...v1.25.0) (2026-11-29)
+
+### Features
+
+* **download:** add process-tree AbortSignal cancellation, task registry, and refresh throttling ([1b32b2e](https://github.com/DeclanJeon/flucto/commit/1b32b2e4b720b81602e846c2069788db66e81e4f))
+* **ui:** unify header toolbar, add cancel/dismiss UX, fix queue retention, and harden accessibility ([7c7f59e](https://github.com/DeclanJeon/flucto/commit/7c7f59ec3f2b474ddea709c06b8d75614dab9d5e))
+
+### Bug Fixes
+
+* **core:** unblock caption scheduler retries, harden browser search pool, and align orchestrator args ([d80050d](https://github.com/DeclanJeon/flucto/commit/d80050d8045d819ab4670bd8dcde9a70713ec5a0))
+* **ipc:** guard destroyed senders, prevent preload leaks, bound batch downloads, and record image history ([11c8952](https://github.com/DeclanJeon/flucto/commit/11c8952fe95cfb2ea81fe404ad0ddf485dc9ab62))
+* **stage3:** address whole-branch review findings for contextIsolation, timeouts, cancel race, a11y, and runtime tests ([0046fc9](https://github.com/DeclanJeon/flucto/commit/0046fc9afcc3d3bed2375acfff806ef0d8eaaec2))
+
 ## [1.24.0](https://github.com/DeclanJeon/flucto/compare/v1.23.0...v1.24.0) (2026-11-29)
 
 ### Features
