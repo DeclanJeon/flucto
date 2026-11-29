@@ -81,15 +81,15 @@ if (Test-Path $nodeExe) {
     $indexUrl = 'https://nodejs.org/dist/latest-v24.x/'
     Write-Info "Resolving Node.js 24 LTS from $indexUrl"
     $shasums = (Invoke-WebRequest -Uri "${indexUrl}SHASUMS256.txt" -UseBasicParsing).Content
-    $line = $shasums -split "`n" | Where-Object { $_ -match [regex]::Escape("-win-$nodeArch.zip") } | Select-Object -First 1
-    if (-not $line) { Fail "No win-$nodeArch zip listed in $indexUrl SHASUMS256.txt" }
-    if ($line -match '^([0-9a-fA-F]{64})\s+(.+)$') {
+    $pattern = "^([0-9a-fA-F]{64})\s+(node-v24\.[0-9.]+-win-$([regex]::Escape($nodeArch))\.zip)\s*$"
+    $line = $shasums -split "`r?`n" | Where-Object { $_ -match $pattern } | Select-Object -First 1
+    if (-not $line) { Fail "No node-v24.*-win-$nodeArch.zip entry listed in $indexUrl SHASUMS256.txt" }
+    if ($line -match $pattern) {
         $expectedHash = $Matches[1].ToLower()
         $fileName = $Matches[2].Trim()
     } else {
         Fail "Could not parse SHASUMS256.txt entry: $line"
     }
-    if ($fileName -notlike "node-v24.*-win-$nodeArch.zip") { Fail "Unexpected Node artifact name: $fileName" }
 
     $downloadDir = Join-Path ([System.IO.Path]::GetTempPath()) ("flucto-node-" + [System.Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Force -Path $downloadDir | Out-Null
@@ -157,7 +157,7 @@ $marker = @{
     platform                = 'win32'
     installedAt             = (Get-Date).ToUniversalTime().ToString('o')
 }
-$marker | ConvertTo-Json | Set-Content -Path $markerPath -Encoding UTF8
+[System.IO.File]::WriteAllText($markerPath, (($marker | ConvertTo-Json) + "`n"), [System.Text.UTF8Encoding]::new($false))
 
 # --- User-scope PATH (no admin, shims only) -----------------------------------
 $env:PATH = "$shimDir;$env:PATH"

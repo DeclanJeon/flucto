@@ -4,8 +4,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
+import { fileURLToPath } from 'node:url';
 
-const REPO_ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const INSTALL_SH = path.join(REPO_ROOT, 'scripts', 'cli-setup', 'install.sh');
 const INSTALL_PS1 = path.join(REPO_ROOT, 'scripts', 'cli-setup', 'install.ps1');
 
@@ -189,6 +190,8 @@ test('install.sh anchors Node SHASUMS256.txt lookup and install.ps1 enforces TLS
 
   const ps1 = fs.readFileSync(INSTALL_PS1, 'utf8');
   assert.match(ps1, /SecurityProtocolType\]::Tls12/, 'install.ps1 must enforce TLS 1.2 for Windows PowerShell 5.1');
+  assert.match(ps1, /\^\(\[0-9a-fA-F\]\{64\}\)\\s\+\(node-v24/, 'install.ps1 must anchor SHASUMS256.txt regex');
+  assert.match(ps1, /UTF8Encoding\]::new\(\$false\)/, 'install.ps1 must write BOM-free UTF-8 marker JSON');
   assert.match(ps1, /Join-Path \$InstallDir 'shims'/, 'install.ps1 must create a dedicated shims directory');
   assert.match(ps1, /flucto\.cmd/, 'install.ps1 must create shims\\flucto.cmd');
   assert.match(ps1, /fl\.cmd/, 'install.ps1 must create shims\\fl.cmd');

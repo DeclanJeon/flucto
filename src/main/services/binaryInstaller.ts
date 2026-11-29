@@ -131,9 +131,7 @@ export const getManagedBinDir = (env: NodeJS.ProcessEnv = process.env): string =
   return path.join(env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'flucto', 'bin');
 };
 
-// Download sources per OS/CPU. Fallback ordering only lists builds that are
-// architecturally compatible: evermeet.cx ships x86_64-only, so arm64 Macs
-// never see it; Linux entries cover amd64, arm64, armhf and i686.
+// Download URL for yt-dlp nightly release matching the host OS/architecture.
 export const ytDlpUrlFor = (platform: NodeJS.Platform = currentPlatform(), arch: string = process.arch): string => {
   if (platform === 'win32') {
     return 'https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/latest/download/yt-dlp.exe';

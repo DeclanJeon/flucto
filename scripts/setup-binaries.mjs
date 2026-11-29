@@ -456,7 +456,7 @@ async function setupYtDlp() {
     && localYtDlpVersion
     && localYtDlpVersion !== latestYtDlpVersion,
   );
-  const shouldRefreshYtDlp = FORCE || !ytDlpExists || ytDlpOutdated;
+  const shouldRefreshYtDlp = FORCE || !ytDlpExists || !localYtDlpVersion || ytDlpOutdated;
 
   if (!shouldRefreshYtDlp) {
     console.log(`✅ yt-dlp already up to date (${localYtDlpVersion ?? 'unknown'}).`);

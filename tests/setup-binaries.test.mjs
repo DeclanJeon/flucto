@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import {
   isLgplVersionOutput,
@@ -12,7 +13,7 @@ import {
   validateUniversalSliceArch,
 } from '../scripts/setup-binaries.mjs';
 
-const REPO_ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SETUP_BINARIES_PATH = path.join(REPO_ROOT, 'scripts', 'setup-binaries.mjs');
 
 const tempDirs = [];

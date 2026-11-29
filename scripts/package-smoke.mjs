@@ -99,6 +99,17 @@ try {
       `$env:PATH='${cliShims};'+$env:SystemRoot+'\\System32'; $n = Get-Command node -ErrorAction SilentlyContinue; if ($n) { $n.Source }`,
     ], { env: cliEnv });
     assert.equal(leakedNode, '', `Private node.exe leaked onto shims PATH: ${leakedNode}`);
+    if (!cliOnly) {
+      const persistedUserPath = await run('powershell.exe', [
+        '-NoProfile', '-ExecutionPolicy', 'Restricted', '-Command',
+        `[Environment]::GetEnvironmentVariable('Path', 'User')`,
+      ], { env: cliEnv });
+      const norm = (value) => value.trim().replace(/\\+$/, '').toLowerCase();
+      const persistedEntries = persistedUserPath.split(';').filter(Boolean).map(norm);
+      assert.ok(persistedEntries.includes(norm(cliShims)), `User PATH must include shims dir: ${persistedUserPath}`);
+      assert.ok(!persistedEntries.includes(norm(cliHome)), `User PATH must not include private InstallDir: ${persistedUserPath}`);
+      assert.ok(!persistedEntries.includes(norm(path.join(cliHome, 'bin'))), `User PATH must not include private binDir: ${persistedUserPath}`);
+    }
   } else if (!cliOnly) {
     const profile = path.join(profileHome, process.platform === 'darwin' ? '.bash_profile' : '.profile');
     assert.equal(await run('bash', ['-c', '. "$1"; command -v flucto', 'profile-proof', profile], { env: cliEnv }), path.join(cliHome, 'shims/flucto'));
