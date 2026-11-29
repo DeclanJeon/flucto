@@ -1,0 +1,352 @@
+name: Build LGPL FFmpeg Binaries
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Non-latest immutable asset release tag (must not start with v)
+        required: false
+        default: ffmpeg-lgpl-8.1.2
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-ffmpeg-lgpl-${{ inputs.release_tag || 'ffmpeg-lgpl-8.1.2' }}
+  cancel-in-progress: false
+
+env:
+  FFMPEG_VERSION: '8.1.2'
+  FFMPEG_URL: 'https://ffmpeg.org/releases/ffmpeg-8.1.2.tar.xz'
+  FFMPEG_SHA256: '464beb5e7bf0c311e68b45ae2f04e9cc2af88851abb4082231742a74d97b524c'
+  LAME_VERSION: '3.100'
+  LAME_URL: 'https://downloads.sourceforge.net/project/lame/lame/3.100/lame-3.100.tar.gz'
+  LAME_SHA256: 'ddfe36cab873794038ae2c1210557ad34857a4b6bdc515785d1da9e175b1da1e'
+  DAV1D_VERSION: '1.5.1'
+  DAV1D_URL: 'https://downloads.videolan.org/pub/videolan/dav1d/1.5.1/dav1d-1.5.1.tar.xz'
+  DAV1D_SHA256: '401813f1f89fa8fd4295805aa5284d9aed9bc7fc1fdbe554af4292f64cbabe21'
+
+jobs:
+  build-macos:
+    name: Build macOS ${{ matrix.arch }} LGPL
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            arch: arm64
+            lame_host: arm-apple-darwin
+          - os: macos-15-intel
+            arch: x64
+            lame_host: x86_64-apple-darwin
+    steps:
+      - name: Install build-time tools
+        run: |
+          set -euo pipefail
+          for tool in nasm meson ninja; do
+            if ! command -v "$tool" >/dev/null 2>&1; then
+              brew install "$tool"
+            fi
+          done
+          if ! command -v pkg-config >/dev/null 2>&1; then
+            brew install pkg-config
+          fi
+
+      - name: Download and verify pinned upstream sources
+        run: |
+          set -euo pipefail
+          WORK="$RUNNER_TEMP/ffmpeg-build"
+          mkdir -p "$WORK/src" "$WORK/prefix"
+          download_and_verify() {
+            local url="$1" dest="$2" expected="$3"
+            curl -fsSL --retry 3 --retry-delay 3 -o "$dest" "$url"
+            local actual
+            actual=$(shasum -a 256 "$dest" | awk '{print $1}')
+            if [ "$actual" != "$expected" ]; then
+              echo "SHA-256 mismatch for $dest: expected $expected, got $actual" >&2
+              exit 1
+            fi
+          }
+          download_and_verify "$LAME_URL" "$WORK/src/lame-${LAME_VERSION}.tar.gz" "$LAME_SHA256"
+          download_and_verify "$DAV1D_URL" "$WORK/src/dav1d-${DAV1D_VERSION}.tar.xz" "$DAV1D_SHA256"
+          download_and_verify "$FFMPEG_URL" "$WORK/src/ffmpeg-${FFMPEG_VERSION}.tar.xz" "$FFMPEG_SHA256"
+
+      - name: Build static libmp3lame (LGPLv2.0)
+        run: |
+          set -euo pipefail
+          WORK="$RUNNER_TEMP/ffmpeg-build"
+          PREFIX="$WORK/prefix"
+          tar -xzf "$WORK/src/lame-${LAME_VERSION}.tar.gz" -C "$WORK/src"
+          cd "$WORK/src/lame-${LAME_VERSION}"
+          CFLAGS="-mmacosx-version-min=11.0 -O2" \
+          LDFLAGS="-mmacosx-version-min=11.0" \
+          ./configure \
+            --host="${{ matrix.lame_host }}" \
+            --prefix="$PREFIX" \
+            --enable-static \
+            --disable-shared \
+            --disable-frontend \
+            --disable-nasm
+          make -j"$(sysctl -n hw.ncpu)"
+          make install
+
+      - name: Build static libdav1d (BSD-2-Clause)
+        run: |
+          set -euo pipefail
+          WORK="$RUNNER_TEMP/ffmpeg-build"
+          PREFIX="$WORK/prefix"
+          tar -xJf "$WORK/src/dav1d-${DAV1D_VERSION}.tar.xz" -C "$WORK/src"
+          cd "$WORK/src/dav1d-${DAV1D_VERSION}"
+          meson setup build \
+            --prefix="$PREFIX" \
+            --libdir="$PREFIX/lib" \
+            --buildtype=release \
+            --default-library=static \
+            -Denable_tools=false \
+            -Denable_tests=false \
+            -Denable_examples=false \
+            -Dc_args="-mmacosx-version-min=11.0" \
+            -Dc_link_args="-mmacosx-version-min=11.0"
+          ninja -C build
+          ninja -C build install
+          PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig" pkg-config --static --cflags --libs dav1d
+
+      - name: Build portable LGPLv2.1 FFmpeg and FFprobe
+        run: |
+          set -euo pipefail
+          WORK="$RUNNER_TEMP/ffmpeg-build"
+          PREFIX="$WORK/prefix"
+          tar -xJf "$WORK/src/ffmpeg-${FFMPEG_VERSION}.tar.xz" -C "$WORK/src"
+          cd "$WORK/src/ffmpeg-${FFMPEG_VERSION}"
+          export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig"
+          ./configure \
+            --prefix="$PREFIX" \
+            --pkg-config-flags="--static" \
+            --extra-cflags="-I$PREFIX/include -mmacosx-version-min=11.0" \
+            --extra-ldflags="-L$PREFIX/lib -mmacosx-version-min=11.0" \
+            --disable-gpl \
+            --disable-nonfree \
+            --disable-version3 \
+            --disable-debug \
+            --disable-doc \
+            --disable-ffplay \
+            --disable-autodetect \
+            --enable-zlib \
+            --enable-bzlib \
+            --enable-iconv \
+            --enable-securetransport \
+            --enable-videotoolbox \
+            --enable-audiotoolbox \
+            --enable-libmp3lame \
+            --enable-libdav1d \
+            --enable-static \
+            --disable-shared
+          make -j"$(sysctl -n hw.ncpu)"
+          make install
+
+      - name: Verify portability, LGPL license flags, HTTPS protocol, and functional codecs
+        run: |
+          set -euo pipefail
+          WORK="$RUNNER_TEMP/ffmpeg-build"
+          PREFIX="$WORK/prefix"
+          FFMPEG="$PREFIX/bin/ffmpeg"
+          FFPROBE="$PREFIX/bin/ffprobe"
+
+          for bin in "$FFMPEG" "$FFPROBE"; do
+            echo "=== otool -L $bin ==="
+            otool -L "$bin"
+            if otool -L "$bin" | grep -qE '/opt/homebrew|/usr/local'; then
+              echo "ERROR: $bin links against a non-system Homebrew/local dylib" >&2
+              exit 1
+            fi
+            echo "=== $bin -version ==="
+            "$bin" -version
+            if "$bin" -version | grep -qE -- '--enable-(gpl|nonfree|version3)'; then
+              echo "ERROR: $bin was compiled with GPL/nonfree/version3 flags" >&2
+              exit 1
+            fi
+          done
+
+          "$FFMPEG" -encoders | grep -q 'libmp3lame'
+          "$FFMPEG" -decoders | grep -q 'libdav1d'
+          "$FFMPEG" -protocols | grep -qw 'https'
+
+          SMOKE="$WORK/smoke"
+          mkdir -p "$SMOKE"
+          "$FFMPEG" -v error -f lavfi -i color=c=black:s=64x64:r=10 -f lavfi -i anullsrc=r=44100:cl=mono \
+            -t 1 -c:v mpeg4 -c:a aac -shortest -movflags +faststart "$SMOKE/in.mp4"
+          "$FFMPEG" -v error -i "$SMOKE/in.mp4" -vn -c:a libmp3lame -q:a 2 "$SMOKE/out.mp3"
+          "$FFMPEG" -v error -i "$SMOKE/out.mp3" -f null -
+          "$FFMPEG" -v error -i "$SMOKE/in.mp4" -vf "fps=2,scale=64:36,signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-" -f null - >/dev/null
+          "$FFMPEG" -v error -i "$SMOKE/in.mp4" -af "asetnsamples=n=48000:p=1,astats=metadata=1:reset=1,ametadata=print:key=lavfi.astats.Overall.RMS_level:file=-" -f null - >/dev/null
+          "$FFMPEG" -v error -i "$SMOKE/in.mp4" -af "silencedetect=noise=-30dB:d=0.35" -f null - 2>/dev/null
+          "$FFMPEG" -v error -i "$SMOKE/in.mp4" -vframes 1 -vcodec mjpeg "$SMOKE/frame.jpg"
+          test -s "$SMOKE/frame.jpg"
+          "$FFPROBE" -v error -show_entries format=duration -of json "$SMOKE/in.mp4" | grep -q '"duration"'
+
+      - name: Package immutable macOS LGPL archive
+        run: |
+          set -euo pipefail
+          WORK="$RUNNER_TEMP/ffmpeg-build"
+          PREFIX="$WORK/prefix"
+          PKG_NAME="ffmpeg-${FFMPEG_VERSION}-darwin-${{ matrix.arch }}-lgpl"
+          STAGE="$WORK/dist/$PKG_NAME"
+          mkdir -p "$STAGE/bin"
+          cp "$PREFIX/bin/ffmpeg" "$STAGE/bin/ffmpeg"
+          cp "$PREFIX/bin/ffprobe" "$STAGE/bin/ffprobe"
+          cp "$WORK/src/ffmpeg-${FFMPEG_VERSION}/COPYING.LGPLv2.1" "$STAGE/COPYING.LGPLv2.1"
+          {
+            echo "Flucto Reproducible macOS LGPLv2.1 FFmpeg Build"
+            echo "Arch: ${{ matrix.arch }}"
+            echo "FFmpeg: ${FFMPEG_URL} (sha256: ${FFMPEG_SHA256})"
+            echo "LAME: ${LAME_URL} (sha256: ${LAME_SHA256})"
+            echo "dav1d: ${DAV1D_URL} (sha256: ${DAV1D_SHA256})"
+            echo ""
+            "$PREFIX/bin/ffmpeg" -version
+            echo ""
+            echo "=== otool -L ffmpeg ==="
+            otool -L "$PREFIX/bin/ffmpeg"
+            echo "=== otool -L ffprobe ==="
+            otool -L "$PREFIX/bin/ffprobe"
+          } > "$STAGE/BUILD-CONFIG.txt"
+          mkdir -p out
+          tar -czf "out/${PKG_NAME}.tar.gz" -C "$WORK/dist" "$PKG_NAME"
+          shasum -a 256 "out/${PKG_NAME}.tar.gz"
+
+      - name: Upload macOS archive artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: ffmpeg-macos-${{ matrix.arch }}
+          path: out/*.tar.gz
+          retention-days: 7
+          if-no-files-found: error
+
+  mirror-btbn:
+    name: Mirror Verified BtbN LGPL n8.1 (Win/Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Download, verify, smoke-check, and mirror BtbN LGPL n8.1 archives
+        run: |
+          set -euo pipefail
+          BASE="https://github.com/BtbN/FFmpeg-Builds/releases/download/latest"
+          WORK="$RUNNER_TEMP/btbn"
+          mkdir -p "$WORK" out
+          curl -fsSL --retry 3 -o "$WORK/checksums.sha256" "${BASE}/checksums.sha256"
+
+          cat > out/BTBN-PROVENANCE.txt <<EOF
+          Source: https://github.com/BtbN/FFmpeg-Builds/releases/tag/latest
+          Captured-At: $(date -u +%Y-%m-%dT%H:%M:%SZ)
+          EOF
+
+          mirror_asset() {
+            local upstream="$1" mirrored="$2"
+            local expected
+            expected=$(awk -v f="$upstream" '$2 == f { print tolower($1) }' "$WORK/checksums.sha256")
+            if [ -z "$expected" ]; then
+              echo "ERROR: $upstream not found in BtbN checksums.sha256" >&2
+              exit 1
+            fi
+            curl -fsSL --retry 3 -o "out/$mirrored" "${BASE}/${upstream}"
+            local actual
+            actual=$(sha256sum "out/$mirrored" | awk '{print tolower($1)}')
+            if [ "$actual" != "$expected" ]; then
+              echo "ERROR: SHA-256 mismatch for $upstream (expected $expected, got $actual)" >&2
+              exit 1
+            fi
+            echo "${actual}  ${mirrored}  (upstream: ${upstream})" >> out/BTBN-PROVENANCE.txt
+          }
+
+          mirror_asset "ffmpeg-n8.1-latest-win64-lgpl-8.1.zip" "ffmpeg-n8.1-win64-lgpl-8.1.zip"
+          mirror_asset "ffmpeg-n8.1-latest-winarm64-lgpl-8.1.zip" "ffmpeg-n8.1-winarm64-lgpl-8.1.zip"
+          mirror_asset "ffmpeg-n8.1-latest-linux64-lgpl-8.1.tar.xz" "ffmpeg-n8.1-linux64-lgpl-8.1.tar.xz"
+          mirror_asset "ffmpeg-n8.1-latest-linuxarm64-lgpl-8.1.tar.xz" "ffmpeg-n8.1-linuxarm64-lgpl-8.1.tar.xz"
+
+          # Verify Linux x64 archive directly for LGPL compliance, HTTPS protocol, and functional codecs.
+          mkdir -p "$WORK/verify"
+          tar -xJf "out/ffmpeg-n8.1-linux64-lgpl-8.1.tar.xz" -C "$WORK/verify"
+          FFMPEG=$(find "$WORK/verify" -type f -path '*/bin/ffmpeg' | head -n 1)
+          FFPROBE=$(find "$WORK/verify" -type f -path '*/bin/ffprobe' | head -n 1)
+          test -x "$FFMPEG" && test -x "$FFPROBE"
+
+          "$FFMPEG" -version
+          if "$FFMPEG" -version | grep -qE -- '--enable-(gpl|nonfree)'; then
+            echo "ERROR: BtbN archive unexpectedly contains GPL/nonfree flags" >&2
+            exit 1
+          fi
+          "$FFMPEG" -version | grep -q 'ffmpeg version n8\.1'
+          "$FFMPEG" -encoders | grep -q 'libmp3lame'
+          "$FFMPEG" -protocols | grep -qw 'https'
+
+          "$FFMPEG" -v error -f lavfi -i color=c=black:s=64x64:r=10 -f lavfi -i anullsrc=r=44100:cl=mono \
+            -t 1 -c:v mpeg4 -c:a aac -shortest -movflags +faststart "$WORK/in.mp4"
+          "$FFMPEG" -v error -i "$WORK/in.mp4" -vn -c:a libmp3lame -q:a 2 "$WORK/out.mp3"
+          "$FFMPEG" -v error -i "$WORK/in.mp4" -vf "fps=2,scale=64:36,signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-" -f null - >/dev/null
+          "$FFPROBE" -v error -show_entries format=duration -of json "$WORK/in.mp4" | grep -q '"duration"'
+          echo "Linux-x64-Version: $("$FFMPEG" -version | head -n 1)" >> out/BTBN-PROVENANCE.txt
+
+      - name: Upload mirrored BtbN artifacts
+        uses: actions/upload-artifact@v6
+        with:
+          name: ffmpeg-btbn-lgpl
+          path: out/*
+          retention-days: 7
+          if-no-files-found: error
+
+  publish:
+    name: Publish Immutable LGPL Asset Release
+    needs: [build-macos, mirror-btbn]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all LGPL archive artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: ffmpeg-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Generate checksums and publish non-latest release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.release_tag || 'ffmpeg-lgpl-8.1.2' }}
+        run: |
+          set -euo pipefail
+          case "$RELEASE_TAG" in
+            v*)
+              echo "ERROR: RELEASE_TAG must not start with 'v' so semantic release tags are unaffected: $RELEASE_TAG" >&2
+              exit 1
+              ;;
+          esac
+          cd release-assets
+          sha256sum ffmpeg-* | sort -k2 > checksums.sha256
+          cat checksums.sha256
+
+          cat > RELEASE-NOTES.md <<EOF
+          Immutable LGPL-2.1-or-later FFmpeg/FFprobe binaries for Flucto (non-latest asset release).
+
+          - **macOS (arm64, x64):** Built from pinned official FFmpeg ${FFMPEG_VERSION}, LAME ${LAME_VERSION}, and dav1d ${DAV1D_VERSION} tarballs via \`.github/workflows/build-ffmpeg-lgpl.yml\` with \`--disable-gpl --disable-nonfree --disable-version3 --disable-autodetect --enable-securetransport --enable-libmp3lame --enable-libdav1d\`.
+          - **Windows (x64, arm64) & Linux (x64, arm64):** Verified LGPL \`n8.1\` mirrors from [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds).
+
+          \`\`\`
+          $(cat checksums.sha256)
+          \`\`\`
+          EOF
+
+          if gh release view "$RELEASE_TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" --repo "${{ github.repository }}" --clobber \
+              ffmpeg-* checksums.sha256 BTBN-PROVENANCE.txt
+            gh release edit "$RELEASE_TAG" --repo "${{ github.repository }}" \
+              --notes-file RELEASE-NOTES.md --latest=false
+          else
+            gh release create "$RELEASE_TAG" --repo "${{ github.repository }}" \
+              --target "${{ github.sha }}" \
+              --title "FFmpeg 8.1 LGPL Binaries (macOS + Windows + Linux)" \
+              --notes-file RELEASE-NOTES.md \
+              --latest=false \
+              ffmpeg-* checksums.sha256 BTBN-PROVENANCE.txt
+          fi
