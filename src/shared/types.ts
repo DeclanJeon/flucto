@@ -452,7 +452,7 @@ export interface IElectronAPI {
   discoverAiVideos: (request: AiVideoDiscoveryRequest) => Promise<AiVideoDiscoveryResponse>;
   getAvailableFormats: (url: string) => Promise<FormatOption[]>;
   openDownloadsFolder: () => Promise<void>;
-  onDownloadProgress: (callback: (progress: DownloadProgress) => void) => void;
+  onDownloadProgress: (callback: (progress: DownloadProgress) => void) => () => void;
   offDownloadProgress?: (callback: (progress: DownloadProgress) => void) => void;
   getTranscriptLanguages: (url: string) => Promise<CaptionLanguage[]>;
   getGitHubStarState: () => Promise<GitHubStarState>;
@@ -463,7 +463,7 @@ export interface IElectronAPI {
   pickCookiesFile: () => Promise<string | null>;
   convertTranscriptToMarkdown: (request: TranscriptRequest) => Promise<TranscriptMarkdownResponse>;
   convertMultipleTranscriptsToMarkdown: (requests: TranscriptRequest[]) => Promise<TranscriptBatchSummary>;
-  onTranscriptProgress: (callback: (progress: TranscriptProgress) => void) => void;
+  onTranscriptProgress: (callback: (progress: TranscriptProgress) => void) => () => void;
   offTranscriptProgress?: (callback: (progress: TranscriptProgress) => void) => void;
   readBatchFile: () => Promise<string[] | null>;
   getCodexVisionSettings: () => Promise<CodexVisionSettings>;
@@ -475,7 +475,7 @@ export interface IElectronAPI {
   getDefaultAnalysisOutputDirectory: () => Promise<string>;
   pickAnalysisOutputDirectory: () => Promise<string | null>;
   startCraftAnalysis: (request: { videoPath?: string; videoUrl?: string; confirmDownload?: boolean; craftDir: string; outputBaseDir: string; allowVision: boolean; maxApiCalls: number }) => Promise<AnalysisResult>;
-  onCraftAnalysisProgress: (callback: (progress: AnalysisProgress) => void) => void;
+  onCraftAnalysisProgress: (callback: (progress: AnalysisProgress) => void) => () => void;
   offCraftAnalysisProgress: (callback: (progress: AnalysisProgress) => void) => void;
   getUpdateSettings: () => Promise<UpdateSettings>;
   saveUpdateSettings: (settings: UpdateSettings) => Promise<void>;
@@ -483,10 +483,10 @@ export interface IElectronAPI {
   checkAppUpdates: (force?: boolean) => Promise<void>;
   downloadAppUpdate: () => Promise<void>;
   installAppUpdate: () => Promise<void>;
-  onAppUpdateEvent: (callback: (event: AppUpdateEvent) => void) => void;
+  onAppUpdateEvent: (callback: (event: AppUpdateEvent) => void) => () => void;
   offAppUpdateEvent?: (callback: (event: AppUpdateEvent) => void) => void;
   checkBinaryUpdates: () => Promise<void>;
-  onNetworkStatusChange: (callback: (status: NetworkStatusEvent) => void) => void;
+  onNetworkStatusChange: (callback: (status: NetworkStatusEvent) => void) => () => void;
   offNetworkStatusChange?: (callback: (status: NetworkStatusEvent) => void) => void;
   getDownloadSettings: () => Promise<DownloadSettings>;
   setDownloadSettings: (settings: DownloadSettings) => Promise<void>;

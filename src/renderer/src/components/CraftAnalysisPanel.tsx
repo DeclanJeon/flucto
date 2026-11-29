@@ -23,8 +23,14 @@ export function CraftAnalysisPanel({ inline = false }: CraftAnalysisPanelProps) 
 
   useEffect(() => {
     const onProgress = (next: AnalysisProgress) => setProgress(next);
-    window.api.onCraftAnalysisProgress(onProgress);
-    return () => window.api.offCraftAnalysisProgress(onProgress);
+    const unsubscribe = window.api.onCraftAnalysisProgress(onProgress);
+    return () => {
+      if (typeof unsubscribe === 'function') {
+        unsubscribe();
+      } else {
+        window.api.offCraftAnalysisProgress(onProgress);
+      }
+    };
   }, []);
 
   useEffect(() => {

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   BellRing,
@@ -67,6 +67,7 @@ export const MainDownloader: React.FC = () => {
 
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [isDownloading, setIsDownloading] = useState(false);
+  const cancelBatchRequestedRef = useRef(false);
   const [batchProgress, setBatchProgress] = useState<{current: number, total: number} | null>(null);
 
   const { downloadProgress, dismissProgress, clearFinishedProgress } = useDownloadMonitor();
@@ -134,9 +135,13 @@ export const MainDownloader: React.FC = () => {
       setTranscriptProgress((prev) => ({ ...prev, [progress.requestId]: progress }));
     };
 
-    window.api.onTranscriptProgress(handleTranscriptProgress);
+    const unsubscribe = window.api.onTranscriptProgress(handleTranscriptProgress);
     return () => {
-      window.api.offTranscriptProgress?.(handleTranscriptProgress);
+      if (typeof unsubscribe === 'function') {
+        unsubscribe();
+      } else {
+        window.api.offTranscriptProgress?.(handleTranscriptProgress);
+      }
     };
   }, []);
 
@@ -145,7 +150,7 @@ export const MainDownloader: React.FC = () => {
       setAppUpdateEvent(event);
     };
 
-    window.api.onAppUpdateEvent(handleAppUpdateEvent);
+    const unsubscribe = window.api.onAppUpdateEvent(handleAppUpdateEvent);
     void window.api
       .getAppUpdateState()
       .then((event) => {
@@ -157,7 +162,11 @@ export const MainDownloader: React.FC = () => {
       });
 
     return () => {
-      window.api.offAppUpdateEvent?.(handleAppUpdateEvent);
+      if (typeof unsubscribe === 'function') {
+        unsubscribe();
+      } else {
+        window.api.offAppUpdateEvent?.(handleAppUpdateEvent);
+      }
     };
   }, [showStatus]);
 
@@ -357,6 +366,9 @@ export const MainDownloader: React.FC = () => {
   };
 
   const handleCancelDownload = async (requestId?: string) => {
+    if (!requestId) {
+      cancelBatchRequestedRef.current = true;
+    }
     try {
       await window.api.cancelDownload?.(requestId);
     } catch (error: unknown) {
@@ -365,10 +377,20 @@ export const MainDownloader: React.FC = () => {
     }
   };
 
+  const handleOpenDownloadsFolder = async () => {
+    try {
+      await window.api.openDownloadsFolder();
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      showStatus(`❌ Failed to open downloads folder: ${message}`, 4000);
+    }
+  };
+
   const handleDownload = async (e: React.FormEvent) => {
     e.preventDefault();
     if (videos.length === 0) return;
 
+    cancelBatchRequestedRef.current = false;
     setIsDownloading(true);
     showStatus(outputMode === 'md' ? '📝 Initializing Markdown conversion...' : outputMode === 'images' ? '🖼️ Downloading images...' : '🚀 Initializing downloads...');
 
@@ -403,11 +425,13 @@ export const MainDownloader: React.FC = () => {
             ? `Markdown conversion finished: ${summary.succeeded}/${summary.total} ok · ${summary.failed} failed. See status panel for details.`
             : `Markdown conversion finished: ${summary.succeeded}/${summary.total} ok. See status panel for per-item results.`,
         );
-        if (summary.failed > 0 && summary.failedUrls && summary.failedUrls.length > 0) {
-          const failedUrlSet = new Set(summary.failedUrls);
-          setVideos((items) =>
-            items.filter((item) => failedUrlSet.has(item.originalUrl || `https://www.youtube.com/watch?v=${item.id}`)),
-          );
+        if (summary.failed > 0) {
+          if (summary.failedUrls && summary.failedUrls.length > 0) {
+            const failedUrlSet = new Set(summary.failedUrls);
+            setVideos((items) =>
+              items.filter((item) => failedUrlSet.has(item.originalUrl || `https://www.youtube.com/watch?v=${item.id}`)),
+            );
+          }
           showStatus(`⚠️ Markdown finished: ${summary.succeeded}/${summary.total} ok, ${summary.failed} failed remain queued.`, 4000);
         } else {
           setVideos([]);
@@ -415,6 +439,10 @@ export const MainDownloader: React.FC = () => {
         }
       } else {
         const summary = await estimateAppliedSummary(downloadUrls[0], videos[0]?.duration);
+        if (cancelBatchRequestedRef.current) {
+          showStatus('⏹️ Download cancelled.', 3000);
+          return;
+        }
         setAppliedSummary(summary);
         const batchSummary = await window.api.downloadMultiple(
           downloadUrls,
@@ -594,7 +622,7 @@ export const MainDownloader: React.FC = () => {
         onReviewWrite={handleReviewWrite}
         onToggleHistory={() => setShowHistory((prev) => !prev)}
         onToggleSettings={() => setShowSettings((prev) => !prev)}
-        onOpenDownloadsFolder={() => void window.api.openDownloadsFolder()}
+        onOpenDownloadsFolder={() => void handleOpenDownloadsFolder()}
         onToggleStatusPanel={() => setShowStatusPanel((prev) => !prev)}
       />
 
@@ -699,7 +727,7 @@ export const MainDownloader: React.FC = () => {
                 <button
                   type="button"
                   onClick={handleAddVideo}
-                  disabled={!url.trim() || isLoading}
+                  disabled={!url.trim() || isLoading || isDownloading}
                   aria-label="Add media URL"
                   className="absolute right-2 top-2 bottom-2 bg-blue-600 hover:bg-blue-500 text-white rounded-full px-4 aspect-square flex items-center justify-center transition-all disabled:opacity-0 disabled:scale-75"
                 >
@@ -775,6 +803,7 @@ export const MainDownloader: React.FC = () => {
           <AnimatePresence>
             {showSettings && outputMode !== 'md' && (
               <DownloadSettings
+                key="download-settings"
                 settings={downloadSettings}
                 onClose={() => setShowSettings(false)}
                 onSettingsChange={handleDownloadSettingsChange}
@@ -785,6 +814,7 @@ export const MainDownloader: React.FC = () => {
             )}
             {showSettings && outputMode === 'md' && (
               <TranscriptSettings
+                key="transcript-settings"
                 settings={transcriptSettings}
                 onSettingsChange={handleTranscriptSettingsChange}
                 previewUrl={videos[0]

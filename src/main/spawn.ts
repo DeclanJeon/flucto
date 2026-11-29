@@ -90,18 +90,22 @@ export function execa(
       // Child already exited.
     }
   };
+  const scheduleForceKill = (): void => {
+    if (forceKill) clearTimeout(forceKill);
+    forceKill = setTimeout(() => { killTree('SIGKILL'); }, 250);
+  };
   if (timeoutMs !== undefined) {
     deadline = setTimeout(() => {
       timedOut = true;
       killTree('SIGTERM');
-      forceKill = setTimeout(() => { killTree('SIGKILL'); }, 250);
+      scheduleForceKill();
     }, timeoutMs);
   }
   if (signal) {
     onAbort = () => {
       cancelled = true;
       killTree('SIGTERM');
-      forceKill = setTimeout(() => { killTree('SIGKILL'); }, 250);
+      scheduleForceKill();
     };
     signal.addEventListener('abort', onAbort, { once: true });
   }
@@ -121,7 +125,7 @@ export function execa(
     childProcess.on('error', (error) => {
       clearTimers();
       if (shouldReject) {
-        reject(error);
+        reject(cancelled ? Object.assign(error, { cancelled: true }) : error);
       } else {
         resolve({
           stdout: '',

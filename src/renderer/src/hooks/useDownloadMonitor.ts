@@ -17,9 +17,13 @@ export const useDownloadMonitor = () => {
       }));
     };
 
-    window.api.onDownloadProgress(handleProgress);
+    const unsubscribe = window.api.onDownloadProgress(handleProgress);
     return () => {
-      window.api.offDownloadProgress?.(handleProgress);
+      if (typeof unsubscribe === 'function') {
+        unsubscribe();
+      } else {
+        window.api.offDownloadProgress?.(handleProgress);
+      }
     };
   }, []);
 

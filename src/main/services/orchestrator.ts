@@ -203,7 +203,7 @@ export class MediaOrchestrator {
     let finalFilePath: string | undefined;
 
     try {
-      const subprocess = execa(deps.binaries.ytDlpPath, args, { reject: false });
+      const subprocess = execa(deps.binaries.ytDlpPath, args, { reject: false, signal: options.signal });
 
       subprocess.stdout?.on('data', (data: Buffer) => {
         const output = data.toString();

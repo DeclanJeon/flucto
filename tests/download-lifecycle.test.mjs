@@ -49,6 +49,113 @@ test('execa rejects immediately when given an already-aborted signal', async () 
   assert.equal(result.stdout, '');
 });
 
+test('execa with default reject:true rejects with cancelled:true when aborted', async () => {
+  const controller = new AbortController();
+  const child = execa(
+    process.execPath,
+    ['-e', 'setTimeout(() => {}, 10000)'],
+    { signal: controller.signal },
+  );
+  setTimeout(() => controller.abort(), 80);
+  await assert.rejects(
+    () => child,
+    (error) => Boolean(error && error.cancelled === true),
+  );
+});
+
+const isPidAlive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code !== 'ESRCH';
+  }
+};
+
+const waitUntilPidGone = async (pid, timeoutMs = 3000) => {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (!isPidAlive(pid)) return true;
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+  return !isPidAlive(pid);
+};
+
+const spawnParentWithGrandchildScript = [
+  'const { spawn } = require("node:child_process");',
+  'const gc = spawn(process.execPath, ["-e", "setTimeout(() => {}, 20000)"], { stdio: "ignore" });',
+  'console.log("GRANDCHILD:" + gc.pid);',
+  'setTimeout(() => {}, 20000);',
+].join(' ');
+
+test('execa terminates grandchild processes in the detached tree on AbortSignal', async () => {
+  const controller = new AbortController();
+  const child = execa(
+    process.execPath,
+    ['-e', spawnParentWithGrandchildScript],
+    { reject: false, signal: controller.signal },
+  );
+
+  let grandchildPid = null;
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Timed out waiting for grandchild PID')), 4000);
+    child.stdout?.on('data', (chunk) => {
+      const match = chunk.toString('utf8').match(/GRANDCHILD:(\d+)/);
+      if (match) {
+        grandchildPid = Number(match[1]);
+        clearTimeout(timer);
+        resolve();
+      }
+    });
+  });
+
+  assert.ok(Number.isInteger(grandchildPid) && grandchildPid > 0);
+  controller.abort();
+  const result = await child;
+  assert.equal(result.cancelled, true);
+  assert.equal(await waitUntilPidGone(grandchildPid), true, `grandchild PID ${grandchildPid} should be terminated`);
+});
+
+test('execa result.kill() terminates grandchild processes in the detached tree', async () => {
+  const child = execa(
+    process.execPath,
+    ['-e', spawnParentWithGrandchildScript],
+    { reject: false, timeoutMs: 30_000 },
+  );
+
+  let grandchildPid = null;
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Timed out waiting for grandchild PID')), 4000);
+    child.stdout?.on('data', (chunk) => {
+      const match = chunk.toString('utf8').match(/GRANDCHILD:(\d+)/);
+      if (match) {
+        grandchildPid = Number(match[1]);
+        clearTimeout(timer);
+        resolve();
+      }
+    });
+  });
+
+  assert.ok(Number.isInteger(grandchildPid) && grandchildPid > 0);
+  child.kill('SIGTERM');
+  await child;
+  assert.equal(await waitUntilPidGone(grandchildPid), true, `grandchild PID ${grandchildPid} should be terminated by kill()`);
+});
+
+test('DownloadTaskRegistry.complete ignores stale controller when requestId was replaced', () => {
+  const registry = new DownloadTaskRegistry();
+  const first = registry.register('same-id');
+  const second = registry.register('same-id');
+  assert.equal(first.signal.aborted, true);
+  assert.equal(second.signal.aborted, false);
+
+  registry.complete('same-id', first);
+  assert.equal(registry.has('same-id'), true, 'stale controller completion must not delete active replacement');
+
+  registry.complete('same-id', second);
+  assert.equal(registry.has('same-id'), false);
+});
+
 test('DownloadTaskRegistry cancels single tasks, batches, and all active tasks cleanly', () => {
   const registry = new DownloadTaskRegistry();
   const c1 = registry.register('req-1', 'batch-a');

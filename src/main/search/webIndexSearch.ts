@@ -73,17 +73,23 @@ function releasePageSlot(): void {
   else activePages -= 1;
 }
 
+const launchDefaultBrowser = (): Promise<Browser> => chromium.launch({
+  ...(process.env.FLUCTO_CHROME_PATH ? { executablePath: process.env.FLUCTO_CHROME_PATH } : { channel: 'chrome' }),
+  headless: true,
+  timeout: LAUNCH_TIMEOUT_MS,
+});
+
 /** Runs `fn` with one isolated anonymous page on the shared temp browser. */
-export async function withAnonymousPage<T>(fn: (page: Page) => Promise<T>): Promise<T> {
+export async function withAnonymousPage<T>(
+  fn: (page: Page) => Promise<T>,
+  options?: { launchBrowser?: () => Promise<Browser> },
+): Promise<T> {
   await acquirePageSlot();
   let context: BrowserContext | null = null;
   try {
     if (!browserPromise) {
-      const pending = chromium.launch({
-        ...(process.env.FLUCTO_CHROME_PATH ? { executablePath: process.env.FLUCTO_CHROME_PATH } : { channel: 'chrome' }),
-        headless: true,
-        timeout: LAUNCH_TIMEOUT_MS,
-      }).then((launched) => {
+      const launch = options?.launchBrowser ?? launchDefaultBrowser;
+      const pending = launch().then((launched) => {
         launched.once('disconnected', () => {
           if (browserPromise === pending) {
             browserPromise = null;

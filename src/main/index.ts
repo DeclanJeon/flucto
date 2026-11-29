@@ -382,7 +382,15 @@ handleTrustedIpc('download-images', async (_event, items: Array<{ url: string; t
   if (!Array.isArray(items) || !items.length) throw new Error('No images to download.');
   const settings = getStoredDownloadSettings();
   const outputDir = settings.downloadsDirectory || config.paths.downloads;
-  const titleByUrl = new Map(items.map((item) => [item.url, item.title]));
+  const titleByUrl = new Map<string, string>();
+  for (const item of items) {
+    titleByUrl.set(item.url, item.title);
+    try {
+      titleByUrl.set(assertSafeHttpUrl(item.url, 'Image URL'), item.title);
+    } catch {
+      // Invalid URLs will be reported by downloadImageUrls and looked up via raw URL.
+    }
+  }
   const result = await downloadImageUrls(items.map((item) => item.url), outputDir, items[0]?.title || 'Post image');
   const now = Date.now();
   for (const item of result.succeeded) {
@@ -569,7 +577,7 @@ handleTrustedIpc(
             return { url, requestId, success: false, message: errorMessage };
           } finally {
             batchController.signal.removeEventListener('abort', onBatchAbort);
-            downloadTaskRegistry.complete(requestId);
+            downloadTaskRegistry.complete(requestId, itemController);
           }
         },
       );
@@ -583,7 +591,7 @@ handleTrustedIpc(
       );
       return { total: results.length, succeeded, failed, cancelled, results };
     } finally {
-      downloadTaskRegistry.complete(batchId);
+      downloadTaskRegistry.complete(batchId, batchController);
     }
   },
 );
@@ -625,7 +633,7 @@ handleTrustedIpc("download-video", async (event, args: DownloadRequest) => {
     }
     return response;
   } finally {
-    downloadTaskRegistry.complete(requestId);
+    downloadTaskRegistry.complete(requestId, controller);
   }
 });
 
@@ -711,7 +719,8 @@ handleTrustedIpc("clear-download-history", async () => {
 });
 
 handleTrustedIpc("download-single", async (event, args: { url: string; format: 'mp4' | 'mp3'; requestId: string; title?: string; quality?: DownloadQualityPreferences; formatOverrides?: { videoFormatId: string | null; audioFormatId: string | null } }) => {
-  const { url, format, requestId, title } = args;
+  const { url, format, title } = args;
+  const requestId = args.requestId || randomUUID();
   const settings = getStoredDownloadSettings();
   const downloadsPath = settings.downloadsDirectory || config.paths.downloads;
   const quality = args.quality ?? settings.qualityPreferences;
@@ -770,6 +779,6 @@ handleTrustedIpc("download-single", async (event, args: { url: string; format: '
       cancelled: response.cancelled,
     };
   } finally {
-    downloadTaskRegistry.complete(requestId);
+    downloadTaskRegistry.complete(requestId, controller);
   }
 });

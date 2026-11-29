@@ -19,7 +19,7 @@ type EventListener<T> = (payload: T) => void;
 function createChannelSubscription<T>(channel: string) {
   const callbacks = new Map<EventListener<T>, (event: IpcRendererEvent, payload: T) => void>();
   return {
-    on(callback: EventListener<T>): void {
+    on(callback: EventListener<T>): () => void {
       const existing = callbacks.get(callback);
       if (existing) {
         ipcRenderer.off(channel, existing);
@@ -27,6 +27,16 @@ function createChannelSubscription<T>(channel: string) {
       const wrapped = (_event: IpcRendererEvent, payload: T) => callback(payload);
       callbacks.set(callback, wrapped);
       ipcRenderer.on(channel, wrapped);
+
+      let active = true;
+      return () => {
+        if (!active) return;
+        active = false;
+        ipcRenderer.off(channel, wrapped);
+        if (callbacks.get(callback) === wrapped) {
+          callbacks.delete(callback);
+        }
+      };
     },
     off(callback: EventListener<T>): void {
       const wrapped = callbacks.get(callback);

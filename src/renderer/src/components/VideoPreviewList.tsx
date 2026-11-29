@@ -28,13 +28,14 @@ export const VideoPreviewList: React.FC<VideoPreviewListProps> = ({ info, onRemo
   };
 
   const formatDuration = (seconds: number) => {
-    const h = Math.floor(seconds / 3600);
-    const m = Math.floor((seconds % 3600) / 60);
-    const s = seconds % 60;
+    const safeSeconds = Number.isFinite(seconds) && seconds > 0 ? Math.floor(seconds) : 0;
+    const h = Math.floor(safeSeconds / 3600);
+    const m = Math.floor((safeSeconds % 3600) / 60);
+    const s = safeSeconds % 60;
     return h > 0 
       ? `${h}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`
       : `${m}:${s.toString().padStart(2, '0')}`;
-  }
+  };
 
   const handleIndividualDownload = async () => {
     if (onDownload) {
@@ -95,7 +96,7 @@ export const VideoPreviewList: React.FC<VideoPreviewListProps> = ({ info, onRemo
             type="button"
             onClick={onRemove}
             aria-label={`Remove ${info.title} from queue`}
-            className="p-1.5 bg-black/50 text-white rounded-full opacity-0 group-hover:opacity-100 hover:bg-red-500/80"
+            className="p-1.5 bg-black/50 text-white rounded-full opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 focus-visible:opacity-100 transition-opacity hover:bg-red-500/80"
           >
             <X size={14} aria-hidden="true" />
           </button>
@@ -104,7 +105,8 @@ export const VideoPreviewList: React.FC<VideoPreviewListProps> = ({ info, onRemo
             <button
               type="button"
               onClick={handleIndividualDownload}
-              className="p-1.5 bg-blue-600 hover:bg-blue-500 rounded-full opacity-0 group-hover:opacity-100 text-white transition-all"
+              aria-label={`Download ${info.title}`}
+              className="p-1.5 bg-blue-600 hover:bg-blue-500 rounded-full opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 focus-visible:opacity-100 text-white transition-all"
               title="Download this video"
             >
               <Download size={14} aria-hidden="true" />

@@ -293,7 +293,12 @@ const fetchCaptionInfo = async (
   network: CaptionNetworkOptions = {},
 ): Promise<YtDlpMetadata> => {
   const networkArgs = getCaptionNetworkArgs(network);
-  return runYtDlpJson(url, ['--skip-download', '--no-playlist', ...networkArgs], binaries?.ytDlpPath ?? 'yt-dlp');
+  return runYtDlpJson(
+    url,
+    ['--skip-download', '--no-playlist', ...networkArgs],
+    binaries?.ytDlpPath ?? 'yt-dlp',
+    { timeoutMs: DEFAULT_CAPTION_TIMEOUT_MS },
+  );
 };
 
 export const listCaptionLanguages = async (

@@ -50,7 +50,13 @@ export class DownloadTaskRegistry {
     return cancelled;
   }
 
-  complete(requestId: string): void {
+  complete(requestId: string, controller?: AbortController): void {
+    if (controller) {
+      const existing = this.tasks.get(requestId);
+      if (!existing || existing.controller !== controller) {
+        return;
+      }
+    }
     this.tasks.delete(requestId);
   }
 
