@@ -24,6 +24,7 @@ import { assertSafeHttpUrl, hostMatches } from "./security/urlGuard.js";
 import {
   assertValidDownloadDirectory,
   assertValidDownloadSettings,
+  assertValidFormatOverrides,
   handleTrustedIpc,
   openSafeExternalUrl,
   registerTrustedMainWindow,
@@ -578,7 +579,9 @@ handleTrustedIpc(
   ) => {
     const settings = getStoredDownloadSettings();
     const selectedQuality = quality ?? settings.qualityPreferences;
-    const resolvedOverrides = formatOverrides ?? settings.formatOverrides;
+    const resolvedOverrides = formatOverrides !== undefined
+      ? assertValidFormatOverrides(formatOverrides)
+      : settings.formatOverrides;
     const shouldNotifyPerItem = notifyPerItemInBatch ?? settings.notifyPerItemInBatch;
     const outputDir = settings.downloadsDirectory || config.paths.downloads;
     const binaries = getDesktopBinaries();
@@ -750,7 +753,9 @@ handleTrustedIpc("download-single", async (event, args: { url: string; format: '
   const settings = getStoredDownloadSettings();
   const downloadsPath = settings.downloadsDirectory || config.paths.downloads;
   const quality = args.quality ?? settings.qualityPreferences;
-  const formatOverrides = args.formatOverrides ?? settings.formatOverrides;
+  const formatOverrides = args.formatOverrides !== undefined
+    ? assertValidFormatOverrides(args.formatOverrides)
+    : settings.formatOverrides;
 
   logger.info(`Starting single download: ${url} (Format: ${format}, RequestId: ${requestId})`);
   showDesktopNotification('Download Started', title || 'Download has started.');

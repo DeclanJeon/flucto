@@ -17,11 +17,13 @@ import {
   sanitizeMarkdownFilename,
 } from '../dist-electron/main/transcript/markdownFormatter.js';
 import {
+  buildCaptionDownloadArgs,
   limitCaptionLanguageCandidates,
   listCaptionLanguagesFromInfo,
   parseJson3Captions,
   parseVttCaptions,
   parseXmlCaptions,
+  platformKeyForUrl,
   resolveCaptionLanguage,
   resolveCaptionLanguageCandidates,
 } from '../dist-electron/main/transcript/captionExtractor.js';
@@ -405,4 +407,18 @@ test('getStoredTranscriptSettings preserves explicitly saved Auto (null) languag
       settingsStore.set('transcriptSettings', previous);
     }
   }
+});
+
+test('normalizeTranscriptSettings preserves explicit null (Auto) even when defaults.language is en', () => {
+  const normalized = normalizeTranscriptSettings({ language: null });
+  assert.equal(normalized.language, null);
+});
+
+test('captionExtractor uses hostMatches for platformKey and puts -- before URL in download args', () => {
+  assert.equal(platformKeyForUrl('https://evil.example/?youtube.com'), 'generic');
+  assert.equal(platformKeyForUrl('https://dropbox.com/file'), 'generic');
+  assert.equal(platformKeyForUrl('https://www.youtube.com/watch?v=1'), 'youtube');
+  const args = buildCaptionDownloadArgs('https://www.youtube.com/watch?v=1', 'en', '/tmp/sub', {});
+  assert.deepEqual(args.slice(-2), ['--', 'https://www.youtube.com/watch?v=1']);
+  assert.throws(() => buildCaptionDownloadArgs('--exec=id', 'en', '/tmp/sub', {}));
 });

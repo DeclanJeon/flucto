@@ -40,7 +40,7 @@ test('hostMatches and urlPatternMatches prevent substring spoofing while preserv
 });
 
 test('isPrivateOrReservedIp and assertPublicHttpUrl block private IPv4, IPv6, and IPv4-mapped IPv6', async () => {
-  for (const ip of ['127.0.0.1', '10.0.0.1', '172.16.0.5', '192.168.1.1', '169.254.169.254', '100.64.0.1', '0.0.0.0', '::1', '::', 'fc00::1', 'fe80::1', '::ffff:127.0.0.1', '::ffff:169.254.169.254']) {
+  for (const ip of ['127.0.0.1', '10.0.0.1', '172.16.0.5', '192.168.1.1', '169.254.169.254', '100.64.0.1', '0.0.0.0', '::1', '::', 'fc00::1', 'fe80::1', '::ffff:127.0.0.1', '::ffff:169.254.169.254', '::127.0.0.1', '::7f00:1', '::ffff:0:127.0.0.1', '::ffff:0:7f00:1', '64:ff9b::127.0.0.1', '64:ff9b::7f00:1']) {
     assert.equal(isPrivateOrReservedIp(ip), true, `expected private: ${ip}`);
   }
   assert.equal(isPrivateOrReservedIp('93.184.216.34'), false);

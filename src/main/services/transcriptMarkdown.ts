@@ -56,7 +56,7 @@ export const normalizeTranscriptSettings = (
   const hasLanguage = settings !== undefined && Object.prototype.hasOwnProperty.call(settings, 'language');
   const requestedLanguage = typeof settings?.language === 'string' ? settings.language.trim() : '';
   const language = hasLanguage
-    ? (requestedLanguage === 'auto' ? null : requestedLanguage || defaults.language)
+    ? ((settings?.language === null || requestedLanguage === 'auto') ? null : requestedLanguage || defaults.language)
     : defaults.language;
   const paragraphGapSeconds = typeof settings?.paragraphGapSeconds === 'number'
     ? settings.paragraphGapSeconds

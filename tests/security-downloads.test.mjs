@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { buildDownloadArgs, downloadImageUrls } from '../dist-electron/main/services/mediaDownload.js';
+import { buildDownloadArgs, downloadImageUrls, runMediaDownload } from '../dist-electron/main/services/mediaDownload.js';
 import { normalizeChannelTarget } from '../dist-electron/main/services/mediaInfo.js';
 import { parseBatchFileContent } from '../dist-electron/main/services/batch.js';
 import { downloadReleaseAsset } from '../dist-electron/main/services/releaseDownload.js';
@@ -72,4 +72,15 @@ test('visionProvider refuses cleartext http baseURL for non-loopback hosts', asy
     { motion: 0, cutScoreMax: 0, lumaMean: 50, lumaStddev: 1, brightnessTrend: 0, audioRmsMean: null, silenceRatio: null },
     { used: 0, limit: 1 },
   ), /https/i);
+});
+
+test('runMediaDownload rejects credential-bearing Threads URLs upfront before adapter dispatch', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-threads-cred-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const result = await runMediaDownload(
+    { url: 'https://user:pass@www.threads.com/@creator/post/AbC123', format: 'mp4', outputDir: dir },
+    { binaries },
+  );
+  assert.equal(result.success, false);
+  assert.match(result.message, /credentials/i);
 });

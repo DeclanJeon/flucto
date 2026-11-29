@@ -106,38 +106,36 @@ const isPrivateIpv4 = (ip: string): boolean => {
   return false;
 };
 
-const extractMappedIpv4 = (ipv6: string): string | null => {
+const parseIpv6Groups = (ipv6: string): number[] | null => {
   const lower = ipv6.toLowerCase();
-  const dotted = lower.match(/^(?:0*:)*ffff:(\d{1,3}(?:\.\d{1,3}){3})$/);
-  if (dotted) return dotted[1];
-
-  const hexMapped = lower.match(/^(?:0*:)*ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
-  if (hexMapped) {
-    const hi = parseInt(hexMapped[1], 16);
-    const lo = parseInt(hexMapped[2], 16);
-    return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+  const dottedTail = lower.match(/^(.*):(\d{1,3}(?:\.\d{1,3}){3})$/);
+  let normalized = lower;
+  if (dottedTail) {
+    const octets = dottedTail[2].split('.').map(Number);
+    if (octets.length !== 4 || octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+      return null;
+    }
+    const hi = ((octets[0] << 8) | octets[1]).toString(16);
+    const lo = ((octets[2] << 8) | octets[3]).toString(16);
+    normalized = `${dottedTail[1]}:${hi}:${lo}`;
   }
-  return null;
-};
-
-const expandIpv6FirstHextet = (ipv6: string): { isAllZero: boolean; isLoopback: boolean; firstHextet: number } => {
-  const lower = ipv6.toLowerCase();
-  const halves = lower.split('::');
+  const halves = normalized.split('::');
+  if (halves.length > 2) return null;
   const left = halves[0] ? halves[0].split(':').filter(Boolean) : [];
-  const right = halves.length > 1 && halves[1] ? halves[1].split(':').filter(Boolean) : [];
-  const missing = Math.max(0, 8 - left.length - right.length);
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':').filter(Boolean) : [];
+  const missing = halves.length === 2 ? 8 - left.length - right.length : 0;
+  if (missing < 0 || left.length + right.length + missing !== 8) return null;
   const groups = [
     ...left.map((g) => parseInt(g, 16)),
     ...Array.from({ length: missing }, () => 0),
     ...right.map((g) => parseInt(g, 16)),
   ];
-  if (groups.length !== 8 || groups.some((g) => !Number.isInteger(g) || g < 0 || g > 0xffff)) {
-    return { isAllZero: true, isLoopback: true, firstHextet: 0 };
-  }
-  const allZero = groups.every((g) => g === 0);
-  const loopback = groups.slice(0, 7).every((g) => g === 0) && groups[7] === 1;
-  return { isAllZero: allZero, isLoopback: loopback, firstHextet: groups[0] };
+  if (groups.some((g) => !Number.isInteger(g) || g < 0 || g > 0xffff)) return null;
+  return groups;
 };
+
+const groupsToIpv4 = (hi: number, lo: number): string =>
+  `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
 
 export function isPrivateOrReservedIp(rawIp: string): boolean {
   const cleaned = rawIp.trim().replace(/^\[|\]$/g, '').split('%')[0];
@@ -146,10 +144,23 @@ export function isPrivateOrReservedIp(rawIp: string): boolean {
     return isPrivateIpv4(cleaned);
   }
   if (version === 6) {
-    const mapped = extractMappedIpv4(cleaned);
-    if (mapped) return isPrivateIpv4(mapped);
-    const { isAllZero, isLoopback, firstHextet } = expandIpv6FirstHextet(cleaned);
+    const groups = parseIpv6Groups(cleaned);
+    if (!groups) return true;
+    const isAllZero = groups.every((g) => g === 0);
+    const isLoopback = groups.slice(0, 7).every((g) => g === 0) && groups[7] === 1;
     if (isAllZero || isLoopback) return true;
+
+    // Embedded IPv4 transition/mapped prefixes:
+    // ::/96 (IPv4-compatible), ::ffff:0:0/96 (IPv4-mapped), ::ffff:0:0:0/96 (SIIT), 64:ff9b::/96 (NAT64)
+    const isV4Compat = groups.slice(0, 6).every((g) => g === 0);
+    const isV4Mapped = groups.slice(0, 5).every((g) => g === 0) && groups[5] === 0xffff;
+    const isSiit = groups.slice(0, 4).every((g) => g === 0) && groups[4] === 0xffff && groups[5] === 0;
+    const isNat64 = groups[0] === 0x0064 && groups[1] === 0xff9b && groups.slice(2, 6).every((g) => g === 0);
+    if (isV4Compat || isV4Mapped || isSiit || isNat64) {
+      return isPrivateIpv4(groupsToIpv4(groups[6], groups[7]));
+    }
+
+    const firstHextet = groups[0];
     if ((firstHextet & 0xfe00) === 0xfc00) return true; // fc00::/7 ULA
     if ((firstHextet & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
     if ((firstHextet & 0xff00) === 0xff00) return true; // ff00::/8 multicast

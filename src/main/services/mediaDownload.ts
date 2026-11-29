@@ -184,16 +184,25 @@ export const runMediaDownload = async (
   const sleep = deps.sleep ?? defaultSleep;
   let finalFilePath: string | undefined;
 
+  let safeUrl: string;
+  try {
+    safeUrl = assertSafeHttpUrl(options.url, 'Download URL');
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    deps.onProgress?.({ requestId, url: options.url, status: 'error', progress: 0, error: message, title });
+    return { success: false, message, requestId, title, url: options.url, format: options.format };
+  }
+
   // Check if a custom adapter handles this URL (e.g. Threads)
-  const adapter = registry.resolve(options.url);
+  const adapter = registry.resolve(safeUrl);
   if (adapter) {
-    const strategy = adapter.getStrategy(options.url);
+    const strategy = adapter.getStrategy(safeUrl);
     if ((strategy === 'custom-api' || strategy === 'browser') && adapter.download) {
       const result = await adapter.download(
-        { url: options.url, outputDir: options.outputDir, format: options.format, requestId, title: options.title },
+        { url: safeUrl, outputDir: options.outputDir, format: options.format, requestId, title: options.title },
         deps.onProgress,
       );
-      return { ...result, requestId, title, url: options.url, format: options.format };
+      return { ...result, requestId, title, url: safeUrl, format: options.format };
     }
   }
 

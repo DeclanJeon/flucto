@@ -4,13 +4,16 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import {
-  isTrustedIpcSender,
-  openSafeExternalUrl,
+  assertTrustedIpcEvent,
+  assertValidCodexBinaryPath,
   assertValidDownloadDirectory,
   assertValidDownloadSettings,
-  assertValidCodexBinaryPath,
+  assertValidFormatOverrides,
   assertValidTranscriptNetwork,
   encodeGitHubTokenStrict,
+  isTrustedIpcSender,
+  openSafeExternalUrl,
+  registerTrustedMainWindow,
 } from '../dist-electron/main/security/ipcGuard.js';
 
 test('isTrustedIpcSender rejects localhost in packaged mode and non-mainFrame senders', () => {
@@ -82,4 +85,12 @@ test('encodeGitHubTokenStrict fails closed when keychain encryption is unavailab
   assert.throws(() => encodeGitHubTokenStrict('ghp_secret', noCrypto), /encryption|keychain/i);
   const fakeCrypto = { isEncryptionAvailable: () => true, encryptString: (v) => Buffer.from(`enc:${v}`) };
   assert.equal(encodeGitHubTokenStrict('ghp_secret', fakeCrypto), Buffer.from('enc:ghp_secret').toString('base64'));
+});
+
+test('assertValidFormatOverrides rejects malicious format IDs and assertTrustedIpcEvent fails closed without live mainWindow', () => {
+  assert.deepEqual(assertValidFormatOverrides({ videoFormatId: '137', audioFormatId: '140' }), { videoFormatId: '137', audioFormatId: '140' });
+  assert.throws(() => assertValidFormatOverrides({ videoFormatId: '--exec=id', audioFormatId: null }));
+
+  registerTrustedMainWindow(() => null, '/app/dist/index.html');
+  assert.throws(() => assertTrustedIpcEvent({ senderFrame: { url: 'http://localhost:5173/' } }), /Untrusted IPC sender/);
 });

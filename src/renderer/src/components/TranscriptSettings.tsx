@@ -48,7 +48,8 @@ export const TranscriptSettings: React.FC<TranscriptSettingsProps> = ({ settings
   const [proxyDraft, setProxyDraft] = useState(network.proxy ?? '');
   const [syncedImpersonate, setSyncedImpersonate] = useState(network.impersonate ?? '');
   const [impersonateDraft, setImpersonateDraft] = useState(network.impersonate ?? '');
-  const [networkError, setNetworkError] = useState<string | null>(null);
+  const [proxyError, setProxyError] = useState<string | null>(null);
+  const [impersonateError, setImpersonateError] = useState<string | null>(null);
 
   if (syncedProxy !== (network.proxy ?? '')) {
     setSyncedProxy(network.proxy ?? '');
@@ -64,41 +65,42 @@ export const TranscriptSettings: React.FC<TranscriptSettingsProps> = ({ settings
   };
 
   const updateNetwork = (patch: Partial<TranscriptNetworkSettings>) => {
-    setNetworkError(null);
     onSettingsChange({ ...settings, network: { ...networkOf(settings), ...patch } });
   };
 
   const commitProxyDraft = () => {
     const trimmed = proxyDraft.trim();
     if (trimmed) {
+      if ([...trimmed].some((ch) => { const c = ch.charCodeAt(0); return c <= 0x1f || c === 0x7f; })) {
+        setProxyError('Proxy URL cannot contain control characters.');
+        return;
+      }
       try {
         const parsed = new URL(trimmed);
         if (!['http:', 'https:', 'socks4:', 'socks5:', 'socks5h:'].includes(parsed.protocol)) {
-          setNetworkError('Proxy must use http, https, socks4, socks5, or socks5h.');
+          setProxyError('Proxy must use http, https, socks4, socks5, or socks5h.');
           return;
         }
       } catch {
-        setNetworkError('Proxy must be a valid URL (e.g. http://127.0.0.1:8080 or socks5://...).');
+        setProxyError('Proxy must be a valid URL (e.g. http://127.0.0.1:8080 or socks5://...).');
         return;
       }
     }
+    setProxyError(null);
     if ((network.proxy ?? '') !== trimmed) {
       updateNetwork({ proxy: trimmed || null });
-    } else {
-      setNetworkError(null);
     }
   };
 
   const commitImpersonateDraft = () => {
     const trimmed = impersonateDraft.trim();
     if (trimmed && !/^[A-Za-z0-9._:-]{1,64}$/.test(trimmed)) {
-      setNetworkError('Impersonate target may only contain letters, numbers, dots, hyphens, colons, or underscores.');
+      setImpersonateError('Impersonate target may only contain letters, numbers, dots, hyphens, colons, or underscores.');
       return;
     }
+    setImpersonateError(null);
     if ((network.impersonate ?? '') !== trimmed) {
       updateNetwork({ impersonate: trimmed || null });
-    } else {
-      setNetworkError(null);
     }
   };
 
@@ -312,7 +314,8 @@ export const TranscriptSettings: React.FC<TranscriptSettingsProps> = ({ settings
                 Apply
               </button>
             </div>
-            {networkError && <p role="alert" className="text-xs text-red-400">{networkError}</p>}
+            {proxyError && <p role="alert" className="text-xs text-red-400">{proxyError}</p>}
+            {impersonateError && <p role="alert" className="text-xs text-red-400">{impersonateError}</p>}
             <p className="text-xs text-gray-500">
               Values left empty fall back to FLUCTO_* environment variables.
             </p>

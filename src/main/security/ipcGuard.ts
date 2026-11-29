@@ -117,6 +117,19 @@ const assertValidFormatId = (raw: unknown, label: string): string | null => {
   return trimmed;
 };
 
+export function assertValidFormatOverrides(
+  raw: unknown,
+): { videoFormatId: string | null; audioFormatId: string | null } {
+  if (!raw || typeof raw !== 'object') {
+    throw new Error('Invalid format overrides.');
+  }
+  const fo = raw as Record<string, unknown>;
+  return {
+    videoFormatId: assertValidFormatId(fo.videoFormatId, 'Video format ID'),
+    audioFormatId: assertValidFormatId(fo.audioFormatId, 'Audio format ID'),
+  };
+}
+
 export function assertValidDownloadSettings(raw: unknown, current: DownloadSettings): DownloadSettings {
   if (!raw || typeof raw !== 'object') {
     throw new Error('Invalid download settings payload.');
@@ -147,14 +160,7 @@ export function assertValidDownloadSettings(raw: unknown, current: DownloadSetti
 
   let formatOverrides = current.formatOverrides;
   if ('formatOverrides' in value && value.formatOverrides !== undefined) {
-    if (!value.formatOverrides || typeof value.formatOverrides !== 'object') {
-      throw new Error('Invalid format overrides.');
-    }
-    const fo = value.formatOverrides as Record<string, unknown>;
-    formatOverrides = {
-      videoFormatId: assertValidFormatId(fo.videoFormatId, 'Video format ID'),
-      audioFormatId: assertValidFormatId(fo.audioFormatId, 'Audio format ID'),
-    };
+    formatOverrides = assertValidFormatOverrides(value.formatOverrides);
   }
 
   let notifyPerItemInBatch = current.notifyPerItemInBatch;
@@ -320,10 +326,22 @@ export function registerTrustedMainWindow(
 }
 
 export function assertTrustedIpcEvent(event: Electron.IpcMainInvokeEvent): void {
-  const mainWin = getMainWindowRef?.() ?? null;
-  const mainFrame = mainWin && !mainWin.isDestroyed() ? mainWin.webContents.mainFrame : undefined;
+  if (getMainWindowRef) {
+    const mainWin = getMainWindowRef();
+    if (!mainWin || mainWin.isDestroyed()) {
+      throw new Error('Untrusted IPC sender.');
+    }
+    const trusted = isTrustedIpcSender(event, {
+      mainFrame: mainWin.webContents.mainFrame,
+      isPackaged: app.isPackaged,
+      packagedHtmlUrl: packagedHtmlFileUrl,
+    });
+    if (!trusted) {
+      throw new Error('Untrusted IPC sender.');
+    }
+    return;
+  }
   const trusted = isTrustedIpcSender(event, {
-    mainFrame,
     isPackaged: app.isPackaged,
     packagedHtmlUrl: packagedHtmlFileUrl,
   });
