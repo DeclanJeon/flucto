@@ -127,6 +127,7 @@ jobs:
             --pkg-config-flags="--static" \
             --extra-cflags="-I$PREFIX/include -mmacosx-version-min=11.0" \
             --extra-ldflags="-L$PREFIX/lib -mmacosx-version-min=11.0" \
+            --extra-libs="-liconv" \
             --disable-gpl \
             --disable-nonfree \
             --disable-version3 \
