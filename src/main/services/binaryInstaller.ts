@@ -10,6 +10,7 @@ import { spawn } from 'child_process';
 import { execa } from '../spawn.js';
 import { ytDlpRuntimeSources } from './ytDlpRuntimeSources.js';
 import { resolveCliBinaries, type BinaryResolver } from './binaryResolver.js';
+import { parseChecksumManifest } from './releaseDownload.js';
 
 export type UtilityName = 'yt-dlp' | 'ffmpeg' | 'ffprobe';
 export type UtilityStatus = 'present' | 'downloaded' | 'missing' | 'failed';
@@ -53,6 +54,7 @@ interface UtilitySpec {
   downloadUrls: string[];
   archiveMember?: string;
   archiveSha256?: string;
+  checksumManifestUrl?: string;
 }
 interface ZipEntry {
   entryName: string;
@@ -112,6 +114,14 @@ export const verifySha256 = (bytes: Buffer, expected: string): boolean => {
 };
 const awaitlessCreateHash = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex');
 
+export const verifyFileSha256 = async (filePath: string, expected: string): Promise<boolean> => {
+  const hash = createHash('sha256');
+  for await (const chunk of fs.createReadStream(filePath)) {
+    hash.update(chunk);
+  }
+  return hash.digest('hex') === expected.toLowerCase();
+};
+
 const YT_DLP_VERSION = 'latest';
 const FFMPEG_RELEASE = '7.0.2';
 
@@ -155,6 +165,8 @@ export const ffmpegDownloadUrlsFor = (platform: NodeJS.Platform = currentPlatfor
 
 export const ffprobeDownloadUrlsFor = (platform: NodeJS.Platform = currentPlatform(), arch: string = process.arch): string[] => [pinnedAvSourceFor('ffprobe', platform, arch).url];
 
+export const YT_DLP_CHECKSUMS_URL = 'https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/latest/download/SHA2-256SUMS';
+
 export const utilitySpecs = (): UtilitySpec[] => {
   return [
     {
@@ -162,6 +174,7 @@ export const utilitySpecs = (): UtilitySpec[] => {
       executableName: executableName('yt-dlp'),
       versionArgs: ['--version'],
       downloadUrls: [ytDlpUrlFor()],
+      checksumManifestUrl: YT_DLP_CHECKSUMS_URL,
     },
     {
       name: 'ffmpeg',
@@ -411,7 +424,25 @@ const extractValidateUtility = async (spec: UtilitySpec, archivePath: string, st
   if (!await versionFor(stagedPath, spec.versionArgs)) throw new Error(`${spec.name} staged executable failed version validation`);
 };
 
-const provisionUtilityFromUrl = async (spec: UtilitySpec, url: string, targetPath: string, onStatus?: (message: string) => void, fetchImpl: typeof fetch = fetch): Promise<void> => {
+const fetchChecksumManifest = async (manifestUrl: string, fetchImpl: typeof fetch): Promise<Map<string, string>> => {
+  const response = await fetchImpl(manifestUrl, {
+    headers: { 'user-agent': `Flucto/${YT_DLP_VERSION}` },
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!response.ok) {
+    throw new Error(`Checksum manifest download failed (${manifestUrl}): HTTP ${response.status}`);
+  }
+  return parseChecksumManifest(await response.text()).entries;
+};
+
+const provisionUtilityFromUrl = async (
+  spec: UtilitySpec,
+  url: string,
+  targetPath: string,
+  onStatus?: (message: string) => void,
+  fetchImpl: typeof fetch = fetch,
+  expectedSha256?: string,
+): Promise<void> => {
   await fs.promises.mkdir(path.dirname(targetPath), { recursive: true });
   const tempDir = await fs.promises.mkdtemp(path.join(path.dirname(targetPath), '.flucto-download-'));
   const archivePath = path.join(tempDir, path.basename(new URL(url).pathname) || `${spec.name}.download`);
@@ -419,7 +450,10 @@ const provisionUtilityFromUrl = async (spec: UtilitySpec, url: string, targetPat
   try {
     onStatus?.(`Downloading ${spec.name}...`);
     await downloadFile(url, archivePath, fetchImpl);
-    if (spec.archiveSha256 && !verifySha256(await fs.promises.readFile(archivePath), spec.archiveSha256)) throw new Error(`${spec.name} archive SHA-256 mismatch`);
+    const requiredSha = expectedSha256 ?? spec.archiveSha256;
+    if (requiredSha && !(await verifyFileSha256(archivePath, requiredSha))) {
+      throw new Error(`${spec.name} SHA-256 mismatch for ${path.basename(archivePath)}`);
+    }
     await extractValidateUtility(spec, archivePath, stagedPath, tempDir);
     await replacePreservingOld(stagedPath, targetPath);
   } finally {
@@ -432,9 +466,20 @@ export const provisionUtility = async (spec: UtilitySpec, targetPath: string, on
   const sources = spec.name === 'yt-dlp'
     ? await ytDlpRuntimeSources(spec.downloadUrls)
     : spec.downloadUrls;
+  const manifestEntries = spec.checksumManifestUrl
+    ? await fetchChecksumManifest(spec.checksumManifestUrl, fetchImpl)
+    : null;
   for (const url of sources) {
     try {
-      await provisionUtilityFromUrl(spec, url, targetPath, onStatus, fetchImpl);
+      let expectedSha256: string | undefined;
+      if (manifestEntries) {
+        const assetName = path.basename(new URL(url).pathname);
+        expectedSha256 = manifestEntries.get(assetName);
+        if (!expectedSha256) {
+          throw new Error(`Checksum manifest does not include ${assetName}`);
+        }
+      }
+      await provisionUtilityFromUrl(spec, url, targetPath, onStatus, fetchImpl, expectedSha256);
       return;
     } catch (error: unknown) {
       errors.push(error instanceof Error ? error.message : String(error));
@@ -497,11 +542,11 @@ export const downloadUniquePinnedAvArchives = async (specs: UtilitySpec[], direc
     if (!archives.has(url)) {
       const archivePath = path.join(directory, `archive-${archives.size}-${path.basename(new URL(url).pathname)}`);
       await downloadFile(url, archivePath, fetchImpl);
-      if (!spec.archiveSha256 || !verifySha256(await fs.promises.readFile(archivePath), spec.archiveSha256)) throw new Error(`${spec.name} archive SHA-256 mismatch`);
+      if (!spec.archiveSha256 || !(await verifyFileSha256(archivePath, spec.archiveSha256))) throw new Error(`${spec.name} archive SHA-256 mismatch`);
       archives.set(url, archivePath);
     } else {
       const shared = archives.get(url)!;
-      if (!spec.archiveSha256 || !verifySha256(await fs.promises.readFile(shared), spec.archiveSha256)) throw new Error(`${spec.name} shared archive SHA-256 mismatch`);
+      if (!spec.archiveSha256 || !(await verifyFileSha256(shared, spec.archiveSha256))) throw new Error(`${spec.name} shared archive SHA-256 mismatch`);
     }
   }
   return archives;
@@ -617,7 +662,7 @@ export const setupUtilities = async (options: UtilitySetupOptions = {}): Promise
         if (latestVersion && localVersion && latestVersion !== localVersion) {
           options.onStatus?.(`Updating yt-dlp (${localVersion} → ${latestVersion})...`);
           try {
-            await provisionUtility(spec, targetPath, options.onStatus);
+            await provisionUtility(spec, targetPath, options.onStatus, options.fetchImpl);
             utilities.push({
               name: spec.name,
               path: targetPath,
@@ -643,7 +688,7 @@ export const setupUtilities = async (options: UtilitySetupOptions = {}): Promise
     }
 
     try {
-      await provisionUtility(spec, targetPath, options.onStatus);
+      await provisionUtility(spec, targetPath, options.onStatus, options.fetchImpl);
       utilities.push({ name: spec.name, path: targetPath, status: 'downloaded', version: await versionFor(targetPath, spec.versionArgs) });
     } catch (error: unknown) {
       utilities.push({

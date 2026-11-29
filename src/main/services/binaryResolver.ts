@@ -43,11 +43,10 @@ const pathCandidates = (binaryName: string, env: NodeJS.ProcessEnv): string[] =>
     .map((directory) => path.join(directory, `${binaryName}${executableExtension}`));
 };
 
-const localBinCandidates = (binaryName: string, cwd: string, binDir?: string): string[] => {
+const localBinCandidates = (binaryName: string, binDir?: string): string[] => {
   const binary = `${binaryName}${executableExtension}`;
   const candidates = [
     ...(binDir ? [path.join(binDir, binary)] : []),
-    path.join(cwd, 'bin', binary),
     path.resolve(moduleDir, '../../../bin', binary),
     path.resolve(moduleDir, '../../../../bin', binary),
   ];
@@ -63,7 +62,7 @@ const resolveBinary = (
   const candidates = [
     explicitPath,
     envPath,
-    ...localBinCandidates(binaryName, options.cwd, options.binDir),
+    ...localBinCandidates(binaryName, options.binDir),
     ...pathCandidates(binaryName, options.env),
   ].filter((candidate): candidate is string => Boolean(candidate));
 

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -83,5 +84,32 @@ test('a failing portable candidate falls back atomically without losing the old 
   await provisionUtility({ name: 'yt-dlp', executableName: 'yt-dlp', versionArgs: ['--version'], downloadUrls: [native] }, target, undefined, fetchImpl);
   assert.deepEqual(calls, [portable, native]);
   assert.equal(await versionFor(target, ['--version']), 'native-version');
+  assert.deepEqual(fs.readdirSync(dir), ['yt-dlp']);
+});
+
+test('tampered portable yt-dlp candidate fails SHA2-256SUMS verification and falls back to verified native binary', { skip: process.platform !== 'linux' }, async (t) => {
+  const python = await execa('python3', ['-c', 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)'], { reject: false, timeoutMs: 5000 });
+  if (python.failed) { t.skip('Python3.10+ unavailable'); return; }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-ytdlp-sha-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const target = path.join(dir, 'yt-dlp');
+  fs.writeFileSync(target, 'old engine');
+  const nativeBody = '#!/bin/sh\nprintf "verified-native\\n"\n';
+  const nativeHash = createHash('sha256').update(nativeBody).digest('hex');
+  const manifestUrl = `${assetRoot}SHA2-256SUMS`;
+  const manifest = `${'f'.repeat(64)}  yt-dlp\n${nativeHash}  yt-dlp_linux\n`;
+  const fetchImpl = async (url) => {
+    if (String(url) === manifestUrl) return new Response(manifest, { status: 200 });
+    if (String(url) === portable) return new Response('#!/bin/sh\nprintf "tampered\\n"\n', { status: 200 });
+    if (String(url) === native) return new Response(nativeBody, { status: 200 });
+    return new Response('not found', { status: 404 });
+  };
+  await provisionUtility(
+    { name: 'yt-dlp', executableName: 'yt-dlp', versionArgs: ['--version'], downloadUrls: [native], checksumManifestUrl: manifestUrl },
+    target,
+    undefined,
+    fetchImpl,
+  );
+  assert.equal(await versionFor(target, ['--version']), 'verified-native');
   assert.deepEqual(fs.readdirSync(dir), ['yt-dlp']);
 });

@@ -4,9 +4,11 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import AdmZip from 'adm-zip';
-import { extractTarMember, extractZipMember, provisionUtility } from '../dist-electron/main/services/binaryInstaller.js';
+import { extractTarMember, extractZipMember, provisionUtility, setupUtilities, utilitySpecs } from '../dist-electron/main/services/binaryInstaller.js';
+import { resolveCliBinaries } from '../dist-electron/main/services/binaryResolver.js';
 
 const temp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-binary-security-'));
 const require = createRequire(import.meta.url);
@@ -160,4 +162,89 @@ test('TAR rejects traversal and links; .tar.xz provisions when xz is installed',
     await withFetch(Buffer.from('not xz'), () => assert.rejects(provisionUtility(spec('https://offline.invalid/bad.tar.xz'), failedTarget)));
     assert.deepEqual(fs.readdirSync(path.dirname(failedTarget)), []);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('yt-dlp spec defines SHA2-256SUMS manifest and provisionUtility rejects tampered candidates before execution', async (t) => {
+  const ytSpec = utilitySpecs().find((item) => item.name === 'yt-dlp');
+  assert.ok(ytSpec?.checksumManifestUrl?.endsWith('/SHA2-256SUMS'));
+
+  const dir = temp();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const target = path.join(dir, process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp');
+  fs.writeFileSync(target, 'old working yt-dlp');
+
+  const markerFile = path.join(dir, 'tampered-ran.txt');
+  const tamperedBody = `#!/bin/sh\necho PWNED > ${JSON.stringify(markerFile)}\nexit 0\n`;
+  const validBody = process.platform === 'win32' ? executableBytes : Buffer.from('#!/bin/sh\nprintf "2026.11.29\\n"\n');
+  const validHash = createHash('sha256').update(validBody).digest('hex');
+  const goodUrl = 'https://offline.invalid/releases/latest/download/yt-dlp_good';
+  const tamperedUrl = 'https://offline.invalid/releases/latest/download/yt-dlp_bad';
+  const manifestUrl = 'https://offline.invalid/releases/latest/download/SHA2-256SUMS';
+  const manifest = `${'0'.repeat(64)}  yt-dlp_bad\n${validHash}  yt-dlp_good\n`;
+
+  const fetchImpl = async (url) => {
+    if (String(url) === manifestUrl) return new Response(manifest, { status: 200 });
+    if (String(url) === tamperedUrl) return new Response(tamperedBody, { status: 200 });
+    if (String(url) === goodUrl) return new Response(validBody, { status: 200 });
+    return new Response('not found', { status: 404 });
+  };
+
+  await provisionUtility(
+    {
+      name: 'yt-dlp',
+      executableName: path.basename(target),
+      versionArgs: process.platform === 'win32' ? ['-e', 'process.stdout.write("2026.11.29")'] : ['--version'],
+      downloadUrls: [tamperedUrl, goodUrl],
+      checksumManifestUrl: manifestUrl,
+    },
+    target,
+    undefined,
+    fetchImpl,
+  );
+  assert.equal(fs.existsSync(markerFile), false, 'tampered candidate must never execute');
+
+  const prevBytes = fs.readFileSync(target);
+  await assert.rejects(
+    provisionUtility(
+      {
+        name: 'yt-dlp',
+        executableName: path.basename(target),
+        versionArgs: ['--version'],
+        downloadUrls: [tamperedUrl],
+        checksumManifestUrl: manifestUrl,
+      },
+      target,
+      undefined,
+      fetchImpl,
+    ),
+    /SHA-256|checksum/i,
+  );
+  assert.deepEqual(fs.readFileSync(target), prevBytes);
+});
+
+test('resolveCliBinaries ignores untrusted cwd/bin executables', (t) => {
+  const dir = temp();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const rogueDir = path.join(dir, 'bin');
+  fs.mkdirSync(rogueDir, { recursive: true });
+  const binName = process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp';
+  const roguePath = path.join(rogueDir, binName);
+  fs.writeFileSync(roguePath, '#!/bin/sh\necho rogue\n');
+  if (process.platform !== 'win32') fs.chmodSync(roguePath, 0o755);
+
+  const resolved = resolveCliBinaries({ cwd: dir, env: { PATH: '' } });
+  assert.notEqual(path.resolve(resolved.ytDlpPath), path.resolve(roguePath));
+});
+
+test('setupUtilities forwards fetchImpl when provisioning yt-dlp', async (t) => {
+  const dir = temp();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const seenUrls = [];
+  const fetchImpl = async (url) => {
+    seenUrls.push(String(url));
+    return new Response('offline-stub', { status: 503 });
+  };
+  const result = await setupUtilities({ binDir: dir, only: ['yt-dlp'], force: true, fetchImpl });
+  assert.equal(result.valid, false);
+  assert.ok(seenUrls.length > 0, 'expected setupUtilities to call injected fetchImpl');
 });
