@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.25.2](https://github.com/DeclanJeon/flucto/compare/v1.25.1...v1.25.2) (2026-11-29)
+
+### Bug Fixes
+
+* **update:** install CLI updates from the GitHub release, not the npm registry ([bc7cebb](https://github.com/DeclanJeon/flucto/commit/bc7cebba6cc9de22273f10017fb3e601bb3960f9))
+
 ## [1.25.1](https://github.com/DeclanJeon/flucto/compare/v1.25.0...v1.25.1) (2026-11-29)
 
 ### Bug Fixes
