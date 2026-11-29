@@ -3,7 +3,6 @@ import { motion, AnimatePresence } from 'framer-motion';
 import {
   BellRing,
   Download,
-  FolderOpen,
   Plus,
   Loader2,
   Settings2,
@@ -13,8 +12,7 @@ import {
   Globe,
   Grid3X3,
   List,
-  History,
-  Activity,
+  Square,
   X,
 } from 'lucide-react';
 import { VideoPreview } from './VideoPreview';
@@ -24,8 +22,9 @@ import { DownloadSettings } from './DownloadSettings';
 import { DownloadHistory } from './DownloadHistory';
 import { TranscriptProgress } from './TranscriptProgress';
 import { TranscriptSettings } from './TranscriptSettings';
-import { GitHubStarButton } from './GitHubStarButton';
+import { HeaderToolbar } from './HeaderToolbar';
 import { useDownloadMonitor } from '../hooks/useDownloadMonitor';
+import { useStatusBanner } from '../hooks/useStatusBanner';
 import { VideoSearch } from './VideoSearch';
 import { AiVideoDiscovery } from './AiVideoDiscovery';
 import type { AppUpdateEvent, DownloadSettings as DownloadSettingsType, FormatOption, MediaOutputMode, TranscriptProgress as TranscriptProgressType, TranscriptSettings as TranscriptSettingsType, VideoInfo } from '../../../shared/types';
@@ -59,35 +58,6 @@ const getPlatformIcon = (url: string) => {
     return <Globe size={18} className="text-blue-400" />;
 };
 
-const BrandMark = () => (
-  <svg
-    width="36"
-    height="36"
-    viewBox="0 0 64 64"
-    fill="none"
-    xmlns="http://www.w3.org/2000/svg"
-    className="shrink-0"
-    aria-hidden="true"
-  >
-    <defs>
-      <linearGradient id="brandMarkGradient" x1="0" y1="0" x2="64" y2="64">
-        <stop offset="0%" stopColor="#6d5bff" />
-        <stop offset="50%" stopColor="#44c3ff" />
-        <stop offset="100%" stopColor="#14d6b2" />
-      </linearGradient>
-    </defs>
-    <rect x="7" y="7" width="50" height="50" rx="16" fill="url(#brandMarkGradient)" />
-    <path
-      d="M20 18L20 48L31 48L31 28L38 28L38 48L49 48L49 18L38 18L32 18L26 18L20 18Z"
-      fill="#11182b"
-    />
-    <path
-      d="M24.5 34.5C24.5 28.4 29.6 23.8 36 23.8H39V28.5H36C33.1 28.5 31 30.7 31 33.5C31 36.4 33.4 38 36 38H46V46H36C29.6 46 24.5 40.6 24.5 34.5Z"
-      fill="#f3f5ff"
-    />
-  </svg>
-);
-
 export const MainDownloader: React.FC = () => {
   const [url, setUrl] = useState('');
   const [outputMode, setOutputMode] = useState<MediaOutputMode>('mp4');
@@ -99,9 +69,9 @@ export const MainDownloader: React.FC = () => {
   const [isDownloading, setIsDownloading] = useState(false);
   const [batchProgress, setBatchProgress] = useState<{current: number, total: number} | null>(null);
 
-  const downloadProgress = useDownloadMonitor();
+  const { downloadProgress, dismissProgress, clearFinishedProgress } = useDownloadMonitor();
   const [transcriptProgress, setTranscriptProgress] = useState<Record<string, TranscriptProgressType>>({});
-  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const { statusMessage, showStatus, clearStatus } = useStatusBanner();
   const [appliedSummary, setAppliedSummary] = useState<string | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
@@ -140,11 +110,11 @@ export const MainDownloader: React.FC = () => {
         setDownloadSettings(saved);
       } catch (error: unknown) {
         const message = error instanceof Error ? error.message : String(error);
-        setStatusMessage(`❌ Failed to load settings: ${message}`);
+        showStatus(`❌ Failed to load settings: ${message}`);
       }
     };
     void loadSettings();
-  }, []);
+  }, [showStatus]);
 
   useEffect(() => {
     const loadTranscriptSettings = async () => {
@@ -153,11 +123,11 @@ export const MainDownloader: React.FC = () => {
         setTranscriptSettings(saved);
       } catch (error: unknown) {
         const message = error instanceof Error ? error.message : String(error);
-        setStatusMessage(`❌ Failed to load transcript settings: ${message}`);
+        showStatus(`❌ Failed to load transcript settings: ${message}`);
       }
     };
     void loadTranscriptSettings();
-  }, []);
+  }, [showStatus]);
 
   useEffect(() => {
     const handleTranscriptProgress = (progress: TranscriptProgressType) => {
@@ -183,12 +153,16 @@ export const MainDownloader: React.FC = () => {
       })
       .catch((error: unknown) => {
         const message = error instanceof Error ? error.message : String(error);
-        setStatusMessage(`❌ Failed to load app update state: ${message}`);
+        showStatus(`❌ Failed to load app update state: ${message}`);
       });
 
     return () => {
       window.api.offAppUpdateEvent?.(handleAppUpdateEvent);
     };
+  }, [showStatus]);
+
+  useEffect(() => {
+    window.api.notifyRendererReady?.();
   }, []);
 
   const formatBytesLabel = (bytes?: number): string => {
@@ -303,7 +277,7 @@ export const MainDownloader: React.FC = () => {
     if (!trimmedUrl) return;
 
     setIsAnalyzing(true);
-    setStatusMessage('🔍 Analyzing Media URL...');
+    showStatus('🔍 Analyzing Media URL...');
 
     try {
       const newVideos = await processUrl(trimmedUrl);
@@ -314,13 +288,11 @@ export const MainDownloader: React.FC = () => {
         return [...prev, ...uniqueNewVideos];
       });
 
-      setStatusMessage(`✅ Added ${newVideos.length} media item(s)!`);
+      showStatus(`✅ Added ${newVideos.length} media item(s)!`, 2000);
       setUrl('');
-      setTimeout(() => setStatusMessage(null), 2000);
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);
-      setStatusMessage(`❌ Error: ${message}`);
-      setTimeout(() => setStatusMessage(null), 4000);
+      showStatus(`❌ Error: ${message}`, 4000);
     } finally {
       setIsAnalyzing(false);
     }
@@ -337,8 +309,9 @@ export const MainDownloader: React.FC = () => {
       if (!urls || urls.length === 0) return;
 
       setBatchProgress({ current: 0, total: urls.length });
-      setStatusMessage(null);
+      clearStatus();
 
+      const seenIds = new Set(videos.map((v) => v.id));
       let totalAdded = 0;
       let failCount = 0;
 
@@ -348,29 +321,34 @@ export const MainDownloader: React.FC = () => {
 
         try {
           const newVideos = await processUrl(rawUrl);
-          setVideos(prev => {
-            const existingIds = new Set(prev.map(v => v.id));
-            const uniqueNewVideos = newVideos.filter(v => !existingIds.has(v.id));
-            totalAdded += uniqueNewVideos.length;
-            return [...prev, ...uniqueNewVideos];
-          });
+          const uniqueNewVideos = newVideos.filter((v) => !seenIds.has(v.id));
+          for (const item of uniqueNewVideos) {
+            seenIds.add(item.id);
+          }
+          totalAdded += uniqueNewVideos.length;
+          if (uniqueNewVideos.length > 0) {
+            setVideos((prev) => {
+              const existingIds = new Set(prev.map((v) => v.id));
+              const additions = uniqueNewVideos.filter((v) => !existingIds.has(v.id));
+              return additions.length > 0 ? [...prev, ...additions] : prev;
+            });
+          }
         } catch (error) {
           console.error(`Failed to load ${rawUrl}`, error);
           failCount++;
         }
       }
       setBatchProgress(null);
-      setStatusMessage(
+      showStatus(
         failCount > 0
           ? `✅ Batch complete: ${totalAdded} items added. ${failCount} failed.`
           : `✅ Batch complete: ${totalAdded} items added.`,
+        4000,
       );
-      setTimeout(() => setStatusMessage(null), 4000);
     } catch (error: unknown) {
       setBatchProgress(null);
       const message = error instanceof Error ? error.message : String(error);
-      setStatusMessage(`❌ Batch File Error: ${message}`);
-      setTimeout(() => setStatusMessage(null), 4000);
+      showStatus(`❌ Batch File Error: ${message}`, 4000);
     }
   };
 
@@ -378,12 +356,21 @@ export const MainDownloader: React.FC = () => {
     setVideos((prev) => prev.filter((_, i) => i !== index));
   };
 
+  const handleCancelDownload = async (requestId?: string) => {
+    try {
+      await window.api.cancelDownload?.(requestId);
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      showStatus(`❌ Failed to cancel download: ${message}`, 4000);
+    }
+  };
+
   const handleDownload = async (e: React.FormEvent) => {
     e.preventDefault();
     if (videos.length === 0) return;
 
     setIsDownloading(true);
-    setStatusMessage(outputMode === 'md' ? '📝 Initializing Markdown conversion...' : outputMode === 'images' ? '🖼️ Downloading images...' : '🚀 Initializing downloads...');
+    showStatus(outputMode === 'md' ? '📝 Initializing Markdown conversion...' : outputMode === 'images' ? '🖼️ Downloading images...' : '🚀 Initializing downloads...');
 
     try {
       // id가 없는 경우(일부 사이트) 대비 안전장치
@@ -395,8 +382,11 @@ export const MainDownloader: React.FC = () => {
         if (result.failed.length) {
           const failedUrls = new Set(result.failed.map((item) => item.url));
           setVideos((items) => items.filter((item) => failedUrls.has(item.originalUrl || '')));
-          setStatusMessage('Saved ' + result.succeeded.length + '/' + result.total + ' images; failures remain queued.');
-        } else { setVideos([]); setStatusMessage('Saved all ' + result.succeeded.length + ' images.'); }
+          showStatus('Saved ' + result.succeeded.length + '/' + result.total + ' images; failures remain queued.', 4000);
+        } else {
+          setVideos([]);
+          showStatus('Saved all ' + result.succeeded.length + ' images.', 3000);
+        }
       } else if (outputMode === 'md') {
         const summary = await window.api.convertMultipleTranscriptsToMarkdown(
           videos.map((video) => ({
@@ -413,10 +403,20 @@ export const MainDownloader: React.FC = () => {
             ? `Markdown conversion finished: ${summary.succeeded}/${summary.total} ok · ${summary.failed} failed. See status panel for details.`
             : `Markdown conversion finished: ${summary.succeeded}/${summary.total} ok. See status panel for per-item results.`,
         );
+        if (summary.failed > 0 && summary.failedUrls && summary.failedUrls.length > 0) {
+          const failedUrlSet = new Set(summary.failedUrls);
+          setVideos((items) =>
+            items.filter((item) => failedUrlSet.has(item.originalUrl || `https://www.youtube.com/watch?v=${item.id}`)),
+          );
+          showStatus(`⚠️ Markdown finished: ${summary.succeeded}/${summary.total} ok, ${summary.failed} failed remain queued.`, 4000);
+        } else {
+          setVideos([]);
+          showStatus(`✅ Markdown conversion complete (${summary.succeeded}/${summary.total})!`, 3000);
+        }
       } else {
         const summary = await estimateAppliedSummary(downloadUrls[0], videos[0]?.duration);
         setAppliedSummary(summary);
-        await window.api.downloadMultiple(
+        const batchSummary = await window.api.downloadMultiple(
           downloadUrls,
           outputMode,
           downloadSettings.qualityPreferences,
@@ -424,16 +424,27 @@ export const MainDownloader: React.FC = () => {
           downloadSettings.formatOverrides,
           downloadSettings.notifyPerItemInBatch,
         );
-      }
-      if (outputMode !== 'images') {
-        setStatusMessage('✅ All downloads started!');
-        setVideos([]);
-        setTimeout(() => setStatusMessage(null), 3000);
+        const retainUrls = new Set(
+          batchSummary.results
+            .filter((item) => !item.success)
+            .map((item) => item.url),
+        );
+        if (retainUrls.size > 0) {
+          setVideos((items) =>
+            items.filter((item) => retainUrls.has(item.originalUrl || `https://www.youtube.com/watch?v=${item.id}`)),
+          );
+          const parts = [`${batchSummary.succeeded}/${batchSummary.total} completed`];
+          if (batchSummary.failed > 0) parts.push(`${batchSummary.failed} failed`);
+          if (batchSummary.cancelled > 0) parts.push(`${batchSummary.cancelled} cancelled`);
+          showStatus(`⚠️ Download finished: ${parts.join(', ')}. Remaining items stayed in queue.`, 5000);
+        } else {
+          setVideos([]);
+          showStatus(`✅ Downloaded ${batchSummary.succeeded}/${batchSummary.total} item(s)!`, 3000);
+        }
       }
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);
-      setStatusMessage(`❌ Download failed: ${message}`);
-      setTimeout(() => setStatusMessage(null), 4000);
+      showStatus(`❌ Download failed: ${message}`, 4000);
     } finally {
       setIsDownloading(false);
     }
@@ -445,8 +456,7 @@ export const MainDownloader: React.FC = () => {
       setDownloadSettings(settings);
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);
-      setStatusMessage(`❌ Failed to save download settings: ${message}`);
-      setTimeout(() => setStatusMessage(null), 4000);
+      showStatus(`❌ Failed to save download settings: ${message}`, 4000);
     }
   };
 
@@ -456,8 +466,7 @@ export const MainDownloader: React.FC = () => {
       setTranscriptSettings(settings);
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);
-      setStatusMessage(`❌ Failed to save transcript settings: ${message}`);
-      setTimeout(() => setStatusMessage(null), 4000);
+      showStatus(`❌ Failed to save transcript settings: ${message}`, 4000);
     }
   };
 
@@ -485,7 +494,7 @@ export const MainDownloader: React.FC = () => {
         return;
       }
 
-      await window.api.downloadSingle({
+      const response = await window.api.downloadSingle({
         url: targetUrl,
         format: outputMode,
         requestId,
@@ -493,12 +502,19 @@ export const MainDownloader: React.FC = () => {
         formatOverrides: downloadSettings.formatOverrides,
         title: video.title,
       });
+      if (!response.success) {
+        if (response.cancelled) {
+          showStatus('⏹️ Download cancelled.', 3000);
+        } else {
+          showStatus(`❌ Download failed: ${response.message || 'Unknown error'}`, 4000);
+        }
+        return;
+      }
       const summary = await estimateAppliedSummary(targetUrl, video.duration);
       setAppliedSummary(summary);
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);
-      setStatusMessage(`❌ Download failed: ${message}`);
-      setTimeout(() => setStatusMessage(null), 4000);
+      showStatus(`❌ Download failed: ${message}`, 4000);
     }
   };
 
@@ -506,12 +522,10 @@ export const MainDownloader: React.FC = () => {
     setUpdateActionBusy(true);
     try {
       await window.api.checkAppUpdates(true);
-      setStatusMessage('🔍 Checking for app updates...');
-      setTimeout(() => setStatusMessage(null), 2000);
+      showStatus('🔍 Checking for app updates...', 2000);
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);
-      setStatusMessage(`❌ Failed to check app updates: ${message}`);
-      setTimeout(() => setStatusMessage(null), 4000);
+      showStatus(`❌ Failed to check app updates: ${message}`, 4000);
     } finally {
       setUpdateActionBusy(false);
     }
@@ -521,12 +535,10 @@ export const MainDownloader: React.FC = () => {
     setUpdateActionBusy(true);
     try {
       await window.api.downloadAppUpdate();
-      setStatusMessage('⬇️ Downloading app update...');
-      setTimeout(() => setStatusMessage(null), 2000);
+      showStatus('⬇️ Downloading app update...', 2000);
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);
-      setStatusMessage(`❌ Failed to download app update: ${message}`);
-      setTimeout(() => setStatusMessage(null), 4000);
+      showStatus(`❌ Failed to download app update: ${message}`, 4000);
     } finally {
       setUpdateActionBusy(false);
     }
@@ -538,8 +550,7 @@ export const MainDownloader: React.FC = () => {
       await window.api.installAppUpdate();
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);
-      setStatusMessage(`❌ Failed to install app update: ${message}`);
-      setTimeout(() => setStatusMessage(null), 4000);
+      showStatus(`❌ Failed to install app update: ${message}`, 4000);
     } finally {
       setUpdateActionBusy(false);
     }
@@ -569,65 +580,23 @@ export const MainDownloader: React.FC = () => {
   })();
 
   const isLoading = isAnalyzing || (batchProgress !== null);
-  const hasStatusContent = Boolean(statusMessage || batchProgress || Object.keys(downloadProgress).length > 0 || Object.keys(transcriptProgress).length > 0 || appliedSummary);
+  const progressItems = Object.values(downloadProgress);
+  const hasFinishedDownloads = progressItems.some(
+    (item) => item.status === 'completed' || item.status === 'error' || item.status === 'cancelled',
+  );
+  const hasStatusContent = Boolean(statusMessage || batchProgress || progressItems.length > 0 || Object.keys(transcriptProgress).length > 0 || appliedSummary);
 
   return (
     <div className="relative min-h-screen overflow-hidden bg-[#0d0d0d] text-gray-100 font-sans selection:bg-blue-500/30">
       <div className="bg-noise" />
-      {/* Header */}
-      <header className="fixed top-0 left-0 right-0 z-50 px-6 py-4 flex items-center justify-between bg-[#0d0d0d]/80 backdrop-blur-md border-b border-white/5">
-        <div className="flex items-center gap-2">
-          {/* 로고 영역 살짝 수정 */}
-          <BrandMark />
-          <div>
-            <div className="font-bold text-lg tracking-tight">Flucto</div>
-            <div className="text-xs text-gray-400">Creator-First Media Downloader</div>
-          </div>
-        </div>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={handleReviewWrite}
-            className="px-3 py-1.5 rounded-full border border-white/10 bg-[#1c1c1e] text-sm text-gray-300 hover:text-white hover:bg-white/10 transition-all"
-            title="리뷰작성"
-          >
-            리뷰작성
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowHistory((prev) => !prev)}
-            className="p-2 hover:bg-white/10 rounded-full transition-colors text-gray-400 hover:text-white"
-            title="Toggle Download History"
-          >
-            <History size={20} />
-          </button>
-          <GitHubStarButton owner="DeclanJeon" repo="flucto" />
-          <button
-            type="button"
-            onClick={() => setShowSettings((prev) => !prev)}
-            className="p-2 hover:bg-white/10 rounded-full transition-colors text-gray-400 hover:text-white"
-            title="Open Download Settings"
-          >
-            <Settings2 size={20} />
-          </button>
-          <button
-            type="button"
-            onClick={() => window.api.openDownloadsFolder()}
-            className="p-2 hover:bg-white/10 rounded-full transition-colors text-gray-400 hover:text-white"
-            title="Open Downloads Folder"
-          >
-            <FolderOpen size={20} />
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowStatusPanel((prev) => !prev)}
-            className="p-2 hover:bg-white/10 rounded-full transition-colors text-gray-400 hover:text-white"
-            title={showStatusPanel ? 'Hide Download Status' : 'Show Download Status'}
-          >
-            <Activity size={20} />
-          </button>
-        </div>
-      </header>
+      <HeaderToolbar
+        showStatusPanel={showStatusPanel}
+        onReviewWrite={handleReviewWrite}
+        onToggleHistory={() => setShowHistory((prev) => !prev)}
+        onToggleSettings={() => setShowSettings((prev) => !prev)}
+        onOpenDownloadsFolder={() => void window.api.openDownloadsFolder()}
+        onToggleStatusPanel={() => setShowStatusPanel((prev) => !prev)}
+      />
 
       {/* Main Content */}
       <main className="pt-32 pb-24 px-6 max-w-5xl mx-auto flex flex-col items-center">
@@ -731,9 +700,10 @@ export const MainDownloader: React.FC = () => {
                   type="button"
                   onClick={handleAddVideo}
                   disabled={!url.trim() || isLoading}
+                  aria-label="Add media URL"
                   className="absolute right-2 top-2 bottom-2 bg-blue-600 hover:bg-blue-500 text-white rounded-full px-4 aspect-square flex items-center justify-center transition-all disabled:opacity-0 disabled:scale-75"
                 >
-                  {isAnalyzing ? <Loader2 className="animate-spin" /> : <Plus />}
+                  {isAnalyzing ? <Loader2 className="animate-spin" aria-hidden="true" /> : <Plus aria-hidden="true" />}
                 </button>
             </div>
 
@@ -743,9 +713,10 @@ export const MainDownloader: React.FC = () => {
                 onClick={handleBatchFile}
                 disabled={isLoading || isDownloading}
                 title="Load URL list (.txt)"
+                aria-label="Load URL list (.txt)"
                 className="bg-[#1c1c1e] border border-white/10 text-gray-400 hover:text-white hover:border-white/30 rounded-full w-14 h-auto flex items-center justify-center transition-all active:scale-95 disabled:opacity-50"
             >
-                {batchProgress ? <Loader2 className="animate-spin text-blue-500" /> : <FileText size={20} />}
+                {batchProgress ? <Loader2 className="animate-spin text-blue-500" aria-hidden="true" /> : <FileText size={20} aria-hidden="true" />}
             </button>
           </div>
 
@@ -802,7 +773,7 @@ export const MainDownloader: React.FC = () => {
 
         <div className="w-full max-w-2xl mt-6 space-y-4">
           <AnimatePresence>
-            {showSettings && outputMode !== 'md' && outputMode !== 'images' && (
+            {showSettings && outputMode !== 'md' && (
               <DownloadSettings
                 settings={downloadSettings}
                 onClose={() => setShowSettings(false)}
@@ -858,8 +829,9 @@ export const MainDownloader: React.FC = () => {
                             : 'text-gray-400 hover:text-white'
                         }`}
                         title="Grid View"
+                        aria-label="Grid View"
                       >
-                        <Grid3X3 size={16} />
+                        <Grid3X3 size={16} aria-hidden="true" />
                       </button>
                       <button
                         type="button"
@@ -870,30 +842,43 @@ export const MainDownloader: React.FC = () => {
                             : 'text-gray-400 hover:text-white'
                         }`}
                         title="List View"
+                        aria-label="List View"
                       >
-                        <List size={16} />
+                        <List size={16} aria-hidden="true" />
                       </button>
                     </div>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={handleDownload}
-                    disabled={isDownloading}
-                    className="bg-white text-black hover:bg-gray-200 px-8 py-2.5 rounded-full font-semibold flex items-center gap-2 transition-transform active:scale-95 disabled:opacity-50"
-                  >
-                    {isDownloading ? (
-                      <>
-                        <Loader2 className="animate-spin" size={18} />
-                        Starting...
-                      </>
-                    ) : (
-                      <>
-                        {outputMode === 'md' ? <FileText size={18} /> : <Download size={18} />}
-                        {outputMode === 'md' ? 'Convert All' : 'Download All'}
-                      </>
+                  <div className="flex items-center gap-2">
+                    {isDownloading && (outputMode === 'mp4' || outputMode === 'mp3') && (
+                      <button
+                        type="button"
+                        onClick={() => void handleCancelDownload()}
+                        className="rounded-full border border-amber-400/40 bg-amber-500/15 px-5 py-2.5 text-sm font-semibold text-amber-200 hover:bg-amber-500/25 flex items-center gap-2 transition-colors"
+                      >
+                        <Square size={14} aria-hidden="true" />
+                        Cancel All
+                      </button>
                     )}
-                  </button>
+                    <button
+                      type="button"
+                      onClick={handleDownload}
+                      disabled={isDownloading}
+                      className="bg-white text-black hover:bg-gray-200 px-8 py-2.5 rounded-full font-semibold flex items-center gap-2 transition-transform active:scale-95 disabled:opacity-50"
+                    >
+                      {isDownloading ? (
+                        <>
+                          <Loader2 className="animate-spin" size={18} aria-hidden="true" />
+                          Starting...
+                        </>
+                      ) : (
+                        <>
+                          {outputMode === 'md' ? <FileText size={18} aria-hidden="true" /> : <Download size={18} aria-hidden="true" />}
+                          {outputMode === 'md' ? 'Convert All' : 'Download All'}
+                        </>
+                      )}
+                    </button>
+                  </div>
                 </div>
 
                 {/* 뷰어 모드에 따른 렌더링 */}
@@ -964,14 +949,24 @@ export const MainDownloader: React.FC = () => {
             className="fixed bottom-0 left-0 right-0 bg-[#1c1c1e]/90 backdrop-blur-xl border-t border-white/10 p-4 z-50"
           >
             <div className="max-w-3xl mx-auto space-y-3">
-              <div className="flex justify-end">
+              <div className="flex items-center justify-end gap-2">
+                {hasFinishedDownloads && (
+                  <button
+                    type="button"
+                    onClick={clearFinishedProgress}
+                    className="px-2.5 py-1 rounded-md text-xs text-gray-300 hover:text-white hover:bg-white/10 transition-colors"
+                  >
+                    Clear finished
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setShowStatusPanel(false)}
                   className="p-1.5 rounded-md text-gray-400 hover:text-white hover:bg-white/10"
                   title="Close status panel"
+                  aria-label="Close status panel"
                 >
-                  <X size={14} />
+                  <X size={14} aria-hidden="true" />
                 </button>
               </div>
               {batchProgress && (
@@ -1007,8 +1002,13 @@ export const MainDownloader: React.FC = () => {
               )}
 
                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 max-h-32 overflow-y-auto custom-scrollbar">
-                  {Object.values(downloadProgress).map((progress) => (
-                     <DownloadProgress key={progress.requestId} progress={progress} />
+                  {progressItems.map((progress) => (
+                     <DownloadProgress
+                       key={progress.requestId}
+                       progress={progress}
+                       onCancel={(id) => void handleCancelDownload(id)}
+                       onDismiss={dismissProgress}
+                     />
                   ))}
                   {Object.values(transcriptProgress).map((progress) => (
                      <TranscriptProgress key={progress.requestId} progress={progress} />

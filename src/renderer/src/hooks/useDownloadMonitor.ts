@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { DownloadProgress as DownloadProgressType } from '../../../shared/types';
 
 export const useDownloadMonitor = () => {
@@ -10,13 +10,45 @@ export const useDownloadMonitor = () => {
       return;
     }
 
-    window.api.onDownloadProgress((progress) => {
+    const handleProgress = (progress: DownloadProgressType) => {
       setDownloadProgress((prev) => ({
         ...prev,
         [progress.requestId]: progress,
       }));
+    };
+
+    window.api.onDownloadProgress(handleProgress);
+    return () => {
+      window.api.offDownloadProgress?.(handleProgress);
+    };
+  }, []);
+
+  const dismissProgress = useCallback((requestId: string) => {
+    setDownloadProgress((prev) => {
+      if (!(requestId in prev)) {
+        return prev;
+      }
+      const next = { ...prev };
+      delete next[requestId];
+      return next;
     });
   }, []);
 
-  return downloadProgress;
+  const clearFinishedProgress = useCallback(() => {
+    setDownloadProgress((prev) => {
+      const next: Record<string, DownloadProgressType> = {};
+      for (const [key, item] of Object.entries(prev)) {
+        if (item.status === 'downloading' || item.status === 'pending') {
+          next[key] = item;
+        }
+      }
+      return next;
+    });
+  }, []);
+
+  return {
+    downloadProgress,
+    dismissProgress,
+    clearFinishedProgress,
+  };
 };

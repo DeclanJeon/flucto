@@ -8,7 +8,7 @@ interface DownloadSettingsProps {
   onClose: () => void;
   onSettingsChange: (settings: DownloadSettingsType) => void;
   previewUrl?: string;
-  currentFormat: 'mp4' | 'mp3';
+  currentFormat: 'mp4' | 'mp3' | 'images';
   previewDurationSeconds?: number;
 }
 
@@ -34,20 +34,28 @@ export const DownloadSettings: React.FC<DownloadSettingsProps> = ({
   }
 
   useEffect(() => {
+    let active = true;
     const loadFormats = async () => {
-      if (!previewUrl) {
+      if (!previewUrl || currentFormat === 'images') {
         setAvailableFormats([]);
         return;
       }
       try {
         const formats = await window.api.getAvailableFormats(previewUrl);
-        setAvailableFormats(formats);
+        if (active) {
+          setAvailableFormats(formats);
+        }
       } catch {
-        setAvailableFormats([]);
+        if (active) {
+          setAvailableFormats([]);
+        }
       }
     };
     void loadFormats();
-  }, [previewUrl]);
+    return () => {
+      active = false;
+    };
+  }, [previewUrl, currentFormat]);
 
   const applySettings = (next: DownloadSettingsType) => {
     setLocalSettings(next);
@@ -276,25 +284,28 @@ export const DownloadSettings: React.FC<DownloadSettingsProps> = ({
     >
       <div className="flex items-center justify-between">
         <h2 className="text-lg font-semibold text-white flex items-center gap-2">
-          <Settings2 size={20} />
+          <Settings2 size={20} aria-hidden="true" />
           Download Settings
         </h2>
         <button
           type="button"
           onClick={onClose}
+          aria-label="Close download settings"
           className="p-2 hover:bg-white/10 rounded-full transition-colors"
         >
-          <X size={20} className="text-gray-400" />
+          <X size={20} className="text-gray-400" aria-hidden="true" />
         </button>
       </div>
 
-      <div className="rounded-xl border border-blue-400/20 bg-blue-500/10 px-4 py-3">
-        <div className="text-xs text-blue-300">Current Applied Output ({currentFormat.toUpperCase()})</div>
-        <div className="mt-1 flex items-center justify-between gap-3">
-          <div className="text-sm text-gray-100 font-medium">{activeSourceLabel}</div>
-          <div className="text-sm text-blue-200 font-semibold">{activeSizeLabel}</div>
+      {currentFormat !== 'images' && (
+        <div className="rounded-xl border border-blue-400/20 bg-blue-500/10 px-4 py-3">
+          <div className="text-xs text-blue-300">Current Applied Output ({currentFormat.toUpperCase()})</div>
+          <div className="mt-1 flex items-center justify-between gap-3">
+            <div className="text-sm text-gray-100 font-medium">{activeSourceLabel}</div>
+            <div className="text-sm text-blue-200 font-semibold">{activeSizeLabel}</div>
+          </div>
         </div>
-      </div>
+      )}
 
       <div className="space-y-3">
         <div className="text-sm text-gray-400 flex items-center gap-2">
@@ -323,6 +334,7 @@ export const DownloadSettings: React.FC<DownloadSettingsProps> = ({
         </button>
       </div>
 
+      {currentFormat !== 'images' && (
       <div className="space-y-3 pt-4 border-t border-white/10">
         <div className="text-sm text-gray-400 flex items-center gap-2">
           <Video size={14} />
@@ -419,6 +431,7 @@ export const DownloadSettings: React.FC<DownloadSettingsProps> = ({
           </label>
         </div>
       </div>
+      )}
     </motion.div>
   );
 };
