@@ -25,6 +25,7 @@ app/
 # ─── Binary files (downloaded at install, not committed) ───────────
 bin/yt-dlp*
 bin/ffmpeg*
+bin/ffprobe*
 bin/*.zip
 bin/*.tar
 bin/*.tar.xz

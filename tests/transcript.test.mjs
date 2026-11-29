@@ -88,8 +88,8 @@ test('formatter includes metadata only when requested, localizing labels by capt
     { includeTimestamps: false, includeMetadata: true, paragraphGapSeconds: 5 },
   );
   assert.match(withMetadata, /^# Transcript Test Video\n/);
-  assert.match(withMetadata, /> \*\*Channel:\*\* Flucto QA  /);
-  assert.match(withMetadata, /> \*\*URL:\*\* \[https:\/\/example\.test\/watch\?v=video-1\]\(https:\/\/example\.test\/watch\?v=video-1\)  /);
+  assert.match(withMetadata, /> \*\*Channel:\*\* Flucto QA {2}/);
+  assert.match(withMetadata, /> \*\*URL:\*\* \[https:\/\/example\.test\/watch\?v=video-1\]\(https:\/\/example\.test\/watch\?v=video-1\) {2}/);
   assert.match(withMetadata, /> \*\*Extracted:\*\* \d{4}-\d{2}-\d{2} /);
   assert.match(withMetadata, /\n---\n\nCaption text\n$/);
 
@@ -98,7 +98,7 @@ test('formatter includes metadata only when requested, localizing labels by capt
     { ...metadata, language: 'ko' },
     { includeTimestamps: false, includeMetadata: true, paragraphGapSeconds: 5 },
   );
-  assert.match(koreanMetadata, /> \*\*채널:\*\* Flucto QA  /);
+  assert.match(koreanMetadata, /> \*\*채널:\*\* Flucto QA {2}/);
   assert.match(koreanMetadata, /> \*\*추출일:\*\* /);
 
   const withoutMetadata = formatTranscriptMarkdown(

@@ -36,7 +36,7 @@ jobs:
           cache: 'npm'
 
       - name: Install Dependencies
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       - name: Lint
         run: npm run lint
@@ -44,11 +44,11 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
-      - name: Test
-        run: npm test
-
       - name: Build
         run: npm run build
+
+      - name: Test
+        run: node --import ./tests/electron-stub-loader.mjs --test tests/*.test.mjs
 
       - name: Built CLI help
         run: node dist-electron/cli/index.js --help

@@ -140,7 +140,6 @@ test('real FFmpeg/FFprobe decode media and CLI reports consented frames to a loc
           }
           response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ choices: [{ message: { content: LABELS } }] }));
           return;
-          response.writeHead(404).end();
         } catch (error) {
           serverErrors.push(error instanceof Error ? error.message : String(error));
           if (!response.headersSent) response.writeHead(500);
