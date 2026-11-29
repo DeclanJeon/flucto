@@ -440,9 +440,9 @@ export const MainDownloader: React.FC = () => {
   };
 
   const handleDownloadSettingsChange = async (settings: DownloadSettingsType) => {
-    setDownloadSettings(settings);
     try {
       await window.api.setDownloadSettings(settings);
+      setDownloadSettings(settings);
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);
       setStatusMessage(`❌ Failed to save download settings: ${message}`);
@@ -451,9 +451,9 @@ export const MainDownloader: React.FC = () => {
   };
 
   const handleTranscriptSettingsChange = async (settings: TranscriptSettingsType) => {
-    setTranscriptSettings(settings);
     try {
       await window.api.setTranscriptSettings(settings);
+      setTranscriptSettings(settings);
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);
       setStatusMessage(`❌ Failed to save transcript settings: ${message}`);

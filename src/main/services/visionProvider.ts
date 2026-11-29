@@ -161,6 +161,21 @@ const shotContextText = (signals: ShotSignals, frameCount: number): string => [
   `brightness_trend=${signals.brightnessTrend}. ${frameCount} sampled frame(s) follow.`,
 ].join('\n');
 
+const assertSafeVisionBaseUrl = (rawBaseUrl: string): string => {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawBaseUrl);
+  } catch {
+    throw new Error('Vision provider baseURL must be a valid HTTPS URL.');
+  }
+  const host = parsed.hostname.toLowerCase();
+  const isLoopback = host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1';
+  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLoopback)) {
+    throw new Error('Vision provider baseURL must use HTTPS (HTTP is allowed only for local loopback endpoints).');
+  }
+  return rawBaseUrl.replace(/\/+$/, '');
+};
+
 export const labelShotFramesOpenai = async (
   config: VisionProviderConfig,
   frames: VisionRequestFrame[],
@@ -172,6 +187,7 @@ export const labelShotFramesOpenai = async (
   if (counter.used >= counter.limit) {
     throw new VisionBudgetExceededError(counter.used, counter.limit);
   }
+  const safeBaseUrl = assertSafeVisionBaseUrl(config.baseURL);
   const requestBody = {
     model: config.model,
     temperature: 0.2,
@@ -186,7 +202,7 @@ export const labelShotFramesOpenai = async (
       },
     ],
   };
-  const endpoint = `${config.baseURL.replace(/\/+$/, '')}/chat/completions`;
+  const endpoint = `${safeBaseUrl}/chat/completions`;
   counter.used += 1;
   counter.onFrameRequest?.('external-provider');
   let response: Response;

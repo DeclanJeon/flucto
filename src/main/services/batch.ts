@@ -1,11 +1,19 @@
+import { assertSafeHttpUrl } from '../security/urlGuard.js';
+
 export const parseBatchFileContent = (content: string): string[] => {
-  return content
-    .split('\n')
-    .map((line) => line.trim())
-    .filter((line) => {
-      if (!line) return false;
-      return !['#', ';', ']'].includes(line.charAt(0));
-    });
+  const urls: string[] = [];
+  const lines = content.split(/\r?\n/);
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index].trim();
+    if (!line || ['#', ';', ']'].includes(line.charAt(0))) continue;
+    try {
+      urls.push(assertSafeHttpUrl(line, `Batch URL on line ${index + 1}`));
+    } catch (error: unknown) {
+      const reason = error instanceof Error ? error.message : String(error);
+      throw new Error(`Invalid batch entry on line ${index + 1}: ${reason}`);
+    }
+  }
+  return urls;
 };
 
 export const runWithConcurrency = async <T, R>(

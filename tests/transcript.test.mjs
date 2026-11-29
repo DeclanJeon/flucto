@@ -17,15 +17,18 @@ import {
   sanitizeMarkdownFilename,
 } from '../dist-electron/main/transcript/markdownFormatter.js';
 import {
+  buildCaptionDownloadArgs,
   limitCaptionLanguageCandidates,
   listCaptionLanguagesFromInfo,
   parseJson3Captions,
   parseVttCaptions,
   parseXmlCaptions,
+  platformKeyForUrl,
   resolveCaptionLanguage,
   resolveCaptionLanguageCandidates,
 } from '../dist-electron/main/transcript/captionExtractor.js';
 import { convertTranscriptToMarkdown, normalizeTranscriptSettings } from '../dist-electron/main/services/transcriptMarkdown.js';
+import { getStoredTranscriptSettings, settingsStore } from '../dist-electron/main/store.js';
 import {
   TranscriptError,
   toTranscriptError,
@@ -390,4 +393,32 @@ test('markdown conversion surfaces the rate-limit error when no refresh is avail
 
   assert.equal(response.success, false);
   assert.equal(response.errorCode, 'RATE_LIMITED');
+});
+
+test('getStoredTranscriptSettings preserves explicitly saved Auto (null) language', () => {
+  const previous = settingsStore.get('transcriptSettings');
+  try {
+    const normalized = normalizeTranscriptSettings({ language: 'auto' });
+    assert.equal(normalized.language, null);
+    settingsStore.set('transcriptSettings', normalized);
+    assert.equal(getStoredTranscriptSettings().language, null);
+  } finally {
+    if (previous !== undefined) {
+      settingsStore.set('transcriptSettings', previous);
+    }
+  }
+});
+
+test('normalizeTranscriptSettings preserves explicit null (Auto) even when defaults.language is en', () => {
+  const normalized = normalizeTranscriptSettings({ language: null });
+  assert.equal(normalized.language, null);
+});
+
+test('captionExtractor uses hostMatches for platformKey and puts -- before URL in download args', () => {
+  assert.equal(platformKeyForUrl('https://evil.example/?youtube.com'), 'generic');
+  assert.equal(platformKeyForUrl('https://dropbox.com/file'), 'generic');
+  assert.equal(platformKeyForUrl('https://www.youtube.com/watch?v=1'), 'youtube');
+  const args = buildCaptionDownloadArgs('https://www.youtube.com/watch?v=1', 'en', '/tmp/sub', {});
+  assert.deepEqual(args.slice(-2), ['--', 'https://www.youtube.com/watch?v=1']);
+  assert.throws(() => buildCaptionDownloadArgs('--exec=id', 'en', '/tmp/sub', {}));
 });

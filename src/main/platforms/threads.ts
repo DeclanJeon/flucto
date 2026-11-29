@@ -3,6 +3,7 @@ import path from 'path';
 import type { VideoInfo, DownloadResponse, PostImageInfo } from '../../shared/types.js';
 import type { PlatformAdapter, DownloadOptions, ProgressCallback, BatchResult } from './types.js';
 import { PlatformError } from './errors.js';
+import { assertPublicHttpUrl, assertSafeHttpUrl, hostMatches, isPrivateOrReservedIp } from '../security/urlGuard.js';
 import { withAnonymousPage } from '../search/webIndexSearch.js';
 
 // ---------------------------------------------------------------------------
@@ -200,7 +201,7 @@ export function createThreadsAdapter(): PlatformAdapter {
     name: 'Threads',
     priority: 10,
 
-    matchUrl: (url: string) => url.includes('threads.com') || url.includes('threads.net'),
+    matchUrl: (url: string) => hostMatches(url, ['threads.com', 'threads.net']),
 
     getStrategy: () => 'custom-api',
 
@@ -268,61 +269,118 @@ export function createThreadsAdapter(): PlatformAdapter {
         onProgress?.({ requestId, url: options.url, status: 'downloading', progress: 10, title: resolvedTitle });
 
         // 2. Download via proxy to avoid CORS/referer issues
-        const proxyUrl = `${THREADS_PROXY_URL}?${new URLSearchParams({ url: video.cover })}`;
+        const safeVideoUrl = assertSafeHttpUrl(video.cover, 'Threads video URL');
+        const videoHost = new URL(safeVideoUrl).hostname.toLowerCase().replace(/^\[|\]$/g, '');
+        if (
+          videoHost === 'localhost'
+          || videoHost.endsWith('.localhost')
+          || videoHost.endsWith('.local')
+          || videoHost.endsWith('.internal')
+          || (/^[\d.]+$|:/.test(videoHost) && isPrivateOrReservedIp(videoHost))
+        ) {
+          throw new Error('Threads video URL cannot target local or private addresses.');
+        }
+        const proxyUrl = `${THREADS_PROXY_URL}?${new URLSearchParams({ url: safeVideoUrl })}`;
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 60_000);
+        const MAX_THREADS_VIDEO_BYTES = 1024 * 1024 * 1024;
 
         // Forward external abort signal
         const onExternalAbort = () => controller.abort();
         options.signal?.addEventListener('abort', onExternalAbort, { once: true });
 
+        let partPath: string | null = null;
         try {
-          const res = await fetch(proxyUrl, {
-            headers: { Referer: 'https://www.threads.com/' },
-            signal: controller.signal,
-          });
+          let currentUrl = proxyUrl;
+          let res: Response | null = null;
+          for (let hop = 0; hop <= 5; hop += 1) {
+            if (hop > 0) {
+              await assertPublicHttpUrl(currentUrl, { label: 'Threads download redirect' });
+            }
+            const nextRes = await fetch(currentUrl, {
+              headers: { Referer: 'https://www.threads.com/' },
+              signal: controller.signal,
+              redirect: 'manual',
+            });
+            const location = nextRes.headers.get('location');
+            if ([301, 302, 303, 307, 308].includes(nextRes.status) && location) {
+              if (hop === 5) throw new Error('Too many redirects while downloading Threads video.');
+              currentUrl = new URL(location, currentUrl).toString();
+              continue;
+            }
+            res = nextRes;
+            break;
+          }
+          if (!res) {
+            throw new Error('Threads video download did not produce a response.');
+          }
 
           if (!res.ok) {
             throw new Error(`Video download returned ${res.status}`);
           }
 
           const contentLength = Number(res.headers.get('content-length') ?? 0);
-          const chunks: Uint8Array[] = [];
-          let received = 0;
+          if (Number.isFinite(contentLength) && contentLength > MAX_THREADS_VIDEO_BYTES) {
+            throw new Error('Threads video exceeds maximum size limit (1 GB).');
+          }
 
           const reader = res.body?.getReader();
           if (!reader) throw new Error('Response body is not readable');
 
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            chunks.push(value);
-            received += value.byteLength;
-
-            if (contentLength > 0) {
-              const progress = Math.round(10 + (received / contentLength) * 85);
-              onProgress?.({
-                requestId,
-                url: options.url,
-                status: 'downloading',
-                progress: Math.min(progress, 95),
-                title: resolvedTitle,
-                speed: `${(received / 1024 / 1024).toFixed(1)}MB`,
-              });
-            }
-          }
-
-          // 3. Write to file
-          fs.mkdirSync(options.outputDir, { recursive: true });
+          // 3. Stream directly to temporary file and rename atomically
+          await fs.promises.mkdir(options.outputDir, { recursive: true });
 
           const cleanTitle = resolvedTitle.replace(/[\r\n]+/g, ' ').trim();
           const safeTitle = cleanTitle.replace(/[^a-zA-Z0-9가-힣ㄱ-ㅎㅏ-ㅣ\s._-]/g, '').slice(0, 80) || 'threads_video';
           const postId = extractPostId(options.url);
-          const uniqueSuffix = postId === 'unknown' ? requestId : postId;
+          const rawSuffix = postId === 'unknown' ? requestId : postId;
+          const uniqueSuffix = rawSuffix.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64) || 'video';
           const filePath = path.join(options.outputDir, `${safeTitle} [${uniqueSuffix}].mp4`);
+          partPath = `${filePath}.part`;
 
-          const buffer = Buffer.concat(chunks);
-          fs.writeFileSync(filePath, buffer);
+          const writer = fs.createWriteStream(partPath);
+          let received = 0;
+          try {
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              received += value.byteLength;
+              if (received > MAX_THREADS_VIDEO_BYTES) {
+                await reader.cancel();
+                throw new Error('Threads video exceeds maximum size limit (1 GB).');
+              }
+              if (!writer.write(value)) {
+                await new Promise<void>((resolve, reject) => {
+                  writer.once('drain', resolve);
+                  writer.once('error', reject);
+                });
+              }
+
+              if (contentLength > 0) {
+                const progress = Math.round(10 + (received / contentLength) * 85);
+                onProgress?.({
+                  requestId,
+                  url: options.url,
+                  status: 'downloading',
+                  progress: Math.min(progress, 95),
+                  title: resolvedTitle,
+                  speed: `${(received / 1024 / 1024).toFixed(1)}MB`,
+                });
+              }
+            }
+            await new Promise<void>((resolve, reject) => {
+              writer.once('error', reject);
+              writer.end(resolve);
+            });
+          } catch (streamError) {
+            writer.destroy();
+            throw streamError;
+          } finally {
+            reader.releaseLock();
+          }
+
+          await fs.promises.rename(partPath, filePath);
+          partPath = null;
 
           onProgress?.({
             requestId,
@@ -335,6 +393,9 @@ export function createThreadsAdapter(): PlatformAdapter {
 
           return { success: true, message: 'Download Complete!', filePath };
         } finally {
+          if (partPath) {
+            await fs.promises.rm(partPath, { force: true }).catch(() => {});
+          }
           clearTimeout(timer);
           options.signal?.removeEventListener('abort', onExternalAbort);
         }

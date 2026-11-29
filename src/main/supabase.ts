@@ -1,4 +1,5 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { hostMatches } from './security/urlGuard.js';
 
 const SUPABASE_URL = process.env.SUPABASE_URL?.trim();
 const SUPABASE_PUBLISHABLE_KEY =
@@ -30,7 +31,7 @@ const isValidSupabaseUrl = (value: string | undefined): value is string => {
 
   try {
     const parsed = new URL(value);
-    return parsed.protocol === 'https:' && parsed.hostname.includes('supabase.co');
+    return parsed.protocol === 'https:' && hostMatches(value, ['supabase.co']);
   } catch {
     return false;
   }

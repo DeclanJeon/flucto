@@ -1,41 +1,25 @@
 import { execa } from '../spawn.js';
+import { assertSafeHttpUrl, hostMatches } from '../security/urlGuard.js';
 
 export type YtDlpMetadata = Record<string, unknown>;
 
 export const isThreadsUrl = (url: string): boolean =>
-  url.includes('threads.com') || url.includes('threads.net');
+  hostMatches(url, ['threads.com', 'threads.net']);
 
 export const getRefererForUrl = (url: string): string | null => {
-  try {
-    const hostname = new URL(url).hostname;
-    const referers: Record<string, string> = {
-      'dailymotion.com': 'https://www.dailymotion.com/',
-      'dai.ly': 'https://www.dailymotion.com/',
-      'nicovideo.jp': 'https://www.nicovideo.jp/',
-      'nico.ms': 'https://www.nicovideo.jp/',
-      'ok.ru': 'https://ok.ru/',
-      'odnoklassniki.ru': 'https://ok.ru/',
-      'vkvideo.ru': 'https://vkvideo.ru/',
-      'vk.com': 'https://vk.com/',
-      'b23.tv': 'https://www.bilibili.com/',
-    };
-    for (const [domain, referer] of Object.entries(referers)) {
-      if (hostname === domain || hostname.endsWith(`.${domain}`)) return referer;
-    }
-  } catch {
-    return null;
-  }
-  if (url.includes('x.com') || url.includes('twitter.com')) {
-    return 'https://x.com/';
-  }
-  if (url.includes('reddit.com')) {
-    return 'https://www.reddit.com/';
-  }
-  if (url.includes('bilibili.com')) {
-    return 'https://www.bilibili.com/';
-  }
-  if (isThreadsUrl(url)) {
-    return 'https://www.threads.com/';
+  const referers: ReadonlyArray<readonly [readonly string[], string]> = [
+    [['dailymotion.com', 'dai.ly'], 'https://www.dailymotion.com/'],
+    [['nicovideo.jp', 'nico.ms'], 'https://www.nicovideo.jp/'],
+    [['ok.ru', 'odnoklassniki.ru'], 'https://ok.ru/'],
+    [['vkvideo.ru'], 'https://vkvideo.ru/'],
+    [['vk.com'], 'https://vk.com/'],
+    [['b23.tv', 'bilibili.com'], 'https://www.bilibili.com/'],
+    [['x.com', 'twitter.com'], 'https://x.com/'],
+    [['reddit.com'], 'https://www.reddit.com/'],
+    [['threads.com', 'threads.net'], 'https://www.threads.com/'],
+  ];
+  for (const [domains, referer] of referers) {
+    if (hostMatches(url, domains)) return referer;
   }
   return null;
 };
@@ -44,7 +28,7 @@ export const getRefererForUrl = (url: string): string | null => {
 export const getCommonYtDlpArgs = (url: string): string[] => {
   const args: string[] = [];
 
-  if (url.includes('x.com') || url.includes('twitter.com')) {
+  if (hostMatches(url, ['x.com', 'twitter.com'])) {
     args.push(
       '--user-agent',
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
@@ -75,7 +59,7 @@ export const getCommonYtDlpArgs = (url: string): string[] => {
       '--extractor-args',
       'twitter:video=true',
     );
-  } else if (url.includes('reddit.com')) {
+  } else if (hostMatches(url, ['reddit.com'])) {
     args.push(
       '--user-agent',
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
@@ -91,7 +75,7 @@ export const getCommonYtDlpArgs = (url: string): string[] => {
       '--extractor-args',
       'reddit:username=',
     );
-  } else if (url.includes('bilibili.com')) {
+  } else if (hostMatches(url, ['bilibili.com', 'b23.tv'])) {
     args.push(
       '--user-agent',
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
@@ -110,14 +94,14 @@ export const getCommonYtDlpArgs = (url: string): string[] => {
       '--add-header',
       'Sec-Fetch-Site: same-origin',
     );
-  } else if (url.includes('instagram.com') || url.includes('facebook.com')) {
+  } else if (hostMatches(url, ['instagram.com', 'facebook.com'])) {
     args.push(
       '--user-agent',
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
       '--add-header',
       'Accept-Language: en-US,en;q=0.9',
     );
-  } else if (url.includes('youtube.com') || url.includes('youtu.be')) {
+  } else if (hostMatches(url, ['youtube.com', 'youtu.be'])) {
     args.push('--force-ipv4', '--windows-filenames');
   }
 
@@ -153,16 +137,18 @@ export const parseLastJsonObjectFromStdout = (stdout: string): YtDlpMetadata => 
 };
 
 export const runYtDlpJson = async (url: string, extraArgs: string[], ytDlpPath: string): Promise<YtDlpMetadata> => {
-  const referer = getRefererForUrl(url);
+  const safeUrl = assertSafeHttpUrl(url, 'Media URL');
+  const referer = getRefererForUrl(safeUrl);
   const result = await execa(
     ytDlpPath,
     [
-      url,
       '--dump-json',
       '--no-warnings',
       ...(referer ? ['--add-header', `referer:${referer}`] : []),
-      ...getCommonYtDlpArgs(url),
+      ...getCommonYtDlpArgs(safeUrl),
       ...extraArgs,
+      '--',
+      safeUrl,
     ],
     { reject: false },
   );

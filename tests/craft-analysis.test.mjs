@@ -330,6 +330,8 @@ test('structured report emits evidence-linked JSON and CSVs without persisting f
     assert.equal(data.toolRecommendations.length, 1);
     assert.equal(data.toolRecommendations[0].relatedTaskIds.length, 1);
     assert.equal(data.productionPlan.filter((task) => task.stage === 'post-production').every((task) => task.toolRecommendationIds.includes(data.toolRecommendations[0].id)), true);
+    assert.equal(data.productionPlan.filter((task) => task.stage === 'pre-production').every((task) => task.toolRecommendationIds.length === 0), true);
+    assert.equal(data.productionPlan.filter((task) => task.stage === 'production').every((task) => !task.toolRecommendationIds.includes(data.toolRecommendations[0].id)), true);
     assert.equal(data.toolRecommendations[0].name, 'DaVinci Resolve');
     assert.equal(data.toolRecommendations[0].claim.evidenceLevel, 'INFERRED');
     assert.equal(data.toolRecommendations[0].pricingStatus, 'unknown');
@@ -529,4 +531,19 @@ test('vision parser distinguishes malformed and valid high-confidence empty outp
   const empty = await labelShotFrames(config, frames, signals, { used: 0, limit: 2 }, async () => responseFor(JSON.stringify({ shotSize: null, cameraMotion: '', confidence: 0.99 })));
   assert.equal(empty.labels, null);
   assert.equal(empty.failureCode, undefined);
+});
+
+test('computeShotSignals computes cutScoreMax as the maximum scene score in the shot window', () => {
+  const window = { shotIndex: 0, startS: 0, endS: 4 };
+  const sceneRows = [
+    { ptsS: 1, metrics: { 'lavfi.scene_score': 0.1 } },
+    { ptsS: 2, metrics: { 'lavfi.scene_score': 0.2 } },
+    { ptsS: 3, metrics: { 'lavfi.scene_score': 0.9 } },
+  ];
+  const lumaRows = [
+    { ptsS: 1, metrics: { 'lavfi.signalstats.YAVG': 100 } },
+    { ptsS: 3, metrics: { 'lavfi.signalstats.YAVG': 120 } },
+  ];
+  const signals = computeShotSignals(window, sceneRows, lumaRows, []);
+  assert.equal(signals.cutScoreMax, 0.9);
 });

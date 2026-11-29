@@ -5,6 +5,7 @@ import type { PlatformAdapter, DownloadOptions } from '../platforms/types.js';
 import { PlatformError } from '../platforms/errors.js';
 import { execa } from '../spawn.js';
 import { getCommonYtDlpArgs, getRefererForUrl, runYtDlpJson } from '../media/ytDlp.js';
+import { assertSafeHttpUrl } from '../security/urlGuard.js';
 import type { BinaryResolver } from './binaryResolver.js';
 import { convertTranscriptToMarkdown } from './transcriptMarkdown.js';
 import { defaultQualityPreferences, getTranscriptSettingsDefaults } from './settingsDefaults.js';
@@ -59,15 +60,14 @@ const buildYtDlpDownloadArgs = (
   options: OrchestratorDownloadOptions,
   binaries: BinaryResolver,
 ): string[] => {
+  const safeUrl = assertSafeHttpUrl(options.url, 'Download URL');
   const quality = options.quality ?? defaultQualityPreferences;
-  const referer = adapter?.getReferer?.(options.url) ?? getRefererForUrl(options.url) ?? '';
-  const adapterArgs = adapter?.getYtDlpArgs?.(options.url) ?? getCommonYtDlpArgs(options.url);
+  const referer = adapter?.getReferer?.(safeUrl) ?? getRefererForUrl(safeUrl) ?? '';
+  const adapterArgs = adapter?.getYtDlpArgs?.(safeUrl) ?? getCommonYtDlpArgs(safeUrl);
 
   const args: string[] = [
-    options.url,
     '--output', `${options.outputDir}/%(title)s.%(ext)s`,
     '--encoding', 'utf-8',
-    '--no-check-certificates',
     '--no-warnings',
     '--newline',
     '--no-playlist',
@@ -85,7 +85,7 @@ const buildYtDlpDownloadArgs = (
       '--audio-quality', quality.audio,
     );
   } else {
-    const formatSelector = getResolvedVideoFormatSelector(options.url, quality.video, options.formatOverrides?.videoFormatId);
+    const formatSelector = getResolvedVideoFormatSelector(safeUrl, quality.video, options.formatOverrides?.videoFormatId);
     args.push(
       '--format', formatSelector,
       '--merge-output-format', 'mp4',
@@ -96,6 +96,7 @@ const buildYtDlpDownloadArgs = (
     args.push('--cookies', options.cookiesPath);
   }
 
+  args.push('--', safeUrl);
   return args;
 };
 

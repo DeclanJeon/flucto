@@ -12,6 +12,7 @@ import {
   type CaptionNetworkOptions,
 } from '../net/captionNetwork.js';
 import { getCommonYtDlpArgs, getRefererForUrl, runYtDlpJson, type YtDlpMetadata } from '../media/ytDlp.js';
+import { assertSafeHttpUrl, hostMatches } from '../security/urlGuard.js';
 import { CircuitBreaker } from './circuitBreaker.js';
 import { TranscriptCache } from './transcriptCache.js';
 import { TranscriptError, toTranscriptError } from './transcriptError.js';
@@ -56,17 +57,17 @@ const durationLabel = (seconds: number): string => {
   return `${minutes}:${String(secs).padStart(2, '0')}`;
 };
 
-const platformKey = (url: string): string => {
-  if (url.includes('youtube.com') || url.includes('youtu.be')) return 'youtube';
-  if (url.includes('x.com') || url.includes('twitter.com')) return 'twitter';
-  if (url.includes('bilibili.com')) return 'bilibili';
-  if (url.includes('instagram.com')) return 'instagram';
-  if (url.includes('reddit.com')) return 'reddit';
+export const platformKeyForUrl = (url: string): string => {
+  if (hostMatches(url, ['youtube.com', 'youtu.be'])) return 'youtube';
+  if (hostMatches(url, ['x.com', 'twitter.com'])) return 'twitter';
+  if (hostMatches(url, ['bilibili.com', 'b23.tv'])) return 'bilibili';
+  if (hostMatches(url, ['instagram.com'])) return 'instagram';
+  if (hostMatches(url, ['reddit.com'])) return 'reddit';
   return 'generic';
 };
 
 const breakerForUrl = (url: string): CircuitBreaker => {
-  const key = `caption:${platformKey(url)}`;
+  const key = `caption:${platformKeyForUrl(url)}`;
   const existing = circuitBreakers.get(key);
   if (existing) return existing;
   const breaker = new CircuitBreaker();
@@ -274,7 +275,7 @@ const buildMetadata = (info: YtDlpMetadata, url: string, language: string): Tran
     channel,
     duration: durationLabel(numberValue(info.duration)),
     url: webpageUrl,
-    platform: stringValue(info.extractor_key) ?? platformKey(url),
+    platform: stringValue(info.extractor_key) ?? platformKeyForUrl(url),
     language,
   };
 };
@@ -318,6 +319,34 @@ const clearDirectory = (dir: string): void => {
   }
 };
 
+export const buildCaptionDownloadArgs = (
+  url: string,
+  language: string,
+  tmpDir: string,
+  network: CaptionNetworkOptions,
+): string[] => {
+  const safeUrl = assertSafeHttpUrl(url, 'Caption URL');
+  const referer = getRefererForUrl(safeUrl);
+  return [
+    '--skip-download',
+    '--write-subs',
+    '--write-auto-subs',
+    '--sub-langs',
+    language,
+    '--sub-format',
+    'json3/srv3/vtt/best',
+    '--output',
+    path.join(tmpDir, '%(id)s.%(ext)s'),
+    '--no-warnings',
+    '--no-playlist',
+    ...(referer ? ['--add-header', `referer:${referer}`] : []),
+    ...getCommonYtDlpArgs(safeUrl),
+    ...getCaptionNetworkArgs(network),
+    '--',
+    safeUrl,
+  ];
+};
+
 const downloadCaptionLanguage = async (
   url: string,
   language: string,
@@ -326,26 +355,9 @@ const downloadCaptionLanguage = async (
   network: CaptionNetworkOptions,
 ): Promise<{ segments: TranscriptSegment[]; output: string; failed: boolean }> => {
   clearDirectory(tmpDir);
-  const referer = getRefererForUrl(url);
   const downloadResult = await execa(
     ytDlpPath,
-    [
-      url,
-      '--skip-download',
-      '--write-subs',
-      '--write-auto-subs',
-      '--sub-langs',
-      language,
-      '--sub-format',
-      'json3/srv3/vtt/best',
-      '--output',
-      path.join(tmpDir, '%(id)s.%(ext)s'),
-      '--no-warnings',
-      '--no-playlist',
-      ...(referer ? ['--add-header', `referer:${referer}`] : []),
-      ...getCommonYtDlpArgs(url),
-      ...getCaptionNetworkArgs(network),
-    ],
+    buildCaptionDownloadArgs(url, language, tmpDir, network),
     { reject: false },
   );
 
@@ -398,19 +410,16 @@ export const extractTranscript = async (
 };
 
 const extractTranscriptNow = async (
-  url: string,
+  rawUrl: string,
   requestedLanguage: string | null,
   binaries: { ytDlpPath?: string } | undefined,
   network: CaptionNetworkOptions,
 ): Promise<TranscriptExtractionResult> => {
-  let parsedUrl: URL;
+  let url: string;
   try {
-    parsedUrl = new URL(url);
-  } catch {
-    throw new TranscriptError('INVALID_URL', 'Invalid media URL.', url);
-  }
-  if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
-    throw new TranscriptError('INVALID_URL', 'Only HTTP(S) media URLs are supported.', url);
+    url = assertSafeHttpUrl(rawUrl, 'Media URL');
+  } catch (error: unknown) {
+    throw new TranscriptError('INVALID_URL', error instanceof Error ? error.message : 'Invalid media URL.', rawUrl);
   }
 
   const breaker = breakerForUrl(url);

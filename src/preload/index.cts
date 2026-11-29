@@ -72,6 +72,7 @@ const api: IElectronAPI = {
   getCodexVisionSettings: () => ipcRenderer.invoke('get-codex-vision-settings'),
   saveCodexVisionSettings: (settings) => ipcRenderer.invoke('save-codex-vision-settings', settings),
   listCodexVisionModels: (binaryPath) => ipcRenderer.invoke('list-codex-vision-models', binaryPath),
+  pickCodexBinary: () => ipcRenderer.invoke('pick-codex-binary'),
   pickAnalysisVideo: () => ipcRenderer.invoke('pick-analysis-video'),
   pickAnalysisCraftDirectory: () => ipcRenderer.invoke('pick-analysis-craft-directory'),
   getDefaultAnalysisOutputDirectory: () => ipcRenderer.invoke('get-default-analysis-output-directory'),

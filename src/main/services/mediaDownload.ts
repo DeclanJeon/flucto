@@ -8,6 +8,7 @@ import { createPlatformRegistry } from '../platforms/index.js';
 import type { BinaryResolver } from './binaryResolver.js';
 import { defaultQualityPreferences } from './settingsDefaults.js';
 import { getCaptionNetworkArgs, type CaptionNetworkOptions } from '../net/captionNetwork.js';
+import { assertSafeHttpUrl, fetchWithSafeRedirects, hostMatches, type DnsLookupFn } from '../security/urlGuard.js';
 
 const registry = createPlatformRegistry();
 
@@ -38,7 +39,7 @@ export interface MediaDownloadResult extends DownloadResponse {
 
 const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-export const isInstagramUrl = (url: string): boolean => url.includes('instagram.com');
+export const isInstagramUrl = (url: string): boolean => hostMatches(url, ['instagram.com']);
 
 export const getVideoFormatSelector = (preset: DownloadQualityPreferences['video']): string => {
   const constrainedSelector = (height: number): string => {
@@ -125,16 +126,15 @@ export const parseFinalFilePath = (output: string): string | null => {
   return finalPath;
 };
 
-export const buildDownloadArgs = (options: MediaDownloadOptions, binaries: BinaryResolver): string[] => {
+export const buildDownloadArgs = (options: MediaDownloadOptions, binaries: BinaryResolver, extraArgs: string[] = []): string[] => {
+  const safeUrl = assertSafeHttpUrl(options.url, 'Download URL');
   const quality = options.quality ?? defaultQualityPreferences;
   const outputTemplate = path.join(options.outputDir, '%(title)s.%(ext)s');
-  const adapter = registry.resolve(options.url);
-  const referer = adapter?.getReferer?.(options.url) ?? getRefererForUrl(options.url) ?? '';
+  const adapter = registry.resolve(safeUrl);
+  const referer = adapter?.getReferer?.(safeUrl) ?? getRefererForUrl(safeUrl) ?? '';
   const args = [
-    options.url,
     '--output', outputTemplate,
     '--encoding', 'utf-8',
-    '--no-check-certificates',
     '--no-warnings',
     '--newline',
     '--print', 'after_move:__FLUCTO_FINAL__%(filepath)j',
@@ -145,12 +145,12 @@ export const buildDownloadArgs = (options: MediaDownloadOptions, binaries: Binar
     options.forceOverwrite === false ? '--no-overwrites' : '--force-overwrites',
     ...(referer ? ['--add-header', `referer:${referer}`] : []),
     '--ffmpeg-location', path.dirname(binaries.ffmpegPath),
-    ...(adapter?.getYtDlpArgs?.(options.url) ?? getCommonYtDlpArgs(options.url)),
+    ...(adapter?.getYtDlpArgs?.(safeUrl) ?? getCommonYtDlpArgs(safeUrl)),
     ...getCaptionNetworkArgs(options.network),
   ];
 
   if (options.format === 'mp3') {
-    const resolvedAudioOverrideId = isInstagramUrl(options.url) ? null : options.formatOverrides?.audioFormatId;
+    const resolvedAudioOverrideId = isInstagramUrl(safeUrl) ? null : options.formatOverrides?.audioFormatId;
     if (resolvedAudioOverrideId) {
       args.push('--format', resolvedAudioOverrideId);
     }
@@ -162,12 +162,16 @@ export const buildDownloadArgs = (options: MediaDownloadOptions, binaries: Binar
   } else {
     args.push(
       '--format',
-      getResolvedVideoFormatSelector(options.url, quality.video, options.formatOverrides?.videoFormatId),
+      getResolvedVideoFormatSelector(safeUrl, quality.video, options.formatOverrides?.videoFormatId),
       '--merge-output-format',
       'mp4',
     );
   }
 
+  if (extraArgs.length > 0) {
+    args.push(...extraArgs);
+  }
+  args.push('--', safeUrl);
   return args;
 };
 
@@ -180,24 +184,33 @@ export const runMediaDownload = async (
   const sleep = deps.sleep ?? defaultSleep;
   let finalFilePath: string | undefined;
 
+  let safeUrl: string;
+  try {
+    safeUrl = assertSafeHttpUrl(options.url, 'Download URL');
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    deps.onProgress?.({ requestId, url: options.url, status: 'error', progress: 0, error: message, title });
+    return { success: false, message, requestId, title, url: options.url, format: options.format };
+  }
+
   // Check if a custom adapter handles this URL (e.g. Threads)
-  const adapter = registry.resolve(options.url);
+  const adapter = registry.resolve(safeUrl);
   if (adapter) {
-    const strategy = adapter.getStrategy(options.url);
+    const strategy = adapter.getStrategy(safeUrl);
     if ((strategy === 'custom-api' || strategy === 'browser') && adapter.download) {
       const result = await adapter.download(
-        { url: options.url, outputDir: options.outputDir, format: options.format, requestId, title: options.title },
+        { url: safeUrl, outputDir: options.outputDir, format: options.format, requestId, title: options.title },
         deps.onProgress,
       );
-      return { ...result, requestId, title, url: options.url, format: options.format };
+      return { ...result, requestId, title, url: safeUrl, format: options.format };
     }
   }
 
   const tryDownload = async (retryCount = 0): Promise<void> => {
-    const args = buildDownloadArgs(options, deps.binaries);
-    if ((options.url.includes('x.com') || options.url.includes('twitter.com')) && retryCount > 0) {
-      args.push('--extractor-args', 'twitter:api=graph');
-    }
+    const retryExtraArgs = hostMatches(options.url, ['x.com', 'twitter.com']) && retryCount > 0
+      ? ['--extractor-args', 'twitter:api=graph']
+      : [];
+    const args = buildDownloadArgs(options, deps.binaries, retryExtraArgs);
 
     deps.onProgress?.({
       requestId,
@@ -225,7 +238,7 @@ export const runMediaDownload = async (
       const result = await subprocess;
       finalFilePath = parseFinalFilePath(result.stdout) ?? undefined;
     } catch (error: unknown) {
-      if ((options.url.includes('x.com') || options.url.includes('twitter.com')) && retryCount < 2) {
+      if (hostMatches(options.url, ['x.com', 'twitter.com']) && retryCount < 2) {
         await sleep(1000 * (retryCount + 1));
         return tryDownload(retryCount + 1);
       }
@@ -303,32 +316,87 @@ const safeImageStem = (value: string): string => {
   return stem.slice(0, 100) || 'image';
 };
 
+const MAX_IMAGE_BYTES = 50 * 1024 * 1024;
+
+export interface ImageDownloadDeps {
+  fetchImpl?: typeof fetch;
+  dnsLookup?: DnsLookupFn;
+  maxBytes?: number;
+  timeoutMs?: number;
+}
+
 const imageExtension = (url: string, contentType: string | null): string => {
   const fromType = contentType?.toLowerCase().match(/^image\/([a-z0-9.+-]+)/)?.[1];
-  const typeExtension = fromType === 'jpeg' ? 'jpg' : fromType === 'svg+xml' ? 'svg' : fromType;
-  if (typeExtension && ['jpg', 'png', 'webp', 'gif', 'avif', 'bmp', 'tiff', 'svg'].includes(typeExtension)) return typeExtension;
+  if (fromType === 'svg+xml' || fromType === 'svg') {
+    throw new Error('SVG images are unsupported for security reasons.');
+  }
+  const typeExtension = fromType === 'jpeg' ? 'jpg' : fromType;
+  if (typeExtension && ['jpg', 'png', 'webp', 'gif', 'avif', 'bmp', 'tiff'].includes(typeExtension)) return typeExtension;
   try {
     const ext = path.extname(new URL(url).pathname).slice(1).toLowerCase();
+    if (ext === 'svg') throw new Error('SVG images are unsupported for security reasons.');
     return ['jpg', 'jpeg', 'png', 'webp', 'gif', 'avif', 'bmp', 'tiff'].includes(ext) ? (ext === 'jpeg' ? 'jpg' : ext) : 'jpg';
-  } catch { return 'jpg'; }
+  } catch (error) {
+    if (error instanceof Error && /svg/i.test(error.message)) throw error;
+    return 'jpg';
+  }
 };
 
-export const downloadImageUrls = async (urls: string[], outputDir: string, title: string): Promise<ImageDownloadBatchResult> => {
+const readBoundedBytes = async (response: Response, maxBytes: number): Promise<Buffer> => {
+  const contentLength = Number(response.headers.get('content-length'));
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    throw new Error(`Image exceeds size limit (${maxBytes} bytes).`);
+  }
+  if (!response.body) {
+    const buf = Buffer.from(await response.arrayBuffer());
+    if (buf.length > maxBytes) throw new Error(`Image exceeds size limit (${maxBytes} bytes).`);
+    return buf;
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel();
+        throw new Error(`Image exceeds size limit (${maxBytes} bytes).`);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, total);
+};
+
+export const downloadImageUrls = async (
+  urls: string[],
+  outputDir: string,
+  title: string,
+  deps: ImageDownloadDeps = {},
+): Promise<ImageDownloadBatchResult> => {
   await fs.mkdir(outputDir, { recursive: true });
   const result: ImageDownloadBatchResult = { succeeded: [], failed: [] };
   const stem = safeImageStem(title);
+  const maxBytes = deps.maxBytes ?? MAX_IMAGE_BYTES;
   for (const [index, url] of urls.entries()) {
     try {
-      const parsed = new URL(url);
-      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') throw new Error('Image URL must use HTTP or HTTPS.');
-      const response = await fetch(url, { redirect: 'follow' });
+      const safeUrl = assertSafeHttpUrl(url, 'Image URL');
+      const response = await fetchWithSafeRedirects(safeUrl, {
+        timeoutMs: deps.timeoutMs ?? 30_000,
+        dnsLookup: deps.dnsLookup,
+        fetchImpl: deps.fetchImpl,
+      });
       if (!response.ok) throw new Error("Image request failed (" + response.status + " " + response.statusText + ").");
-      const bytes = Buffer.from(await response.arrayBuffer());
+      const ext = imageExtension(safeUrl, response.headers.get('content-type'));
+      const bytes = await readBoundedBytes(response, maxBytes);
       if (!bytes.length) throw new Error('Image response was empty.');
-      const ext = imageExtension(url, response.headers.get('content-type'));
       const filePath = path.join(outputDir, stem + "-" + String(index + 1).padStart(2, "0") + "." + ext);
       await fs.writeFile(filePath, bytes, { flag: 'w' });
-      result.succeeded.push({ url, filePath });
+      result.succeeded.push({ url: safeUrl, filePath });
     } catch (error) {
       result.failed.push({ url, message: error instanceof Error ? error.message : String(error) });
     }

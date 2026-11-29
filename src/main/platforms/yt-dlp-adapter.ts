@@ -1,4 +1,5 @@
 import type { PlatformAdapter, ExtractionStrategy, YtDlpPlatformConfig } from './types.js';
+import { urlPatternMatches } from '../security/urlGuard.js';
 
 export function createYtDlpAdapter(config: YtDlpPlatformConfig): PlatformAdapter {
   return {
@@ -6,7 +7,7 @@ export function createYtDlpAdapter(config: YtDlpPlatformConfig): PlatformAdapter
     name: config.name,
     priority: config.priority ?? 0,
 
-    matchUrl: (url: string) => config.urlPatterns.some(p => url.includes(p)),
+    matchUrl: (url: string) => config.urlPatterns.some((p) => urlPatternMatches(url, p)),
 
     getStrategy: (): ExtractionStrategy => 'yt-dlp',
 

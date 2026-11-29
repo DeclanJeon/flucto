@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, shell, dialog, Notification } from "electron";
+import { app, BrowserWindow, shell, dialog, Notification, session } from "electron";
 import path from "path";
 import fs from "fs";
 import { fileURLToPath } from "url";
@@ -7,7 +7,7 @@ import { getBinaryPath, checkSystemHealth } from "./utils.js";
 import { logger } from "./logger.js";
 import { config } from "./config.js";
 import { initializeAutoUpdater } from "./updater.js";
-import type { AiVideoDiscoveryRequest, DownloadRequest, DownloadQualityPreferences, DownloadSettings, FormatOption, VideoSearchRequest } from "../shared/types.js";
+import type { AiVideoDiscoveryRequest, DownloadRequest, DownloadQualityPreferences, FormatOption, VideoSearchRequest } from "../shared/types.js";
 import { settingsStore, getStoredDownloadSettings } from './store.js';
 import { appendHistoryEntry, clearHistory, getHistoryEntries } from './historyStore.js';
 import { getCommonYtDlpArgs, getRefererForUrl, parseLastJsonObjectFromStdout } from './media/ytDlp.js';
@@ -19,6 +19,16 @@ import { checkAndRefreshBinaries } from './services/binaryRefresh.js';
 import type { BinaryResolver } from './services/binaryResolver.js';
 import { searchVideos } from './services/videoSearch.js';
 import { discoverAiVideos } from "./services/aiVideoDiscovery.js";
+import { parseBatchFileContent } from "./services/batch.js";
+import { assertSafeHttpUrl, hostMatches } from "./security/urlGuard.js";
+import {
+  assertValidDownloadDirectory,
+  assertValidDownloadSettings,
+  assertValidFormatOverrides,
+  handleTrustedIpc,
+  openSafeExternalUrl,
+  registerTrustedMainWindow,
+} from "./security/ipcGuard.js";
 import './handlers.js';
 import './transcript/transcriptHandlers.js';
 const registry = createPlatformRegistry();
@@ -75,8 +85,38 @@ const getDesktopBinaries = (): BinaryResolver => ({
 
 // 가비지 컬렉션 방지를 위한 전역 변수
 let mainWindow: BrowserWindow | null = null;
+registerTrustedMainWindow(() => mainWindow, path.join(__dirname, "../../dist/index.html"));
+
+const DEV_CSP = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline' http://localhost:5173",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "frame-ancestors 'none'",
+  "img-src 'self' data: https:",
+  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+  "font-src 'self' data: https://fonts.gstatic.com",
+  "connect-src 'self' http://localhost:5173 ws://localhost:5173 https://api.github.com",
+].join('; ');
+
+let devCspInstalled = false;
 
 function createWindow(): void {
+  if (!app.isPackaged && !devCspInstalled) {
+    devCspInstalled = true;
+    session.defaultSession.webRequest.onHeadersReceived(
+      { urls: ["http://localhost:5173/*", "http://127.0.0.1:5173/*"] },
+      (details, callback) => {
+        callback({
+          responseHeaders: {
+            ...details.responseHeaders,
+            "Content-Security-Policy": [DEV_CSP],
+          },
+        });
+      },
+    );
+  }
+
   mainWindow = new BrowserWindow({
     width: 900,
     height: 670,
@@ -85,15 +125,17 @@ function createWindow(): void {
     autoHideMenuBar: true,
     backgroundColor: "#111827", // 다크모드 배경색
     webPreferences: {
-      preload: path.join(__dirname, "../preload/index.js"),
-      sandbox: false,
+      preload: path.join(__dirname, "../preload/index.cjs"),
+      sandbox: true,
       nodeIntegration: false,
       contextIsolation: true,
     },
   });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    void shell.openExternal(url);
+    void openSafeExternalUrl(url, (safe) => shell.openExternal(safe)).then((allowed) => {
+      if (!allowed) logger.warn("Blocked unsafe external window URL", { url });
+    });
     return { action: "deny" };
   });
 
@@ -101,8 +143,14 @@ function createWindow(): void {
     const currentUrl = mainWindow?.webContents.getURL();
     if (currentUrl && url !== currentUrl) {
       event.preventDefault();
-      void shell.openExternal(url);
+      void openSafeExternalUrl(url, (safe) => shell.openExternal(safe)).then((allowed) => {
+        if (!allowed) logger.warn("Blocked unsafe navigation URL", { url });
+      });
     }
+  });
+
+  mainWindow.on("closed", () => {
+    mainWindow = null;
   });
 
   mainWindow.on("ready-to-show", () => {
@@ -219,19 +267,19 @@ const extractBestThumbnail = (info: YtDlpMetadata): string | null => {
 };
 
 // 1. Get Playlist Info Handler [최종 수정]
-ipcMain.handle("get-playlist-info", async (_event, url: string) => {
+handleTrustedIpc("get-playlist-info", async (_event, url: string) => {
+  const safeUrl = assertSafeHttpUrl(url, "Playlist URL");
   const ytDlpPath = getBinaryPath("yt-dlp");
 
   try {
-    logger.info(`Fetching playlist info for: ${url}`);
+    logger.info(`Fetching playlist info for: ${safeUrl}`);
 
-    const referer = getRefererForUrl(url) ?? "";
+    const referer = getRefererForUrl(safeUrl) ?? "";
 
     // [보완 1] { reject: false } 추가: 일부 영상 다운 불가 에러로 인해 전체 프로세스가 멈추지 않도록 함
     const result = await execa(
       ytDlpPath,
       [
-        url,
         "--flat-playlist",
         "--dump-json",
         "--no-warnings",
@@ -239,10 +287,10 @@ ipcMain.handle("get-playlist-info", async (_event, url: string) => {
         "--ignore-errors",
         "--compat-options",
         "no-youtube-unavailable-videos", // [보완 2] 삭제된 동영상 정보 제외
-        "--compat-options",
-        "no-youtube-unavailable-videos", // [보완 2] 삭제된 동영상 정보 제외
         ...(referer ? ["--add-header", `referer:${referer}`] : []), // 플랫폼별 Referer 추가
-        ...getCommonYtDlpArgs(url), // [추가] 플랫폼별 특화 옵션 적용
+        ...getCommonYtDlpArgs(safeUrl), // [추가] 플랫폼별 특화 옵션 적용
+        "--",
+        safeUrl,
       ],
       { reject: false },
     ); // <-- 중요: 에러가 발생해도 멈추지 않고 결과 반환
@@ -306,16 +354,17 @@ ipcMain.handle("get-playlist-info", async (_event, url: string) => {
   }
 });
 
-ipcMain.handle('get-post-images', async (_event, url: string) => {
-  const adapter = registry.resolve(url);
+handleTrustedIpc('get-post-images', async (_event, url: string) => {
+  const safeUrl = assertSafeHttpUrl(url, 'Post URL');
+  const adapter = registry.resolve(safeUrl);
   if (!adapter || adapter.id === 'generic') throw new Error('Image extraction is not available for this platform.');
   if (adapter?.extractImages) {
-    const images = await adapter.extractImages(url);
+    const images = await adapter.extractImages(safeUrl);
     if (!images.length) throw new Error('No downloadable images were found in this post.');
     return images;
   }
-  if (adapter && adapter.getStrategy(url) !== 'yt-dlp') throw new Error('Image extraction is not available for this platform.');
-  const args = [url, '--dump-single-json', '--no-warnings', '--skip-download', '--ignore-errors', ...(adapter?.getYtDlpArgs?.(url) ?? getCommonYtDlpArgs(url))];
+  if (adapter && adapter.getStrategy(safeUrl) !== 'yt-dlp') throw new Error('Image extraction is not available for this platform.');
+  const args = ['--dump-single-json', '--no-warnings', '--skip-download', '--ignore-errors', ...(adapter?.getYtDlpArgs?.(safeUrl) ?? getCommonYtDlpArgs(safeUrl)), '--', safeUrl];
   const result = await execa(getBinaryPath('yt-dlp'), args, { reject: false });
   if (result.failed && !result.stdout.trim()) throw new Error(result.stderr || 'Could not read images from this post.');
   const metadata = parseLastJsonObjectFromStdout(result.stdout) as YtDlpMetadata;
@@ -324,7 +373,7 @@ ipcMain.handle('get-post-images', async (_event, url: string) => {
   return images.map((image, index) => ({ id: String(index), title: image.title + ' (' + (index + 1) + ')', imageUrl: image.url, thumbnail: image.url, originalUrl: image.url }));
 });
 
-ipcMain.handle('download-images', async (_event, items: Array<{ url: string; title: string }>) => {
+handleTrustedIpc('download-images', async (_event, items: Array<{ url: string; title: string }>) => {
   if (!Array.isArray(items) || !items.length) throw new Error('No images to download.');
   const settings = getStoredDownloadSettings();
   const outputDir = settings.downloadsDirectory || config.paths.downloads;
@@ -333,51 +382,50 @@ ipcMain.handle('download-images', async (_event, items: Array<{ url: string; tit
   return { total: items.length, ...result };
 });
 
-ipcMain.handle('search-videos', async (_event, request: VideoSearchRequest) => searchVideos(request));
-ipcMain.handle('discover-ai-videos', async (_event, request: AiVideoDiscoveryRequest) => discoverAiVideos(request));
+handleTrustedIpc('search-videos', async (_event, request: VideoSearchRequest) => searchVideos(request));
+handleTrustedIpc('discover-ai-videos', async (_event, request: AiVideoDiscoveryRequest) => discoverAiVideos(request));
 
 // 2. Get Video Info Handler [수정됨: SNS 지원 및 에러 방지 강화]
-ipcMain.handle("get-video-info", async (_event, url: string) => {
+handleTrustedIpc("get-video-info", async (_event, url: string) => {
+  const safeUrl = assertSafeHttpUrl(url, "Video URL");
   const ytDlpPath = getBinaryPath("yt-dlp");
 
   try {
-    logger.info(`Fetching video info for: ${url}`);
+    logger.info(`Fetching video info for: ${safeUrl}`);
 
     // Custom adapter check (e.g. Threads)
-    const adapter = registry.resolve(url);
+    const adapter = registry.resolve(safeUrl);
     if (adapter) {
-      const strategy = adapter.getStrategy(url);
+      const strategy = adapter.getStrategy(safeUrl);
       if ((strategy === 'custom-api' || strategy === 'browser') && adapter.extractInfo) {
-        return await adapter.extractInfo(url);
+        return await adapter.extractInfo(safeUrl);
       }
     }
 
-    const referer = getRefererForUrl(url) ?? "";
+    const referer = getRefererForUrl(safeUrl) ?? "";
 
     // 재시도 로직을 위한 함수
     const tryFetch = async (retryCount = 0): Promise<YtDlpMetadata> => {
       const args = [
-        url,
         "--dump-json",
         "--no-warnings",
         "--no-playlist", // 단일 영상 정보만 요청
         "--ignore-errors", // 에러 무시 (삭제된 트윗 등)
         "--compat-options",
         "no-youtube-unavailable-videos",
-        "--compat-options",
-        "no-youtube-unavailable-videos",
         ...(referer ? ["--add-header", `referer:${referer}`] : []), // 플랫폼별 Referer 추가
         // [추가] 플랫폼별 특화 옵션 적용
-        ...getCommonYtDlpArgs(url),
+        ...getCommonYtDlpArgs(safeUrl),
       ];
 
       // Twitter/X의 경우 재시도 시 다른 API 옵션 시도
       if (
-        (url.includes("x.com") || url.includes("twitter.com")) &&
+        hostMatches(safeUrl, ["x.com", "twitter.com"]) &&
         retryCount > 0
       ) {
         args.push("--extractor-args", "twitter:api=graph");
       }
+      args.push("--", safeUrl);
 
       // { reject: false }로 실행 (경고 무시)
       const result = await execa(ytDlpPath, args, { reject: false });
@@ -386,7 +434,7 @@ ipcMain.handle("get-video-info", async (_event, url: string) => {
       if (result.failed && !result.stdout.trim()) {
         // Twitter/X의 경우 404/403 오류 시 재시도
         if (
-          (url.includes("x.com") || url.includes("twitter.com")) &&
+          hostMatches(safeUrl, ["x.com", "twitter.com"]) &&
           retryCount < 2
         ) {
           logger.warn(`Retrying Twitter/X fetch (attempt ${retryCount + 1})`);
@@ -401,7 +449,7 @@ ipcMain.handle("get-video-info", async (_event, url: string) => {
       } catch {
         // Twitter/X의 경우 재시도
         if (
-          (url.includes("x.com") || url.includes("twitter.com")) &&
+          hostMatches(safeUrl, ["x.com", "twitter.com"]) &&
           retryCount < 2
         ) {
           logger.warn(
@@ -440,18 +488,20 @@ ipcMain.handle("get-video-info", async (_event, url: string) => {
   }
 });
 
-ipcMain.handle("get-available-formats", async (_event, url: string): Promise<FormatOption[]> => {
+handleTrustedIpc("get-available-formats", async (_event, url: string): Promise<FormatOption[]> => {
+  const safeUrl = assertSafeHttpUrl(url, "Video URL");
   const ytDlpPath = getBinaryPath('yt-dlp');
-  const referer = getRefererForUrl(url);
+  const referer = getRefererForUrl(safeUrl);
   const result = await execa(
     ytDlpPath,
     [
-      url,
       '-J',
       '--no-warnings',
       '--no-playlist',
       ...(referer ? ['--add-header', `referer:${referer}`] : []),
-      ...getCommonYtDlpArgs(url),
+      ...getCommonYtDlpArgs(safeUrl),
+      '--',
+      safeUrl,
     ],
     { reject: false },
   );
@@ -507,7 +557,7 @@ ipcMain.handle("get-available-formats", async (_event, url: string): Promise<For
 });
 
 // 2. Download Multiple Videos Handler
-ipcMain.handle(
+handleTrustedIpc(
   "download-multiple",
   async (
     event,
@@ -529,7 +579,9 @@ ipcMain.handle(
   ) => {
     const settings = getStoredDownloadSettings();
     const selectedQuality = quality ?? settings.qualityPreferences;
-    const resolvedOverrides = formatOverrides ?? settings.formatOverrides;
+    const resolvedOverrides = formatOverrides !== undefined
+      ? assertValidFormatOverrides(formatOverrides)
+      : settings.formatOverrides;
     const shouldNotifyPerItem = notifyPerItemInBatch ?? settings.notifyPerItemInBatch;
     const outputDir = settings.downloadsDirectory || config.paths.downloads;
     const binaries = getDesktopBinaries();
@@ -585,7 +637,7 @@ ipcMain.handle(
 );
 
 // 3. Download Video Handler (single)
-ipcMain.handle("download-video", async (event, args: DownloadRequest) => {
+handleTrustedIpc("download-video", async (event, args: DownloadRequest) => {
   const settings = getStoredDownloadSettings();
   showDesktopNotification('Download Started', 'Download has started.');
   const response = await runMediaDownload(
@@ -616,7 +668,7 @@ ipcMain.handle("download-video", async (event, args: DownloadRequest) => {
 });
 
 // 4. Read Batch File Handler
-ipcMain.handle("read-batch-file", async () => {
+handleTrustedIpc("read-batch-file", async () => {
   if (!mainWindow) return null;
 
   const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
@@ -631,57 +683,44 @@ ipcMain.handle("read-batch-file", async () => {
 
   try {
     const content = fs.readFileSync(filePaths[0], "utf-8");
-
-    // yt-dlp --batch-file 규칙에 따른 파싱
-    const urls = content
-      .split("\n")
-      .map((line) => line.trim())
-      .filter((line) => {
-        // 빈 줄 제거
-        if (!line) return false;
-        // 주석 제거 (#, ;, ])
-        const firstChar = line.charAt(0);
-        return !["#", ";", "]"].includes(firstChar);
-      });
-
-    return urls;
+    return parseBatchFileContent(content);
   } catch (error: unknown) {
     const errorMessage = getErrorMessage(error);
     logger.error("Batch File Read Error:", { error: errorMessage });
+    if (errorMessage.startsWith("Invalid batch entry")) {
+      throw new Error(errorMessage);
+    }
     throw new Error("Failed to read batch file");
   }
 });
 
 // 5. Open Folder Handler
-ipcMain.handle("open-downloads-folder", async () => {
+handleTrustedIpc("open-downloads-folder", async () => {
   const settings = getStoredDownloadSettings();
   const downloadsPath = settings.downloadsDirectory || config.paths.downloads;
-  await shell.openPath(downloadsPath);
+  const resolved = assertValidDownloadDirectory(downloadsPath);
+  if (!resolved) throw new Error("Download folder is not configured.");
+  await shell.openPath(resolved);
 });
 
 // 6. Download Settings Handlers
-ipcMain.handle("get-download-settings", async () => {
+handleTrustedIpc("get-download-settings", async () => {
   return getStoredDownloadSettings();
 });
 
-ipcMain.handle("set-download-settings", async (_event, settings: DownloadSettings) => {
+handleTrustedIpc("set-download-settings", async (_event, settings: unknown) => {
   const current = getStoredDownloadSettings();
-  const next = {
-    downloadsDirectory: settings.downloadsDirectory ?? current.downloadsDirectory,
-    qualityPreferences: settings.qualityPreferences ?? current.qualityPreferences,
-    formatOverrides: settings.formatOverrides ?? current.formatOverrides,
-    notifyPerItemInBatch: settings.notifyPerItemInBatch ?? current.notifyPerItemInBatch,
-  };
+  const next = assertValidDownloadSettings(settings, current);
   settingsStore.set('downloadSettings', next);
 });
 
-ipcMain.handle("set-download-directory", async (_event, path: string | null) => {
+handleTrustedIpc("set-download-directory", async (_event, targetPath: unknown) => {
   const settings = getStoredDownloadSettings();
-  settings.downloadsDirectory = path;
+  settings.downloadsDirectory = assertValidDownloadDirectory(targetPath);
   settingsStore.set('downloadSettings', settings);
 });
 
-ipcMain.handle("select-download-directory", async () => {
+handleTrustedIpc("select-download-directory", async () => {
   if (!mainWindow) return null;
 
   const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
@@ -701,20 +740,22 @@ ipcMain.handle("select-download-directory", async () => {
   return selectedPath;
 });
 
-ipcMain.handle("get-download-history", async () => {
+handleTrustedIpc("get-download-history", async () => {
   return getHistoryEntries();
 });
 
-ipcMain.handle("clear-download-history", async () => {
+handleTrustedIpc("clear-download-history", async () => {
   clearHistory();
 });
 
-ipcMain.handle("download-single", async (event, args: { url: string; format: 'mp4' | 'mp3'; requestId: string; title?: string; quality?: DownloadQualityPreferences; formatOverrides?: { videoFormatId: string | null; audioFormatId: string | null } }) => {
+handleTrustedIpc("download-single", async (event, args: { url: string; format: 'mp4' | 'mp3'; requestId: string; title?: string; quality?: DownloadQualityPreferences; formatOverrides?: { videoFormatId: string | null; audioFormatId: string | null } }) => {
   const { url, format, requestId, title } = args;
   const settings = getStoredDownloadSettings();
   const downloadsPath = settings.downloadsDirectory || config.paths.downloads;
   const quality = args.quality ?? settings.qualityPreferences;
-  const formatOverrides = args.formatOverrides ?? settings.formatOverrides;
+  const formatOverrides = args.formatOverrides !== undefined
+    ? assertValidFormatOverrides(args.formatOverrides)
+    : settings.formatOverrides;
 
   logger.info(`Starting single download: ${url} (Format: ${format}, RequestId: ${requestId})`);
   showDesktopNotification('Download Started', title || 'Download has started.');

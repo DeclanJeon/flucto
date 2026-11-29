@@ -2,12 +2,12 @@
 
 ## Reviewed implementation, not a universal API
 
-The installed Flucto CLI **1.19.0** help and local implementations of CLI dispatch, videoSearch, mediaInfo, search providers and public web-index fallback were inspected during implementation. No upstream code is bundled. Other versions fail closed until the adapter is reviewed and tests updated. The executable must already be installed.
+The Flucto CLI **>=1.19.0, <2.0.0** contract (CLI dispatch, videoSearch, mediaInfo, search providers and public web-index fallback) is verified by this adapter. No upstream code is bundled. Versions below `1.19.0` or major `2.0.0+` fail closed until the adapter is reviewed and tests updated. The executable must already be installed.
 
 - search: `flucto search QUERY --platform SITE --limit N --json`.
-- Envelope: `platform, query, videos[], sources[], error?`.
-- Candidate fields used: `originalUrl, platform, title, uploader, duration, view_count, searchMethod`. Optional absolute `upload_date` is parsed if present, but is not promised by current search providers.
-- Source fields: `platform, method (native/web-index), count, error?, nativeError?`.
+- Envelope: `status (ok|empty|partial|failed), platform, query, videos[], sources[], error?`.
+- Candidate fields used: `originalUrl, platform, title, uploader, duration, view_count, searchMethod, metrics?` (`instagram`/`tiktok` public-index candidates emit `metrics: { views: null, publishedAt: null }`). Optional absolute `upload_date` is parsed if present, but is not promised by current search providers.
+- Source fields: `platform, method (native/web-index), status (ok|empty|failed), count, error?, nativeError?`.
 - 0 exit can include a site fallback or partial failure; inspect JSON.
 - `--limit` is 1–50 total results per CLI invocation, not per site. The wrapper explicitly fans out individual sites so failures and budgets are visible.
 - Reviewed platform IDs: youtube, twitter, instagram, reddit, threads, tiktok, vimeo, bilibili, dailymotion, nicovideo, ok, vkvideo. Support declaration is not live success.

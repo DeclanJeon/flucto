@@ -228,7 +228,7 @@ flucto search "nature" --platform vkvideo --json
 flucto download "<originalUrl from a search result>" --format mp4 --output-dir ./captures
 ```
 
-`--limit` is a **total** result cap of 1–50 (default 20), not a per-site output quota. Integrated search interleaves source ranks and removes duplicate original URLs. Search does not provision media binaries. JSON contains `platform`, `query`, annotated `videos` (`platform`, `searchMethod`), and `sources` (`platform`, `method`, `count`, `searchUrl`, optional `error` and `nativeError`). Source counts describe fetched results before the integrated cap, so their sum can exceed the displayed total. Single-site responses also include `searchUrl`. Partial failures and successful empty searches exit 0; an entirely failed search includes top-level `error` and exits 4.
+`--limit` is a **total** result cap of 1–50 (default 20), not a per-site output quota. Integrated search interleaves source ranks and removes duplicate original URLs. Search does not provision media binaries. JSON contains `status` (`ok`, `empty`, `partial`, or `failed`), `platform`, `query`, annotated `videos` (`platform`, `searchMethod`, plus `metrics: { views: null, publishedAt: null }` on Instagram/TikTok web-index candidates), and `sources` (`platform`, `method`, `status`, `count`, `searchUrl`, optional `error` and `nativeError`). Source counts describe fetched results before the integrated cap, so their sum can exceed the displayed total. Single-site responses also include `searchUrl`. Partial failures and successful empty searches exit 0; an entirely failed search includes top-level `error` and exits 4.
 
 ### Ask your AI agent — 자연어로 검색·다운로드·MD 저장
 
@@ -253,7 +253,6 @@ flucto discover "AI animation" --platform all --status confirmed
 ```
 
 JSON includes the optional normalized query, candidate classification/evidence, original and canonical URLs, matched queries, available view counts, platform-relative popularity basis, and per-query/source reports. `--limit` caps the entire result set at 1–50 (default 20); `--status` accepts `confirmed`, `likely`, `uncertain`, `not_ai`, or `unavailable`; `--sort` accepts `relevance` or `popularity`. Missing metadata stays unavailable and missing views stay absent. The current Dailymotion search mapping exposes public descriptions for direct creator disclosures; most registered providers do not expose such disclosure metadata in their search results, so search alone may yield no confirmed candidates. This feature does not fetch individual video pages, analyze video/audio, or prove provenance. It does not download candidates.
-[ docs/architecture-extensible-platforms.md#B484]
 
 Only an explicit creator statement identifying the media as AI-generated, or an authoritative platform AI label, can yield `confirmed`. Generic AI hashtags or fragments remain `uncertain` at most; a title or search phrase never counts as evidence. Sources that do not return disclosure metadata are marked `unavailable`, not `not_ai`.
 

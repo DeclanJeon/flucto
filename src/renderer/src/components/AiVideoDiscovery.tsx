@@ -11,6 +11,16 @@ import { VIDEO_SEARCH_PLATFORM_IDS, VIDEO_SEARCH_SITES } from '../../../shared/v
 
 const STATUSES: AiMediaStatus[] = ['confirmed', 'likely', 'uncertain', 'not_ai', 'unavailable'];
 
+const safeExternalHref = (raw?: string): string | undefined => {
+  if (!raw) return undefined;
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.href : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
 export function AiVideoDiscovery({ onAdd, queuedUrls, disabled }: {
   onAdd: (video: VideoInfo) => void;
   queuedUrls: Set<string>;
@@ -112,7 +122,7 @@ export function AiVideoDiscovery({ onAdd, queuedUrls, disabled }: {
           <div className="rounded-lg border border-amber-400/20 bg-amber-400/5 p-3 text-amber-200">
             <p className="mb-2 flex items-center gap-2"><AlertTriangle size={15} />Some query/platform searches failed.</p>
             {failedSources.map((source, index) => <p key={`${source.query}-${source.platform}-${index}`} className="text-xs">
-              {source.platform} · {source.query}: {source.error} · <a className="underline" href={source.searchUrl} target="_blank" rel="noopener noreferrer">source</a>
+              {source.platform} · {source.query}: {source.error}{safeExternalHref(source.searchUrl) && <> · <a className="underline" href={safeExternalHref(source.searchUrl)} target="_blank" rel="noopener noreferrer">source</a></>}
             </p>)}
           </div>
         )}
@@ -139,9 +149,11 @@ export function AiVideoDiscovery({ onAdd, queuedUrls, disabled }: {
                     {' · '}{candidate.view_count === undefined ? 'Views unavailable' : `${candidate.view_count} views`}
                     {' · '}{popularity}</p>
                   <p className="mt-1 break-words text-xs text-gray-500">Matched queries: {candidate.matchedQueries.join(' · ')}</p>
-                  <a href={url} target="_blank" rel="noopener noreferrer" className="mt-1 inline-flex items-center gap-1 break-all text-xs text-blue-300 underline">
-                    Original post <ExternalLink size={12} />
-                  </a>
+                  {safeExternalHref(url) && (
+                    <a href={safeExternalHref(url)} target="_blank" rel="noopener noreferrer" className="mt-1 inline-flex items-center gap-1 break-all text-xs text-blue-300 underline">
+                      Original post <ExternalLink size={12} />
+                    </a>
+                  )}
                   <p className="mt-1 text-xs text-gray-400">Reasons: {candidate.reasonCodes.join(', ')}</p>
                   <p className="mt-1 text-xs text-gray-500">Evidence grade: {candidate.evidenceGrade} · {candidate.classificationMethod}</p>
                   {candidate.evidence.length > 0 ? candidate.evidence.map((item, index) => (

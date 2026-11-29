@@ -86,3 +86,42 @@ test('installed tree contains the complete bundled source file set', (t) => {
   const source = ['SKILL.md', 'references/flucto-contract.md', 'references/search-workflow.md', 'scripts/social_search.py'].sort();
   assert.deepEqual(installed, source);
 });
+
+test('social_search.py runs against current 1.x Flucto version and blocks 2.0.0+', (t) => {
+  const py = spawnSync('python3', ['--version'], { encoding: 'utf8' });
+  if (py.status !== 0) { t.skip('python3 unavailable'); return; }
+  const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-social-skill-run-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const makeStub = (name, version) => {
+    const file = path.join(dir, process.platform === 'win32' ? `${name}.cmd` : name);
+    const payload = JSON.stringify({
+      platform: 'youtube',
+      query: 'cat',
+      videos: [{ id: 'abc123def45', title: 'Cat video', originalUrl: 'https://www.youtube.com/watch?v=abc123def45', platform: 'youtube', searchMethod: 'native', duration: 30, uploader: 'cats' }],
+      sources: [{ platform: 'youtube', method: 'native', count: 1, searchUrl: 'https://www.youtube.com/results?search_query=cat' }],
+    });
+    if (process.platform === 'win32') {
+      fs.writeFileSync(file, `@echo off\r\nif "%1"=="--version" (echo ${version}& exit /b 0)\r\necho ${payload}\r\n`);
+    } else {
+      fs.writeFileSync(file, `#!/bin/sh\nif [ "$1" = "--version" ]; then printf '%s\\n' '${version}'; exit 0; fi\nprintf '%s\\n' '${payload}'\n`);
+      fs.chmodSync(file, 0o755);
+    }
+    return file;
+  };
+
+  const script = path.join(bundled, 'scripts', 'social_search.py');
+  const currentStub = makeStub('flucto-current', pkg.version);
+  const okRun = spawnSync('python3', [script, '--query', 'cat', '--platform', 'youtube', '--executable', currentStub], { encoding: 'utf8', timeout: 10_000 });
+  assert.equal(okRun.status, 0, okRun.stderr || okRun.stdout);
+  const okReport = JSON.parse(okRun.stdout);
+  assert.equal(okReport.status, 'ok');
+  assert.equal(okReport.candidates.length, 1);
+
+  const majorStub = makeStub('flucto-v2', '2.0.0');
+  const blockedRun = spawnSync('python3', [script, '--query', 'cat', '--platform', 'youtube', '--executable', majorStub], { encoding: 'utf8', timeout: 10_000 });
+  assert.equal(blockedRun.status, 2);
+  const blockedReport = JSON.parse(blockedRun.stdout);
+  assert.equal(blockedReport.status, 'blocked');
+});

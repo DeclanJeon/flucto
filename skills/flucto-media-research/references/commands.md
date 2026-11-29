@@ -11,7 +11,7 @@ flucto info "https://www.youtube.com/watch?v=VIDEO_ID" --json
 flucto languages "https://www.youtube.com/watch?v=VIDEO_ID" --json
 ```
 
-실행 전 placeholder가 아닌 실제 검색어/URL로 바꾼다. 지원 검색 사이트는 youtube, twitter(X), instagram, reddit, threads, tiktok, vimeo, bilibili, dailymotion, nicovideo, ok, vkvideo다. `--platform all`은 광범위 검색이 명시된 경우만 사용한다. 검색 결과의 `sources`와 개별 오류, index/native 출처를 보존한다. 실패한 소스를 0건 검색 결과로 바꾸지 않는다.
+실행 전 placeholder가 아닌 실제 검색어/URL로 바꾼다. 지원 검색 사이트는 youtube, twitter(X), instagram, reddit, threads, tiktok, vimeo, bilibili, dailymotion, nicovideo, ok, vkvideo다. `--platform all`은 광범위 검색이 명시된 경우만 사용한다. 검색 JSON에는 최상위 `status`(`ok|empty|partial|failed`), 각 출처 `sources[].status`·`method`·오류, 그리고 Instagram·TikTok 공개 인덱스 후보의 `metrics: { views: null, publishedAt: null }`가 포함된다. 실패한 소스를 0건 검색 결과로 바꾸지 않는다.
 
 제공되는 게시일이 없는 결과는 기간 조건을 검증한 것으로 세지 않는다. 검색 시점은 게시 시점이 아니다. 언어·지역을 CLI가 지원하는 서버 필터라고 지어내지 않는다.
 

@@ -4,6 +4,16 @@ import type { VideoInfo, VideoSearchResponse, VideoSearchScope } from '../../../
 import { VIDEO_SEARCH_PLATFORM_IDS, VIDEO_SEARCH_SITES } from '../../../shared/videoSearchPlatforms';
 
 
+const safeExternalHref = (raw?: string): string | undefined => {
+  if (!raw) return undefined;
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.href : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
 export function VideoSearch({ onAdd, queuedUrls, disabled }: {
   onAdd: (video: VideoInfo) => void;
   queuedUrls: Set<string>;
@@ -78,10 +88,12 @@ export function VideoSearch({ onAdd, queuedUrls, disabled }: {
                         <AlertTriangle size={12} />native unavailable
                       </span>
                     )}
-                    <a href={source.searchUrl} target="_blank" rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 text-blue-400 underline">
-                      {source.method === 'web-index' ? 'index search' : 'site search'}<ExternalLink size={11} />
-                    </a>
+                    {safeExternalHref(source.searchUrl) && (
+                      <a href={safeExternalHref(source.searchUrl)} target="_blank" rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-blue-400 underline">
+                        {source.method === 'web-index' ? 'index search' : 'site search'}<ExternalLink size={11} />
+                      </a>
+                    )}
                   </li>
                 ))}
               </ul>
@@ -98,7 +110,9 @@ export function VideoSearch({ onAdd, queuedUrls, disabled }: {
               return <li key={`${video.platform}:${video.originalUrl}`} className="flex items-center gap-3 rounded-lg bg-black/20 p-2">
                 {video.thumbnail && <img src={video.thumbnail} alt="" loading="lazy" referrerPolicy="no-referrer" className="h-12 w-20 rounded object-cover" />}
                 <div className="min-w-0 flex-1">
-                  <a href={video.originalUrl} target="_blank" rel="noopener noreferrer" className="block truncate text-gray-200 hover:text-blue-300">{video.title}</a>
+                  {safeExternalHref(video.originalUrl)
+                    ? <a href={safeExternalHref(video.originalUrl)} target="_blank" rel="noopener noreferrer" className="block truncate text-gray-200 hover:text-blue-300">{video.title}</a>
+                    : <span className="block truncate text-gray-200">{video.title}</span>}
                   <p className="text-xs text-gray-500 truncate">
                     <span className="mr-1 rounded bg-white/10 px-1 py-0.5 text-gray-300">{VIDEO_SEARCH_SITES[video.platform].name} · {video.searchMethod === 'native' ? 'native' : 'index'}</span>
                     {video.uploader}{video.duration > 0 ? ` · ${Math.floor(video.duration / 60)}:${String(Math.floor(video.duration % 60)).padStart(2, '0')}` : ''}
