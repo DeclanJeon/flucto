@@ -1,7 +1,6 @@
 import Store from 'electron-store';
 import type { DownloadQualityPreferences, TranscriptSettings, UpdateSettings } from '../shared/types.js';
 import {
-  defaultTranscriptSettings,
   getDownloadSettingsDefaults,
   getTranscriptSettingsDefaults,
   getUpdateSettingsDefaults,

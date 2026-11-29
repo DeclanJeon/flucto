@@ -38,6 +38,7 @@ import { detectInstallMode } from '../main/services/platformAssets.js';
 import { execa } from '../main/spawn.js';
 import { resolveCaptionNetworkOptions } from '../main/net/captionNetwork.js';
 import { searchVideos } from '../main/services/videoSearch.js';
+import { searchJson } from './searchJson.js';
 import { discoverAiVideos } from '../main/services/aiVideoDiscovery.js';
 import { buildCraftTaxonomy } from '../main/services/craftTaxonomy.js';
 import { resolveFfprobePath } from '../main/analysis/avCommands.js';
@@ -945,7 +946,7 @@ const dispatch = async (options: CliOptions): Promise<number> => {
         limit: options.limit,
       });
       if (options.json) {
-        writeJson(result);
+        writeJson(searchJson(result));
       } else {
         const sources = result.sources;
         for (const video of result.videos) {

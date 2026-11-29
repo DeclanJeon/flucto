@@ -262,6 +262,28 @@ export interface VideoSearchResponse {
   error?: string;
 }
 
+export type SearchSourceStatus = 'ok' | 'empty' | 'failed';
+export type SearchJsonStatus = 'ok' | 'empty' | 'partial' | 'failed';
+
+export interface SearchCandidateMetrics {
+  views: number | null;
+  publishedAt: string | null;
+}
+
+export interface SearchJsonSource extends VideoSearchSource {
+  status: SearchSourceStatus;
+}
+
+export interface SearchJsonVideo extends VideoSearchVideo {
+  metrics?: SearchCandidateMetrics;
+}
+
+export interface SearchJsonResponse extends Omit<VideoSearchResponse, 'videos' | 'sources'> {
+  status: SearchJsonStatus;
+  sources: SearchJsonSource[];
+  videos: SearchJsonVideo[];
+}
+
 /**
  * Download progress update
  */

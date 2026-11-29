@@ -359,20 +359,46 @@ export function videosFromIndexCandidates(platform: VideoSearchPlatform, candida
   return Array.from(videos.values()).slice(0, Math.max(1, Math.min(limit, MAX_LIMIT)));
 }
 
+const genericSearchWords = new Set(['a', 'the', 'how', 'to', 'for', 'in', 'of', 'with', 'video', 'recipe', 'tutorial', '영상', '레시피', '방법']);
+const indexWords = (text: string) => text.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+const nonSpaceScript = /[\p{Script=Hangul}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]/u;
+
+function wordsMatch(word: string, token: string): boolean {
+  if (token === word) return true;
+  if (/^[a-z]{3,}$/.test(word) && token === `${word}s`) return true;
+  if (/^[a-z]{3,}$/.test(token) && word === `${token}s`) return true;
+  if (/^[a-z]{4,}$/.test(word) && token === `${word}es`) return true;
+  if (/^[a-z]{4,}$/.test(token) && word === `${token}es`) return true;
+  if (nonSpaceScript.test(word) && word.length >= 2 && token.includes(word)) return true;
+  return false;
+}
+
+function hasTopicalTitle(video: { title: string; uploader?: string }, query: string): boolean {
+  const words = indexWords(query);
+  if (words.length === 0) return true;
+  const topical = words.filter(word => !genericSearchWords.has(word));
+  const candidateWords = indexWords(`${video.title} ${video.uploader ?? ''}`);
+  return (topical.length ? topical : words).some(word =>
+    candidateWords.some(token => wordsMatch(word, token)));
+}
+
 export async function searchWebIndex(platform: VideoSearchPlatform, query: string, limit: number, deps: WebIndexDeps = {}): Promise<VideoSearchProviderResult> {
   const site = VIDEO_SEARCH_SITES[platform];
   const trimmed = query.trim();
   const boundedLimit = Math.max(1, Math.min(Math.trunc(limit) || 1, MAX_LIMIT));
-  const scoped = site.hosts.map(host => `site:${host}`).join(' OR ');
-  const scopedQuery = `${site.hosts.length > 1 ? `(${scoped})` : scoped} ${trimmed}`;
+  const social = platform === 'instagram' || platform === 'tiktok';
+  const scopes = platform === 'instagram' ? ['instagram.com/reel/'] : site.hosts;
+  const singleQuery = `site:${scopes[0]} ${trimmed}`;
+  const scoped = scopes.map(host => `site:${host}`).join(' OR ');
+  const scopedQuery = `${scopes.length > 1 ? `(${scoped})` : scoped} ${trimmed}`;
   // Google is the primary index; DuckDuckGo's video endpoint and Bing Videos
   // are legitimate fallbacks when Google challenges or is unreachable. All are
   // queried anonymously. Bing ignores `site:` OR-chains and DDG handles them
   // inconsistently, so non-Google engines search the primary host only.
   const engines: IndexEngine[] = [
     { name: 'Google', kind: 'google', url: `https://www.google.com/search?q=${encodeURIComponent(scopedQuery)}&tbm=vid` },
-    { name: 'DuckDuckGo', kind: 'ddg', url: `https://duckduckgo.com/?q=${encodeURIComponent(`site:${site.hosts[0]} ${trimmed}`)}&ia=videos` },
-    { name: 'Bing', kind: 'bing', url: `https://www.bing.com/videos/search?q=${encodeURIComponent(`site:${site.hosts[0]} ${trimmed}`)}` },
+    { name: 'DuckDuckGo', kind: 'ddg', url: `https://duckduckgo.com/?q=${encodeURIComponent(singleQuery)}&ia=videos` },
+    { name: 'Bing', kind: 'bing', url: `https://www.bing.com/videos/search?q=${encodeURIComponent(singleQuery)}` },
   ];
   if (!trimmed) return { videos: [], method: 'web-index', searchUrl: engines[0].url };
 
@@ -381,14 +407,21 @@ export async function searchWebIndex(platform: VideoSearchPlatform, query: strin
   for (const engine of engines) {
     let run: IndexPageRun;
     try {
-      run = deps.runPage ? await deps.runPage(engine.url) : await scrapeIndexPage(engine, site, `site:${site.hosts[0]} ${trimmed}`);
+      run = deps.runPage ? await deps.runPage(engine.url) : await scrapeIndexPage(engine, site, singleQuery);
     } catch (error: unknown) {
       failures.push(`${engine.name}: ${error instanceof Error ? error.message : String(error)}`);
       continue;
     }
     if (run.state === 'none' && run.servedPage) servedUrl = engine.url;
     if (run.state === 'results') {
-      const videos = videosFromIndexCandidates(platform, run.candidates, boundedLimit);
+      const scopedVideos = videosFromIndexCandidates(platform, run.candidates, social ? MAX_LIMIT : boundedLimit);
+      const videos = social
+        ? scopedVideos.filter(video => hasTopicalTitle(video, trimmed)).slice(0, boundedLimit)
+        : scopedVideos;
+      if (social && scopedVideos.length > 0 && videos.length === 0) {
+        servedUrl ??= engine.url;
+        continue;
+      }
       if (videos.length > 0) {
         return { videos, method: 'web-index', searchUrl: engine.url };
       }
