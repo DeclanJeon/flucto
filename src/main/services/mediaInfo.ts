@@ -3,6 +3,7 @@ import { execa } from '../spawn.js';
 import { getCommonYtDlpArgs, getRefererForUrl, parseJsonLines, parseLastJsonObjectFromStdout, type YtDlpMetadata } from '../media/ytDlp.js';
 import { createPlatformRegistry } from '../platforms/index.js';
 import type { BinaryResolver } from './binaryResolver.js';
+import { hostMatches } from '../security/urlGuard.js';
 
 const registry = createPlatformRegistry();
 
@@ -75,14 +76,14 @@ export const getMediaInfo = async (url: string, binaries: BinaryResolver): Promi
       ...getCommonYtDlpArgs(url),
     ];
 
-    if ((url.includes('x.com') || url.includes('twitter.com')) && retryCount > 0) {
+    if (hostMatches(url, ['x.com', 'twitter.com']) && retryCount > 0) {
       args.push('--extractor-args', 'twitter:api=graph');
     }
 
     const result = await execa(binaries.ytDlpPath, args, { reject: false });
 
     if (result.failed && !result.stdout.trim()) {
-      if ((url.includes('x.com') || url.includes('twitter.com')) && retryCount < 2) {
+      if (hostMatches(url, ['x.com', 'twitter.com']) && retryCount < 2) {
         await new Promise((resolve) => setTimeout(resolve, 1000 * (retryCount + 1)));
         return tryFetch(retryCount + 1);
       }
@@ -92,7 +93,7 @@ export const getMediaInfo = async (url: string, binaries: BinaryResolver): Promi
     try {
       return parseLastJsonObjectFromStdout(result.stdout);
     } catch {
-      if ((url.includes('x.com') || url.includes('twitter.com')) && retryCount < 2) {
+      if (hostMatches(url, ['x.com', 'twitter.com']) && retryCount < 2) {
         await new Promise((resolve) => setTimeout(resolve, 1000 * (retryCount + 1)));
         return tryFetch(retryCount + 1);
       }

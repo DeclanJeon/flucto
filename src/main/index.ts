@@ -19,6 +19,7 @@ import { checkAndRefreshBinaries } from './services/binaryRefresh.js';
 import type { BinaryResolver } from './services/binaryResolver.js';
 import { searchVideos } from './services/videoSearch.js';
 import { discoverAiVideos } from "./services/aiVideoDiscovery.js";
+import { hostMatches } from "./security/urlGuard.js";
 import './handlers.js';
 import './transcript/transcriptHandlers.js';
 const registry = createPlatformRegistry();
@@ -373,7 +374,7 @@ ipcMain.handle("get-video-info", async (_event, url: string) => {
 
       // Twitter/X의 경우 재시도 시 다른 API 옵션 시도
       if (
-        (url.includes("x.com") || url.includes("twitter.com")) &&
+        hostMatches(url, ["x.com", "twitter.com"]) &&
         retryCount > 0
       ) {
         args.push("--extractor-args", "twitter:api=graph");
@@ -386,7 +387,7 @@ ipcMain.handle("get-video-info", async (_event, url: string) => {
       if (result.failed && !result.stdout.trim()) {
         // Twitter/X의 경우 404/403 오류 시 재시도
         if (
-          (url.includes("x.com") || url.includes("twitter.com")) &&
+          hostMatches(url, ["x.com", "twitter.com"]) &&
           retryCount < 2
         ) {
           logger.warn(`Retrying Twitter/X fetch (attempt ${retryCount + 1})`);
@@ -401,7 +402,7 @@ ipcMain.handle("get-video-info", async (_event, url: string) => {
       } catch {
         // Twitter/X의 경우 재시도
         if (
-          (url.includes("x.com") || url.includes("twitter.com")) &&
+          hostMatches(url, ["x.com", "twitter.com"]) &&
           retryCount < 2
         ) {
           logger.warn(

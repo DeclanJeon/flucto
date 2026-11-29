@@ -8,6 +8,7 @@ import { createPlatformRegistry } from '../platforms/index.js';
 import type { BinaryResolver } from './binaryResolver.js';
 import { defaultQualityPreferences } from './settingsDefaults.js';
 import { getCaptionNetworkArgs, type CaptionNetworkOptions } from '../net/captionNetwork.js';
+import { hostMatches } from '../security/urlGuard.js';
 
 const registry = createPlatformRegistry();
 
@@ -38,7 +39,7 @@ export interface MediaDownloadResult extends DownloadResponse {
 
 const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-export const isInstagramUrl = (url: string): boolean => url.includes('instagram.com');
+export const isInstagramUrl = (url: string): boolean => hostMatches(url, ['instagram.com']);
 
 export const getVideoFormatSelector = (preset: DownloadQualityPreferences['video']): string => {
   const constrainedSelector = (height: number): string => {
@@ -195,7 +196,7 @@ export const runMediaDownload = async (
 
   const tryDownload = async (retryCount = 0): Promise<void> => {
     const args = buildDownloadArgs(options, deps.binaries);
-    if ((options.url.includes('x.com') || options.url.includes('twitter.com')) && retryCount > 0) {
+    if (hostMatches(options.url, ['x.com', 'twitter.com']) && retryCount > 0) {
       args.push('--extractor-args', 'twitter:api=graph');
     }
 
@@ -225,7 +226,7 @@ export const runMediaDownload = async (
       const result = await subprocess;
       finalFilePath = parseFinalFilePath(result.stdout) ?? undefined;
     } catch (error: unknown) {
-      if ((options.url.includes('x.com') || options.url.includes('twitter.com')) && retryCount < 2) {
+      if (hostMatches(options.url, ['x.com', 'twitter.com']) && retryCount < 2) {
         await sleep(1000 * (retryCount + 1));
         return tryDownload(retryCount + 1);
       }

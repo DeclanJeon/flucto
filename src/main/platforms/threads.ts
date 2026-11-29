@@ -3,6 +3,7 @@ import path from 'path';
 import type { VideoInfo, DownloadResponse, PostImageInfo } from '../../shared/types.js';
 import type { PlatformAdapter, DownloadOptions, ProgressCallback, BatchResult } from './types.js';
 import { PlatformError } from './errors.js';
+import { hostMatches } from '../security/urlGuard.js';
 import { withAnonymousPage } from '../search/webIndexSearch.js';
 
 // ---------------------------------------------------------------------------
@@ -200,7 +201,7 @@ export function createThreadsAdapter(): PlatformAdapter {
     name: 'Threads',
     priority: 10,
 
-    matchUrl: (url: string) => url.includes('threads.com') || url.includes('threads.net'),
+    matchUrl: (url: string) => hostMatches(url, ['threads.com', 'threads.net']),
 
     getStrategy: () => 'custom-api',
 
