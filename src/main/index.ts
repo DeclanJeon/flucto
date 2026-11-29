@@ -1,4 +1,5 @@
 import { app, BrowserWindow, shell, dialog, Notification, session } from "electron";
+import { randomUUID } from "crypto";
 import path from "path";
 import fs from "fs";
 import { fileURLToPath } from "url";
@@ -7,20 +8,29 @@ import { getBinaryPath, checkSystemHealth } from "./utils.js";
 import { logger } from "./logger.js";
 import { config } from "./config.js";
 import { initializeAutoUpdater } from "./updater.js";
-import type { AiVideoDiscoveryRequest, DownloadRequest, DownloadQualityPreferences, FormatOption, VideoSearchRequest } from "../shared/types.js";
+import type {
+  AiVideoDiscoveryRequest,
+  BatchDownloadItemResult,
+  BatchDownloadSummary,
+  DownloadRequest,
+  DownloadQualityPreferences,
+  FormatOption,
+  VideoSearchRequest,
+} from "../shared/types.js";
 import { settingsStore, getStoredDownloadSettings } from './store.js';
 import { appendHistoryEntry, clearHistory, getHistoryEntries } from './historyStore.js';
 import { getCommonYtDlpArgs, getRefererForUrl, parseLastJsonObjectFromStdout } from './media/ytDlp.js';
 import { createPlatformRegistry } from './platforms/index.js';
 import { runMediaDownload, downloadImageUrls } from './services/mediaDownload.js';
-import { extractPostImages } from './services/mediaInfo.js';
+import { extractPostImages, getAvailableFormats, getMediaInfo } from './services/mediaInfo.js';
+import { downloadTaskRegistry } from './services/downloadTaskRegistry.js';
 import { setupUtilities, versionFor } from './services/binaryInstaller.js';
 import { checkAndRefreshBinaries } from './services/binaryRefresh.js';
 import type { BinaryResolver } from './services/binaryResolver.js';
 import { searchVideos } from './services/videoSearch.js';
 import { discoverAiVideos } from "./services/aiVideoDiscovery.js";
-import { parseBatchFileContent } from "./services/batch.js";
-import { assertSafeHttpUrl, hostMatches } from "./security/urlGuard.js";
+import { parseBatchFileContent, runWithConcurrency } from "./services/batch.js";
+import { assertSafeHttpUrl } from "./security/urlGuard.js";
 import {
   assertValidDownloadDirectory,
   assertValidDownloadSettings,
@@ -28,6 +38,7 @@ import {
   handleTrustedIpc,
   openSafeExternalUrl,
   registerTrustedMainWindow,
+  safeSend,
 } from "./security/ipcGuard.js";
 import './handlers.js';
 import './transcript/transcriptHandlers.js';
@@ -60,12 +71,6 @@ const toMetadata = (value: unknown): YtDlpMetadata | null => {
 
 const getErrorMessage = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
-
-const sleep = (ms: number): Promise<void> => {
-  const { promise, resolve } = Promise.withResolvers<void>();
-  setTimeout(resolve, ms);
-  return promise;
-};
 
 
 const showDesktopNotification = (title: string, body: string): void => {
@@ -377,7 +382,32 @@ handleTrustedIpc('download-images', async (_event, items: Array<{ url: string; t
   if (!Array.isArray(items) || !items.length) throw new Error('No images to download.');
   const settings = getStoredDownloadSettings();
   const outputDir = settings.downloadsDirectory || config.paths.downloads;
+  const titleByUrl = new Map(items.map((item) => [item.url, item.title]));
   const result = await downloadImageUrls(items.map((item) => item.url), outputDir, items[0]?.title || 'Post image');
+  const now = Date.now();
+  for (const item of result.succeeded) {
+    appendHistoryEntry({
+      id: randomUUID(),
+      url: item.url,
+      title: titleByUrl.get(item.url) || path.basename(item.filePath),
+      timestamp: now,
+      status: 'success',
+      filePath: item.filePath,
+      format: 'images',
+    });
+  }
+  for (const item of result.failed) {
+    appendHistoryEntry({
+      id: randomUUID(),
+      url: item.url,
+      title: titleByUrl.get(item.url) || item.url,
+      timestamp: now,
+      status: 'error',
+      filePath: null,
+      errorMessage: item.message,
+      format: 'images',
+    });
+  }
   if (!result.succeeded.length) throw new Error(result.failed.map((item) => item.message).join('; ') || 'No images were downloaded.');
   return { total: items.length, ...result };
 });
@@ -385,102 +415,12 @@ handleTrustedIpc('download-images', async (_event, items: Array<{ url: string; t
 handleTrustedIpc('search-videos', async (_event, request: VideoSearchRequest) => searchVideos(request));
 handleTrustedIpc('discover-ai-videos', async (_event, request: AiVideoDiscoveryRequest) => discoverAiVideos(request));
 
-// 2. Get Video Info Handler [수정됨: SNS 지원 및 에러 방지 강화]
+// 2. Get Video Info Handler (delegated to shared mediaInfo service)
 handleTrustedIpc("get-video-info", async (_event, url: string) => {
   const safeUrl = assertSafeHttpUrl(url, "Video URL");
-  const ytDlpPath = getBinaryPath("yt-dlp");
-
   try {
     logger.info(`Fetching video info for: ${safeUrl}`);
-
-    // Custom adapter check (e.g. Threads)
-    const adapter = registry.resolve(safeUrl);
-    if (adapter) {
-      const strategy = adapter.getStrategy(safeUrl);
-      if ((strategy === 'custom-api' || strategy === 'browser') && adapter.extractInfo) {
-        return await adapter.extractInfo(safeUrl);
-      }
-    }
-
-    const referer = getRefererForUrl(safeUrl) ?? "";
-
-    // 재시도 로직을 위한 함수
-    const tryFetch = async (retryCount = 0): Promise<YtDlpMetadata> => {
-      const args = [
-        "--dump-json",
-        "--no-warnings",
-        "--no-playlist", // 단일 영상 정보만 요청
-        "--ignore-errors", // 에러 무시 (삭제된 트윗 등)
-        "--compat-options",
-        "no-youtube-unavailable-videos",
-        ...(referer ? ["--add-header", `referer:${referer}`] : []), // 플랫폼별 Referer 추가
-        // [추가] 플랫폼별 특화 옵션 적용
-        ...getCommonYtDlpArgs(safeUrl),
-      ];
-
-      // Twitter/X의 경우 재시도 시 다른 API 옵션 시도
-      if (
-        hostMatches(safeUrl, ["x.com", "twitter.com"]) &&
-        retryCount > 0
-      ) {
-        args.push("--extractor-args", "twitter:api=graph");
-      }
-      args.push("--", safeUrl);
-
-      // { reject: false }로 실행 (경고 무시)
-      const result = await execa(ytDlpPath, args, { reject: false });
-
-      // 결과값이 아예 없으면 에러
-      if (result.failed && !result.stdout.trim()) {
-        // Twitter/X의 경우 404/403 오류 시 재시도
-        if (
-          hostMatches(safeUrl, ["x.com", "twitter.com"]) &&
-          retryCount < 2
-        ) {
-          logger.warn(`Retrying Twitter/X fetch (attempt ${retryCount + 1})`);
-          await sleep(1000 * (retryCount + 1)); // 지수 백오프
-          return tryFetch(retryCount + 1);
-        }
-        throw new Error(result.stderr || "No output from yt-dlp");
-      }
-
-      try {
-        return parseLastJsonObjectFromStdout(result.stdout);
-      } catch {
-        // Twitter/X의 경우 재시도
-        if (
-          hostMatches(safeUrl, ["x.com", "twitter.com"]) &&
-          retryCount < 2
-        ) {
-          logger.warn(
-            `Retrying Twitter/X fetch due to parse error (attempt ${retryCount + 1})`,
-          );
-          await sleep(1000 * (retryCount + 1)); // 지수 백오프
-          return tryFetch(retryCount + 1);
-        }
-        throw new Error("Could not parse video metadata from yt-dlp output");
-      }
-    };
-
-    const info = await tryFetch();
-
-    // SNS별 메타데이터 필드 정규화
-    return {
-      id: toStringValue(info.id) ?? "",
-      title:
-        toStringValue(info.title) ||
-        toStringValue(info.description)?.slice(0, 50) ||
-        "Untitled Media", // 트위터/인스타는 제목이 없을 수 있음
-      // [수정] 썸네일 추출 로직 강화
-      thumbnail: extractBestThumbnail(info),
-      duration: toNumberValue(info.duration),
-      uploader:
-        toStringValue(info.uploader) ??
-        toStringValue(info.uploader_id) ??
-        "Unknown",
-      view_count:
-        toNumberValue(info.view_count) || toNumberValue(info.like_count), // 뷰 카운트 없으면 좋아요 수로 대체
-    };
+    return await getMediaInfo(safeUrl, getDesktopBinaries());
   } catch (error: unknown) {
     const errorMessage = getErrorMessage(error);
     logger.error("Get Info Error:", { url, error: errorMessage });
@@ -490,73 +430,17 @@ handleTrustedIpc("get-video-info", async (_event, url: string) => {
 
 handleTrustedIpc("get-available-formats", async (_event, url: string): Promise<FormatOption[]> => {
   const safeUrl = assertSafeHttpUrl(url, "Video URL");
-  const ytDlpPath = getBinaryPath('yt-dlp');
-  const referer = getRefererForUrl(safeUrl);
-  const result = await execa(
-    ytDlpPath,
-    [
-      '-J',
-      '--no-warnings',
-      '--no-playlist',
-      ...(referer ? ['--add-header', `referer:${referer}`] : []),
-      ...getCommonYtDlpArgs(safeUrl),
-      '--',
-      safeUrl,
-    ],
-    { reject: false },
-  );
-
-  if (result.failed && !result.stdout.trim()) {
-    throw new Error(result.stderr || 'Failed to fetch available formats');
-  }
-
-  const parsed = parseLastJsonObjectFromStdout(result.stdout);
-
-  if (!parsed || typeof parsed !== 'object') {
-    return [];
-  }
-
-  const root = parsed as Record<string, unknown>;
-  if (!Array.isArray(root.formats)) {
-    return [];
-  }
-
-  const formats: FormatOption[] = [];
-  for (const raw of root.formats) {
-    if (!raw || typeof raw !== 'object') {
-      continue;
-    }
-    const format = raw as Record<string, unknown>;
-    const formatId = typeof format.format_id === 'string' ? format.format_id : null;
-    if (!formatId) {
-      continue;
-    }
-
-    formats.push({
-      formatId,
-      ext: typeof format.ext === 'string' ? format.ext : undefined,
-      resolution: typeof format.resolution === 'string' ? format.resolution : undefined,
-      width: typeof format.width === 'number' ? format.width : undefined,
-      height: typeof format.height === 'number' ? format.height : undefined,
-      fps: typeof format.fps === 'number' ? format.fps : undefined,
-      vcodec: typeof format.vcodec === 'string' ? format.vcodec : undefined,
-      acodec: typeof format.acodec === 'string' ? format.acodec : undefined,
-      abrKbps: typeof format.abr === 'number' ? format.abr : undefined,
-      tbrKbps: typeof format.tbr === 'number' ? format.tbr : undefined,
-      filesizeBytes: typeof format.filesize === 'number' ? format.filesize : undefined,
-      filesizeApproxBytes: typeof format.filesize_approx === 'number' ? format.filesize_approx : undefined,
-      note: typeof format.format_note === 'string'
-        ? format.format_note
-        : typeof format.format === 'string'
-          ? format.format
-          : undefined,
-    });
-  }
-
-  return formats;
+  return getAvailableFormats(safeUrl, getDesktopBinaries());
 });
 
-// 2. Download Multiple Videos Handler
+const DESKTOP_BATCH_CONCURRENCY = 3;
+
+handleTrustedIpc("cancel-download", (_event, requestId?: unknown) => {
+  const target = typeof requestId === 'string' && requestId.trim() ? requestId.trim() : undefined;
+  return { cancelledIds: downloadTaskRegistry.cancel(target) };
+});
+
+// 2. Download Multiple Videos Handler (bounded concurrency + cancellation + structured summary)
 handleTrustedIpc(
   "download-multiple",
   async (
@@ -576,7 +460,7 @@ handleTrustedIpc(
       formatOverrides?: { videoFormatId: string | null; audioFormatId: string | null };
       notifyPerItemInBatch?: boolean;
     },
-  ) => {
+  ): Promise<BatchDownloadSummary> => {
     const settings = getStoredDownloadSettings();
     const selectedQuality = quality ?? settings.qualityPreferences;
     const resolvedOverrides = formatOverrides !== undefined
@@ -585,86 +469,164 @@ handleTrustedIpc(
     const shouldNotifyPerItem = notifyPerItemInBatch ?? settings.notifyPerItemInBatch;
     const outputDir = settings.downloadsDirectory || config.paths.downloads;
     const binaries = getDesktopBinaries();
+    const batchId = `batch-${Date.now()}-${randomUUID().slice(0, 8)}`;
+    const batchController = downloadTaskRegistry.register(batchId);
 
     showDesktopNotification('Batch Download Started', `${urls.length} media item(s) started.`);
 
-    const downloadPromises = urls.map(async (url, index) => {
-      const requestId = `batch-${Date.now()}-${index}`;
-      const mediaTitle = titles?.[index] ?? url;
-      try {
-        const response = await runMediaDownload(
-          { url, format, outputDir, quality: selectedQuality, formatOverrides: resolvedOverrides, requestId, title: mediaTitle },
-          { binaries, onProgress: (progress) => event.sender.send('download-progress', progress) },
-        );
-        appendHistoryEntry({
-          id: requestId,
-          url,
-          title: mediaTitle,
-          timestamp: Date.now(),
-          status: response.success ? 'success' : 'error',
-          filePath: response.filePath ?? null,
-          errorMessage: response.success ? undefined : response.message,
-          format,
-        });
-        if (!response.success) logger.error(`Download Error for ${url}:`, { error: response.message });
-        if (shouldNotifyPerItem) {
-          showDesktopNotification(
-            response.success ? 'Download Complete' : 'Download Failed',
-            response.success ? mediaTitle : `${mediaTitle}: ${response.message}`,
-          );
-        }
-      } catch (error: unknown) {
-        const errorMessage = getErrorMessage(error);
-        logger.error(`Download Error for ${url}:`, { error: errorMessage });
-        appendHistoryEntry({
-          id: requestId,
-          url,
-          title: mediaTitle,
-          timestamp: Date.now(),
-          status: 'error',
-          filePath: null,
-          errorMessage,
-          format,
-        });
-        event.sender.send('download-progress', { requestId, url, status: 'error', progress: 0, error: errorMessage, title: mediaTitle });
-        if (shouldNotifyPerItem) showDesktopNotification('Download Failed', `${mediaTitle}: ${errorMessage}`);
-      }
-    });
+    const items = urls.map((url, index) => ({
+      url,
+      index,
+      requestId: `${batchId}-${index}`,
+      mediaTitle: titles?.[index] ?? url,
+    }));
 
-    await Promise.all(downloadPromises);
-    showDesktopNotification('Batch Download Finished', `${urls.length} media item(s) processed.`);
+    try {
+      const results: BatchDownloadItemResult[] = await runWithConcurrency(
+        items,
+        DESKTOP_BATCH_CONCURRENCY,
+        async ({ url, requestId, mediaTitle }): Promise<BatchDownloadItemResult> => {
+          if (batchController.signal.aborted) {
+            safeSend(event.sender, 'download-progress', {
+              requestId,
+              url,
+              status: 'cancelled',
+              progress: 0,
+              error: 'Download cancelled.',
+              title: mediaTitle,
+            });
+            return { url, requestId, success: false, cancelled: true, message: 'Download cancelled.' };
+          }
+          const itemController = downloadTaskRegistry.register(requestId, batchId);
+          const onBatchAbort = () => itemController.abort();
+          batchController.signal.addEventListener('abort', onBatchAbort, { once: true });
+          try {
+            const response = await runMediaDownload(
+              {
+                url,
+                format,
+                outputDir,
+                quality: selectedQuality,
+                formatOverrides: resolvedOverrides,
+                requestId,
+                title: mediaTitle,
+                signal: itemController.signal,
+              },
+              {
+                binaries,
+                onProgress: (progress) => { safeSend(event.sender, 'download-progress', progress); },
+              },
+            );
+            if (!response.cancelled) {
+              appendHistoryEntry({
+                id: requestId,
+                url,
+                title: mediaTitle,
+                timestamp: Date.now(),
+                status: response.success ? 'success' : 'error',
+                filePath: response.filePath ?? null,
+                errorMessage: response.success ? undefined : response.message,
+                format,
+              });
+              if (!response.success) logger.error(`Download Error for ${url}:`, { error: response.message });
+              if (shouldNotifyPerItem) {
+                showDesktopNotification(
+                  response.success ? 'Download Complete' : 'Download Failed',
+                  response.success ? mediaTitle : `${mediaTitle}: ${response.message}`,
+                );
+              }
+            }
+            return {
+              url,
+              requestId,
+              success: response.success,
+              cancelled: response.cancelled,
+              filePath: response.filePath,
+              message: response.message,
+            };
+          } catch (error: unknown) {
+            const errorMessage = getErrorMessage(error);
+            logger.error(`Download Error for ${url}:`, { error: errorMessage });
+            appendHistoryEntry({
+              id: requestId,
+              url,
+              title: mediaTitle,
+              timestamp: Date.now(),
+              status: 'error',
+              filePath: null,
+              errorMessage,
+              format,
+            });
+            safeSend(event.sender, 'download-progress', {
+              requestId,
+              url,
+              status: 'error',
+              progress: 0,
+              error: errorMessage,
+              title: mediaTitle,
+            });
+            if (shouldNotifyPerItem) showDesktopNotification('Download Failed', `${mediaTitle}: ${errorMessage}`);
+            return { url, requestId, success: false, message: errorMessage };
+          } finally {
+            batchController.signal.removeEventListener('abort', onBatchAbort);
+            downloadTaskRegistry.complete(requestId);
+          }
+        },
+      );
+
+      const succeeded = results.filter((r) => r.success).length;
+      const cancelled = results.filter((r) => r.cancelled).length;
+      const failed = results.length - succeeded - cancelled;
+      showDesktopNotification(
+        cancelled > 0 ? 'Batch Download Cancelled' : 'Batch Download Finished',
+        `${succeeded}/${results.length} succeeded${failed > 0 ? `, ${failed} failed` : ''}${cancelled > 0 ? `, ${cancelled} cancelled` : ''}.`,
+      );
+      return { total: results.length, succeeded, failed, cancelled, results };
+    } finally {
+      downloadTaskRegistry.complete(batchId);
+    }
   },
 );
 
 // 3. Download Video Handler (single)
 handleTrustedIpc("download-video", async (event, args: DownloadRequest) => {
   const settings = getStoredDownloadSettings();
+  const requestId = args.requestId || randomUUID();
+  const controller = downloadTaskRegistry.register(requestId);
   showDesktopNotification('Download Started', 'Download has started.');
-  const response = await runMediaDownload(
-    {
-      url: args.url,
-      format: args.format,
-      outputDir: settings.downloadsDirectory || config.paths.downloads,
-      quality: args.quality ?? settings.qualityPreferences,
-      title: args.title,
-    },
-    { binaries: getDesktopBinaries(), onProgress: (progress) => event.sender.send('download-progress', progress) },
-  );
-  appendHistoryEntry({
-    id: response.requestId,
-    url: args.url,
-    title: args.title ?? 'Downloaded Media',
-    timestamp: Date.now(),
-    status: response.success ? 'success' : 'error',
-    filePath: response.filePath ?? null,
-    errorMessage: response.success ? undefined : response.message,
-    format: args.format,
-  });
-  if (!response.success) {
-    logger.error('Download Error:', { error: response.message });
-    showDesktopNotification('Download Failed', response.message);
+  try {
+    const response = await runMediaDownload(
+      {
+        url: args.url,
+        format: args.format,
+        outputDir: settings.downloadsDirectory || config.paths.downloads,
+        quality: args.quality ?? settings.qualityPreferences,
+        title: args.title,
+        requestId,
+        signal: controller.signal,
+      },
+      { binaries: getDesktopBinaries(), onProgress: (progress) => { safeSend(event.sender, 'download-progress', progress); } },
+    );
+    if (!response.cancelled) {
+      appendHistoryEntry({
+        id: response.requestId,
+        url: args.url,
+        title: args.title ?? 'Downloaded Media',
+        timestamp: Date.now(),
+        status: response.success ? 'success' : 'error',
+        filePath: response.filePath ?? null,
+        errorMessage: response.success ? undefined : response.message,
+        format: args.format,
+      });
+      if (!response.success) {
+        logger.error('Download Error:', { error: response.message });
+        showDesktopNotification('Download Failed', response.message);
+      }
+    }
+    return response;
+  } finally {
+    downloadTaskRegistry.complete(requestId);
   }
-  return response;
 });
 
 // 4. Read Batch File Handler
@@ -756,45 +718,58 @@ handleTrustedIpc("download-single", async (event, args: { url: string; format: '
   const formatOverrides = args.formatOverrides !== undefined
     ? assertValidFormatOverrides(args.formatOverrides)
     : settings.formatOverrides;
+  const controller = downloadTaskRegistry.register(requestId);
 
   logger.info(`Starting single download: ${url} (Format: ${format}, RequestId: ${requestId})`);
   showDesktopNotification('Download Started', title || 'Download has started.');
 
-  const response = await runMediaDownload(
-    {
-      url,
-      format,
-      outputDir: downloadsPath,
-      quality,
-      formatOverrides,
-      requestId,
-      title,
-    },
-    {
-      binaries: getDesktopBinaries(),
-      onProgress: (progress) => {
-        event.sender.send("download-progress", progress);
+  try {
+    const response = await runMediaDownload(
+      {
+        url,
+        format,
+        outputDir: downloadsPath,
+        quality,
+        formatOverrides,
+        requestId,
+        title,
+        signal: controller.signal,
       },
-    },
-  );
+      {
+        binaries: getDesktopBinaries(),
+        onProgress: (progress) => {
+          safeSend(event.sender, "download-progress", progress);
+        },
+      },
+    );
 
-  appendHistoryEntry({
-    id: requestId,
-    url,
-    title: title || (response.success ? "Downloaded Media" : "Failed Download"),
-    timestamp: Date.now(),
-    status: response.success ? "success" : "error",
-    filePath: response.filePath ?? null,
-    errorMessage: response.success ? undefined : response.message,
-    format,
-  });
+    if (!response.cancelled) {
+      appendHistoryEntry({
+        id: requestId,
+        url,
+        title: title || (response.success ? "Downloaded Media" : "Failed Download"),
+        timestamp: Date.now(),
+        status: response.success ? "success" : "error",
+        filePath: response.filePath ?? null,
+        errorMessage: response.success ? undefined : response.message,
+        format,
+      });
 
-  if (response.success) {
-    showDesktopNotification('Download Complete', title || 'Your media has been downloaded successfully.');
-  } else {
-    logger.error("Download Single Error:", { error: response.message });
-    showDesktopNotification('Download Failed', response.message);
+      if (response.success) {
+        showDesktopNotification('Download Complete', title || 'Your media has been downloaded successfully.');
+      } else {
+        logger.error("Download Single Error:", { error: response.message });
+        showDesktopNotification('Download Failed', response.message);
+      }
+    }
+
+    return {
+      success: response.success,
+      message: response.message,
+      filePath: response.filePath,
+      cancelled: response.cancelled,
+    };
+  } finally {
+    downloadTaskRegistry.complete(requestId);
   }
-
-  return { success: response.success, message: response.message, filePath: response.filePath };
 });

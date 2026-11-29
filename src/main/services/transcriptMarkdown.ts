@@ -240,7 +240,10 @@ export const convertMultipleTranscriptsToMarkdown = async (
 
   const responses = await runWithConcurrency(requests, concurrency, (request) => convertTranscriptToMarkdown(request, deps));
   const succeeded = responses.filter((response) => response.success).length;
-  return { total: responses.length, succeeded, failed: responses.length - succeeded };
+  const failedUrls = requests
+    .filter((_request, index) => !responses[index]?.success)
+    .map((request) => request.url);
+  return { total: responses.length, succeeded, failed: responses.length - succeeded, failedUrls };
 };
 
 export const listTranscriptLanguages = async (

@@ -359,3 +359,21 @@ export function handleTrustedIpc<Args extends unknown[], Result>(
     return handler(event, ...(args as Args));
   });
 }
+
+export interface SafeSendTarget {
+  isDestroyed(): boolean;
+  send(channel: string, ...args: unknown[]): void;
+}
+
+/**
+ * Safely sends an IPC event to a WebContents target only if it is still alive.
+ */
+export function safeSend(
+  sender: SafeSendTarget | null | undefined,
+  channel: string,
+  ...args: unknown[]
+): boolean {
+  if (!sender || sender.isDestroyed()) return false;
+  sender.send(channel, ...args);
+  return true;
+}
