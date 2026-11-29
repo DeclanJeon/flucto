@@ -14,17 +14,45 @@ import type {
   UpdateSettings,
 } from '../shared/types.js';
 
-type NetworkStatusListener = (status: NetworkStatusEvent) => void;
-type AppUpdateListener = (event: AppUpdateEvent) => void;
-type TranscriptProgressListener = (progress: TranscriptProgress) => void;
-type CraftAnalysisProgressListener = (progress: import('../shared/analysisTypes.js').AnalysisProgress) => void;
-const NETWORK_STATUS_CHANNEL = 'network-status-change';
-const APP_UPDATE_CHANNEL = 'app-update-event';
-const TRANSCRIPT_PROGRESS_CHANNEL = 'transcript-progress';
-const networkStatusCallbacks = new Map<NetworkStatusListener, (event: IpcRendererEvent, status: NetworkStatusEvent) => void>();
-const appUpdateCallbacks = new Map<AppUpdateListener, (event: IpcRendererEvent, updateEvent: AppUpdateEvent) => void>();
-const transcriptProgressCallbacks = new Map<TranscriptProgressListener, (event: IpcRendererEvent, progress: TranscriptProgress) => void>();
-const craftAnalysisProgressCallbacks = new Map<CraftAnalysisProgressListener, (event: IpcRendererEvent, progress: import('../shared/analysisTypes.js').AnalysisProgress) => void>();
+type EventListener<T> = (payload: T) => void;
+
+function createChannelSubscription<T>(channel: string) {
+  const callbacks = new Map<EventListener<T>, (event: IpcRendererEvent, payload: T) => void>();
+  return {
+    on(callback: EventListener<T>): () => void {
+      const existing = callbacks.get(callback);
+      if (existing) {
+        ipcRenderer.off(channel, existing);
+      }
+      const wrapped = (_event: IpcRendererEvent, payload: T) => callback(payload);
+      callbacks.set(callback, wrapped);
+      ipcRenderer.on(channel, wrapped);
+
+      let active = true;
+      return () => {
+        if (!active) return;
+        active = false;
+        ipcRenderer.off(channel, wrapped);
+        if (callbacks.get(callback) === wrapped) {
+          callbacks.delete(callback);
+        }
+      };
+    },
+    off(callback: EventListener<T>): void {
+      const wrapped = callbacks.get(callback);
+      if (wrapped) {
+        ipcRenderer.off(channel, wrapped);
+        callbacks.delete(callback);
+      }
+    },
+  };
+}
+
+const downloadProgressSub = createChannelSubscription<DownloadProgress>('download-progress');
+const transcriptProgressSub = createChannelSubscription<TranscriptProgress>('transcript-progress');
+const craftAnalysisProgressSub = createChannelSubscription<import('../shared/analysisTypes.js').AnalysisProgress>('craft-analysis-progress');
+const appUpdateSub = createChannelSubscription<AppUpdateEvent>('app-update-event');
+const networkStatusSub = createChannelSubscription<NetworkStatusEvent>('network-status-change');
 
 const api: IElectronAPI = {
   downloadVideo: (data: DownloadRequest) => ipcRenderer.invoke('download-video', data),
@@ -37,6 +65,10 @@ const api: IElectronAPI = {
     notifyPerItemInBatch,
   }),
   downloadSingle: (data) => ipcRenderer.invoke('download-single', data),
+  cancelDownload: (requestId?: string) => ipcRenderer.invoke('cancel-download', requestId),
+  notifyRendererReady: () => {
+    ipcRenderer.send('render-ready');
+  },
   getVideoInfo: (url: string) => ipcRenderer.invoke('get-video-info', url),
   getPostImages: (url: string) => ipcRenderer.invoke('get-post-images', url),
   downloadImages: (items) => ipcRenderer.invoke('download-images', items) as Promise<ImageDownloadSummary>,
@@ -45,9 +77,8 @@ const api: IElectronAPI = {
   discoverAiVideos: (request: AiVideoDiscoveryRequest) => ipcRenderer.invoke('discover-ai-videos', request),
   openDownloadsFolder: () => ipcRenderer.invoke('open-downloads-folder'),
   readBatchFile: () => ipcRenderer.invoke('read-batch-file'),
-  onDownloadProgress: (callback: (progress: DownloadProgress) => void) => {
-    ipcRenderer.on('download-progress', (_event: IpcRendererEvent, progress: DownloadProgress) => callback(progress));
-  },
+  onDownloadProgress: (callback) => downloadProgressSub.on(callback),
+  offDownloadProgress: (callback) => downloadProgressSub.off(callback),
   getTranscriptLanguages: (url: string) => ipcRenderer.invoke('get-transcript-languages', url),
   getGitHubStarState: () => ipcRenderer.invoke('get-github-star-state'),
   starFluctoRepo: () => ipcRenderer.invoke('star-flucto-repo'),
@@ -57,18 +88,8 @@ const api: IElectronAPI = {
   pickCookiesFile: () => ipcRenderer.invoke('pick-cookies-file'),
   convertTranscriptToMarkdown: (request: TranscriptRequest) => ipcRenderer.invoke('convert-transcript-to-markdown', request),
   convertMultipleTranscriptsToMarkdown: (requests: TranscriptRequest[]) => ipcRenderer.invoke('convert-multiple-transcripts-to-markdown', requests),
-  onTranscriptProgress: (callback: TranscriptProgressListener) => {
-    const wrapped = (_event: IpcRendererEvent, progress: TranscriptProgress) => callback(progress);
-    transcriptProgressCallbacks.set(callback, wrapped);
-    ipcRenderer.on(TRANSCRIPT_PROGRESS_CHANNEL, wrapped);
-  },
-  offTranscriptProgress: (callback: TranscriptProgressListener) => {
-    const wrapped = transcriptProgressCallbacks.get(callback);
-    if (wrapped) {
-      ipcRenderer.off(TRANSCRIPT_PROGRESS_CHANNEL, wrapped);
-      transcriptProgressCallbacks.delete(callback);
-    }
-  },
+  onTranscriptProgress: (callback) => transcriptProgressSub.on(callback),
+  offTranscriptProgress: (callback) => transcriptProgressSub.off(callback),
   getCodexVisionSettings: () => ipcRenderer.invoke('get-codex-vision-settings'),
   saveCodexVisionSettings: (settings) => ipcRenderer.invoke('save-codex-vision-settings', settings),
   listCodexVisionModels: (binaryPath) => ipcRenderer.invoke('list-codex-vision-models', binaryPath),
@@ -78,49 +99,19 @@ const api: IElectronAPI = {
   getDefaultAnalysisOutputDirectory: () => ipcRenderer.invoke('get-default-analysis-output-directory'),
   pickAnalysisOutputDirectory: () => ipcRenderer.invoke('pick-analysis-output-directory'),
   startCraftAnalysis: (request) => ipcRenderer.invoke('start-craft-analysis', request),
-  onCraftAnalysisProgress: (callback: CraftAnalysisProgressListener) => {
-    const wrapped = (_event: IpcRendererEvent, progress: import('../shared/analysisTypes.js').AnalysisProgress) => callback(progress);
-    craftAnalysisProgressCallbacks.set(callback, wrapped);
-    ipcRenderer.on('craft-analysis-progress', wrapped);
-  },
-  offCraftAnalysisProgress: (callback: CraftAnalysisProgressListener) => {
-    const wrapped = craftAnalysisProgressCallbacks.get(callback);
-    if (wrapped) {
-      ipcRenderer.off('craft-analysis-progress', wrapped);
-      craftAnalysisProgressCallbacks.delete(callback);
-    }
-  },
+  onCraftAnalysisProgress: (callback) => craftAnalysisProgressSub.on(callback),
+  offCraftAnalysisProgress: (callback) => craftAnalysisProgressSub.off(callback),
   getUpdateSettings: () => ipcRenderer.invoke('get-update-settings'),
   saveUpdateSettings: (settings: UpdateSettings) => ipcRenderer.invoke('save-update-settings', settings),
   getAppUpdateState: () => ipcRenderer.invoke('get-app-update-state'),
   checkAppUpdates: (force = false) => ipcRenderer.invoke('check-app-updates', force),
   downloadAppUpdate: () => ipcRenderer.invoke('download-app-update'),
   installAppUpdate: () => ipcRenderer.invoke('install-app-update'),
-  onAppUpdateEvent: (callback: AppUpdateListener) => {
-    const wrapped = (_event: IpcRendererEvent, updateEvent: AppUpdateEvent) => callback(updateEvent);
-    appUpdateCallbacks.set(callback, wrapped);
-    ipcRenderer.on(APP_UPDATE_CHANNEL, wrapped);
-  },
-  offAppUpdateEvent: (callback: AppUpdateListener) => {
-    const wrapped = appUpdateCallbacks.get(callback);
-    if (wrapped) {
-      ipcRenderer.off(APP_UPDATE_CHANNEL, wrapped);
-      appUpdateCallbacks.delete(callback);
-    }
-  },
+  onAppUpdateEvent: (callback) => appUpdateSub.on(callback),
+  offAppUpdateEvent: (callback) => appUpdateSub.off(callback),
   checkBinaryUpdates: () => ipcRenderer.invoke('check-binary-updates'),
-  onNetworkStatusChange: (callback: NetworkStatusListener) => {
-    const wrapped = (_event: IpcRendererEvent, status: NetworkStatusEvent) => callback(status);
-    networkStatusCallbacks.set(callback, wrapped);
-    ipcRenderer.on(NETWORK_STATUS_CHANNEL, wrapped);
-  },
-  offNetworkStatusChange: (callback: NetworkStatusListener) => {
-    const wrapped = networkStatusCallbacks.get(callback);
-    if (wrapped) {
-      ipcRenderer.off(NETWORK_STATUS_CHANNEL, wrapped);
-      networkStatusCallbacks.delete(callback);
-    }
-  },
+  onNetworkStatusChange: (callback) => networkStatusSub.on(callback),
+  offNetworkStatusChange: (callback) => networkStatusSub.off(callback),
   getDownloadSettings: () => ipcRenderer.invoke('get-download-settings'),
   setDownloadSettings: (settings) => ipcRenderer.invoke('set-download-settings', settings),
   setDownloadDirectory: (path: string | null) => ipcRenderer.invoke('set-download-directory', path),
@@ -135,5 +126,3 @@ if (process.contextIsolated) {
 } else {
   (window as typeof window & { api: IElectronAPI }).api = api;
 }
-
-ipcRenderer.send('render-ready');

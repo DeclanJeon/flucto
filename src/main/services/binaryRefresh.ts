@@ -38,8 +38,29 @@ export interface BinaryRefreshResult {
 }
 
 export const MANAGED_MARKER_FILE = 'managed.json';
+export const REFRESH_STATE_FILE = 'refresh-state.json';
 
 const DEFAULT_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
+
+interface RefreshCheckState {
+  lastCheckedAt: string;
+}
+
+const readRefreshState = (binDir: string): RefreshCheckState | null => {
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(binDir, REFRESH_STATE_FILE), 'utf8')) as unknown;
+    if (!raw || typeof raw !== 'object') return null;
+    const record = raw as Partial<RefreshCheckState>;
+    return typeof record.lastCheckedAt === 'string' ? { lastCheckedAt: record.lastCheckedAt } : null;
+  } catch {
+    return null;
+  }
+};
+
+const writeRefreshState = (binDir: string, lastCheckedAt: string): void => {
+  fs.mkdirSync(binDir, { recursive: true });
+  fs.writeFileSync(path.join(binDir, REFRESH_STATE_FILE), JSON.stringify({ lastCheckedAt }, null, 2), 'utf8');
+};
 
 const readManagedMarker = (binDir: string): ManagedBinaryMarker | null => {
   try {
@@ -90,9 +111,15 @@ export const checkAndRefreshBinaries = async (
     }
 
     const marker = readManagedMarker(binDir);
-    const lastCheckedAt = marker?.lastCheckedAt ? Date.parse(marker.lastCheckedAt) : 0;
-    if (!options.force && Number.isFinite(lastCheckedAt) && lastCheckedAt > 0 && now() - lastCheckedAt < checkIntervalMs) {
-      const version = marker?.ytDlpVersion ?? (await versionFor(ytDlpPath, spec.versionArgs));
+    const refreshState = readRefreshState(binDir);
+    const markerCheckedAt = marker?.lastCheckedAt ? Date.parse(marker.lastCheckedAt) : 0;
+    const stateCheckedAt = refreshState?.lastCheckedAt ? Date.parse(refreshState.lastCheckedAt) : 0;
+    const lastCheckedAt = Math.max(
+      Number.isFinite(markerCheckedAt) ? markerCheckedAt : 0,
+      Number.isFinite(stateCheckedAt) ? stateCheckedAt : 0,
+    );
+    if (!options.force && lastCheckedAt > 0 && now() - lastCheckedAt < checkIntervalMs) {
+      const version = marker?.ytDlpVersion ?? (await versionFor(ytDlpPath, spec.versionArgs)) ?? options.currentVersion ?? null;
       return { refreshed: false, skipped: true, version };
     }
 
@@ -104,7 +131,8 @@ export const checkAndRefreshBinaries = async (
     const managedVersion = await versionFor(ytDlpPath, spec.versionArgs);
     const effectiveVersion = managedVersion ?? options.currentVersion ?? null;
     if (effectiveVersion === latestVersion && !managedVersion) {
-      // The packaged copy is already current — no managed duplicate needed.
+      // The packaged copy is already current — record throttle timestamp without creating managed.json.
+      writeRefreshState(binDir, new Date(now()).toISOString());
       return { refreshed: false, skipped: true, version: effectiveVersion };
     }
 

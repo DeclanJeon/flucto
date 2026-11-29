@@ -400,6 +400,9 @@ export function createThreadsAdapter(): PlatformAdapter {
           options.signal?.removeEventListener('abort', onExternalAbort);
         }
       } catch (error: unknown) {
+        if (options.signal?.aborted) {
+          return { success: false, message: 'Download cancelled' };
+        }
         const message = error instanceof Error ? error.message : String(error);
         const failureMessage = error instanceof PlatformError
           ? error.message

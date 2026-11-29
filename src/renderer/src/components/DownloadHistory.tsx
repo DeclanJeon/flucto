@@ -330,11 +330,13 @@ export const DownloadHistory: React.FC = () => {
                               {/* Open External Link */}
                               {entry.status === 'success' && entry.filePath && (
                                 <button
+                                  type="button"
                                   onClick={handleOpenFolder}
-                                  className="p-1.5 opacity-0 group-hover:opacity-100 hover:bg-white/10 rounded-lg transition-all"
+                                  aria-label="Open in folder"
+                                  className="p-1.5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 focus-visible:opacity-100 hover:bg-white/10 rounded-lg transition-all"
                                   title="Open in folder"
                                 >
-                                  <ExternalLink size={14} className="text-gray-400" />
+                                  <ExternalLink size={14} className="text-gray-400" aria-hidden="true" />
                                 </button>
                               )}
                             </motion.div>

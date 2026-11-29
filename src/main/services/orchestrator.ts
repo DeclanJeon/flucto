@@ -9,7 +9,7 @@ import { assertSafeHttpUrl } from '../security/urlGuard.js';
 import type { BinaryResolver } from './binaryResolver.js';
 import { convertTranscriptToMarkdown } from './transcriptMarkdown.js';
 import { defaultQualityPreferences, getTranscriptSettingsDefaults } from './settingsDefaults.js';
-import { getResolvedVideoFormatSelector } from './mediaDownload.js';
+import { getAudioQualityValue, getResolvedVideoFormatSelector } from './mediaDownload.js';
 
 // ---------------------------------------------------------------------------
 // Orchestrator deps (injected, following mediaDownload pattern)
@@ -55,7 +55,7 @@ const resolveAdapter = (registry: PlatformRegistry, url: string): PlatformAdapte
   return adapter;
 };
 
-const buildYtDlpDownloadArgs = (
+export const buildYtDlpDownloadArgs = (
   adapter: PlatformAdapter | null,
   options: OrchestratorDownloadOptions,
   binaries: BinaryResolver,
@@ -82,7 +82,7 @@ const buildYtDlpDownloadArgs = (
       '--format', 'bestaudio/best',
       '--extract-audio',
       '--audio-format', 'mp3',
-      '--audio-quality', quality.audio,
+      '--audio-quality', getAudioQualityValue(quality.audio),
     );
   } else {
     const formatSelector = getResolvedVideoFormatSelector(safeUrl, quality.video, options.formatOverrides?.videoFormatId);
@@ -203,7 +203,7 @@ export class MediaOrchestrator {
     let finalFilePath: string | undefined;
 
     try {
-      const subprocess = execa(deps.binaries.ytDlpPath, args, { reject: false });
+      const subprocess = execa(deps.binaries.ytDlpPath, args, { reject: false, signal: options.signal });
 
       subprocess.stdout?.on('data', (data: Buffer) => {
         const output = data.toString();

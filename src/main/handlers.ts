@@ -22,6 +22,7 @@ import {
   assertValidCodexBinaryPath,
   encodeGitHubTokenStrict,
   handleTrustedIpc,
+  safeSend,
 } from './security/ipcGuard.js';
 import type { AppUpdateEvent, GitHubStarResult, GitHubStarState, NetworkStatusEvent } from '../shared/types.js';
 
@@ -147,44 +148,46 @@ handleTrustedIpc('start-craft-analysis', async (event, raw: unknown) => {
   const baseName = sourceName.replace(/[^\p{L}\p{N}._-]+/gu, '-').slice(0, 80) || 'video';
   const outputDir = path.join(outputBaseDir, `flucto-analysis-${baseName}-${Date.now()}`);
   let analyzedVideoPath = videoPath;
-  fs.mkdirSync(outputDir, { recursive: true });
-    if (videoUrl) {
-      let parsedUrl: URL;
-      try { parsedUrl = new URL(videoUrl); } catch { throw new Error('Enter a valid video URL.'); }
-      if (parsedUrl.protocol !== 'https:' || parsedUrl.username || parsedUrl.password) throw new Error('Video URL must be a public HTTPS URL without embedded credentials.');
-      const adapter = createPlatformRegistry().resolve(videoUrl);
-      if (!adapter || adapter.id === 'generic') throw new Error('This video platform is not supported for direct analyze-and-download.');
-      const downloaded = await runMediaDownload({
-        url: videoUrl,
-        format: 'mp4',
-        outputDir: path.join(outputDir, 'source'),
-        quality: getStoredDownloadSettings().qualityPreferences,
-      }, {
-        binaries: { ytDlpPath: getBinaryPath('yt-dlp'), ffmpegPath: getBinaryPath('ffmpeg') },
-        onProgress: (downloadProgress) => {
-          if (!event.sender.isDestroyed()) event.sender.send(CRAFT_ANALYSIS_PROGRESS_CHANNEL, {
-            stage: 'download', shotsTotal: 0, shotsDone: 0, status: 'running',
-            message: downloadProgress.error ?? `${downloadProgress.status} ${Math.round(downloadProgress.progress)}%`,
-          } satisfies AnalysisProgress);
-        },
-      });
-      if (!downloaded.success || !downloaded.filePath) throw new Error(`Video download failed: ${downloaded.message}`);
-      analyzedVideoPath = downloaded.filePath;
-    }
-    return await runCraftAnalysis({
-      videoPath: analyzedVideoPath,
-      ...(videoUrl ? { sourceUrl: videoUrl } : {}),
-      craftDir,
-      outputDir,
-      budget: { maxFramesPerShot: 3, maxApiCalls: value.allowVision ? value.maxApiCalls : 0 },
-      vision: { enabled: value.allowVision, provider: visionProvider },
-      sceneThreshold: 0.3,
+  if (videoUrl) {
+    let parsedUrl: URL;
+    try { parsedUrl = new URL(videoUrl); } catch { throw new Error('Enter a valid video URL.'); }
+    if (parsedUrl.protocol !== 'https:' || parsedUrl.username || parsedUrl.password) throw new Error('Video URL must be a public HTTPS URL without embedded credentials.');
+    const adapter = createPlatformRegistry().resolve(videoUrl);
+    if (!adapter || adapter.id === 'generic') throw new Error('This video platform is not supported for direct analyze-and-download.');
+    fs.mkdirSync(outputDir, { recursive: true });
+    const downloaded = await runMediaDownload({
+      url: videoUrl,
+      format: 'mp4',
+      outputDir: path.join(outputDir, 'source'),
+      quality: getStoredDownloadSettings().qualityPreferences,
     }, {
-      ffmpegPath: getBinaryPath('ffmpeg'),
-      onProgress: (progress: AnalysisProgress) => {
-        if (!event.sender.isDestroyed()) event.sender.send(CRAFT_ANALYSIS_PROGRESS_CHANNEL, progress);
+      binaries: { ytDlpPath: getBinaryPath('yt-dlp'), ffmpegPath: getBinaryPath('ffmpeg') },
+      onProgress: (downloadProgress) => {
+        safeSend(event.sender, CRAFT_ANALYSIS_PROGRESS_CHANNEL, {
+          stage: 'download', shotsTotal: 0, shotsDone: 0, status: 'running',
+          message: downloadProgress.error ?? `${downloadProgress.status} ${Math.round(downloadProgress.progress)}%`,
+        } satisfies AnalysisProgress);
       },
     });
+    if (!downloaded.success || !downloaded.filePath) throw new Error(`Video download failed: ${downloaded.message}`);
+    analyzedVideoPath = downloaded.filePath;
+  } else {
+    fs.mkdirSync(outputDir, { recursive: true });
+  }
+  return await runCraftAnalysis({
+    videoPath: analyzedVideoPath,
+    ...(videoUrl ? { sourceUrl: videoUrl } : {}),
+    craftDir,
+    outputDir,
+    budget: { maxFramesPerShot: 3, maxApiCalls: value.allowVision ? value.maxApiCalls : 0 },
+    vision: { enabled: value.allowVision, provider: visionProvider },
+    sceneThreshold: 0.3,
+  }, {
+    ffmpegPath: getBinaryPath('ffmpeg'),
+    onProgress: (progress: AnalysisProgress) => {
+      safeSend(event.sender, CRAFT_ANALYSIS_PROGRESS_CHANNEL, progress);
+    },
+  });
 });
 
 handleTrustedIpc('get-github-star-state', async (): Promise<GitHubStarState> => {
@@ -227,14 +230,18 @@ const emitNetworkStatus = (status: NetworkStatusEvent): void => {
   networkStatus = status;
   const windows = BrowserWindow.getAllWindows();
   windows.forEach((window) => {
-    window.webContents.send(NETWORK_STATUS_CHANNEL, status);
+    if (!window.isDestroyed()) {
+      safeSend(window.webContents, NETWORK_STATUS_CHANNEL, status);
+    }
   });
 };
 
 const emitAppUpdate = (event: AppUpdateEvent): void => {
   const windows = BrowserWindow.getAllWindows();
   windows.forEach((window) => {
-    window.webContents.send(APP_UPDATE_CHANNEL, event);
+    if (!window.isDestroyed()) {
+      safeSend(window.webContents, APP_UPDATE_CHANNEL, event);
+    }
   });
 };
 

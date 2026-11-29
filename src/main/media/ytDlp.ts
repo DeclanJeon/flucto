@@ -136,7 +136,12 @@ export const parseLastJsonObjectFromStdout = (stdout: string): YtDlpMetadata => 
   throw new Error('Could not parse yt-dlp JSON output');
 };
 
-export const runYtDlpJson = async (url: string, extraArgs: string[], ytDlpPath: string): Promise<YtDlpMetadata> => {
+export const runYtDlpJson = async (
+  url: string,
+  extraArgs: string[],
+  ytDlpPath: string,
+  options?: { timeoutMs?: number },
+): Promise<YtDlpMetadata> => {
   const safeUrl = assertSafeHttpUrl(url, 'Media URL');
   const referer = getRefererForUrl(safeUrl);
   const result = await execa(
@@ -150,7 +155,10 @@ export const runYtDlpJson = async (url: string, extraArgs: string[], ytDlpPath: 
       '--',
       safeUrl,
     ],
-    { reject: false },
+    {
+      reject: false,
+      ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+    },
   );
 
   if (result.failed && !result.stdout.trim()) {

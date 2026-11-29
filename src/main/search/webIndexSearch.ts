@@ -73,19 +73,36 @@ function releasePageSlot(): void {
   else activePages -= 1;
 }
 
+const launchDefaultBrowser = (): Promise<Browser> => chromium.launch({
+  ...(process.env.FLUCTO_CHROME_PATH ? { executablePath: process.env.FLUCTO_CHROME_PATH } : { channel: 'chrome' }),
+  headless: true,
+  timeout: LAUNCH_TIMEOUT_MS,
+});
+
 /** Runs `fn` with one isolated anonymous page on the shared temp browser. */
-export async function withAnonymousPage<T>(fn: (page: Page) => Promise<T>): Promise<T> {
+export async function withAnonymousPage<T>(
+  fn: (page: Page) => Promise<T>,
+  options?: { launchBrowser?: () => Promise<Browser> },
+): Promise<T> {
   await acquirePageSlot();
   let context: BrowserContext | null = null;
   try {
     if (!browserPromise) {
-      browserPromise = chromium.launch({
-        ...(process.env.FLUCTO_CHROME_PATH ? { executablePath: process.env.FLUCTO_CHROME_PATH } : { channel: 'chrome' }),
-        headless: true,
-        timeout: LAUNCH_TIMEOUT_MS,
+      const launch = options?.launchBrowser ?? launchDefaultBrowser;
+      const pending = launch().then((launched) => {
+        launched.once('disconnected', () => {
+          if (browserPromise === pending) {
+            browserPromise = null;
+          }
+        });
+        return launched;
       }).catch(() => {
+        if (browserPromise === pending) {
+          browserPromise = null;
+        }
         throw new Error('Indexed video search needs locally installed Google Chrome, or FLUCTO_CHROME_PATH pointing to Chromium.');
       });
+      browserPromise = pending;
     }
     const browser = await browserPromise;
     context = await browser.newContext();
@@ -272,7 +289,7 @@ async function fetchDdgVideos(query: string): Promise<DdgVideoItem[]> {
   if (!vqd) throw new Error('ddg-no-vqd');
   const res = await fetch(
     `https://duckduckgo.com/v.js?l=wt-wt&o=json&q=${encodeURIComponent(query)}&vqd=${encodeURIComponent(vqd)}&f=,,,&p=1`,
-    { headers: { accept: 'application/json' } },
+    { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(15_000) },
   );
   if (!res.ok) throw new Error(`ddg-http-${res.status}`);
   const data = await res.json() as { results?: DdgVideoItem[] };

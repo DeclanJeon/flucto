@@ -14,7 +14,7 @@ import {
   normalizeTranscriptSettings,
 } from '../services/transcriptMarkdown.js';
 import { checkAndRefreshBinaries } from '../services/binaryRefresh.js';
-import { assertValidTranscriptNetwork, handleTrustedIpc } from '../security/ipcGuard.js';
+import { assertValidTranscriptNetwork, handleTrustedIpc, safeSend } from '../security/ipcGuard.js';
 import { TranscriptError, toTranscriptError } from './transcriptError.js';
 
 let pickedCookiesPath: string | null = null;
@@ -23,7 +23,7 @@ const TRANSCRIPT_PROGRESS_CHANNEL = 'transcript-progress';
 const TRANSCRIPT_BATCH_CONCURRENCY = 2;
 
 const emitTranscriptProgress = (sender: Electron.WebContents, progress: TranscriptProgress): void => {
-  sender.send(TRANSCRIPT_PROGRESS_CHANNEL, progress);
+  safeSend(sender, TRANSCRIPT_PROGRESS_CHANNEL, progress);
 };
 
 const getTranscriptOutputDir = (): string => {
