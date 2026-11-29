@@ -1,5 +1,6 @@
 import { execa } from '../spawn.js';
 import { assertSafeHttpUrl, hostMatches } from '../security/urlGuard.js';
+import { getYouTubeChallengeArgs } from './ytDlpJsRuntime.js';
 
 export type YtDlpMetadata = Record<string, unknown>;
 
@@ -102,7 +103,7 @@ export const getCommonYtDlpArgs = (url: string): string[] => {
       'Accept-Language: en-US,en;q=0.9',
     );
   } else if (hostMatches(url, ['youtube.com', 'youtu.be'])) {
-    args.push('--force-ipv4', '--windows-filenames');
+    args.push('--force-ipv4', '--windows-filenames', ...getYouTubeChallengeArgs());
   }
 
   return args;
