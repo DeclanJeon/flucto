@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.25.1](https://github.com/DeclanJeon/flucto/compare/v1.25.0...v1.25.1) (2026-11-29)
+
+### Bug Fixes
+
+* **search:** keep YouTube search working under lockup layout and captcha throttling ([5deef53](https://github.com/DeclanJeon/flucto/commit/5deef53a4f442d904cfc7321899dbf16f7adde57))
+* **yt-dlp:** supply JS runtime and EJS solver for YouTube challenges ([c018274](https://github.com/DeclanJeon/flucto/commit/c018274bd56a6340cbf1af86a3722c2b01f2ccad))
+
 ## [1.25.0](https://github.com/DeclanJeon/flucto/compare/v1.24.0...v1.25.0) (2026-11-29)
 
 ### Features
