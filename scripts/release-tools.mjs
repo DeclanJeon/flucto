@@ -483,7 +483,7 @@ export const runPublish = async (ctx, version, artifactDir) => {
   const { files } = await verifyArtifacts(version, resolvedArtifactDir);
   const npm = await publishNpmPackage(ctx, { version, sourceDir: ctx.cwd, packageName: source.packageName });
   const github = await ensureGitHubRelease(ctx, { tag: source.tag, version, artifactDir: resolvedArtifactDir, artifactFiles: files });
-  ctx.log(`published ${source.tag}: npm ${npm.action}, GitHub release ${github.releaseId}`);
+  ctx.log(`published ${source.tag}: npm ${npm.action}, GitHub release ${github.release.id}`);
   return { npm, github };
 };
 
@@ -686,6 +686,12 @@ const listReleaseAssets = async (client, releaseId) =>
 export const ensureGitHubRelease = async (ctx, { tag, version, artifactDir, artifactFiles }) => {
   const github = ctx.github;
   let { body: release } = await github.api('GET', `/releases/tags/${tag}`, { expected: [200] });
+  if (!release) {
+    // GitHub's GET /releases/tags/{tag} returns 404 for draft releases; scan
+    // /releases so recovery reuses an interrupted draft instead of duplicating it.
+    const releases = await fetchAllPages(github, '/releases');
+    release = releases.find((candidate) => candidate?.draft === true && candidate?.tag_name === tag) ?? null;
+  }
   let created = false;
   if (!release) {
     ({ body: release } = await github.api('POST', '/releases', {
