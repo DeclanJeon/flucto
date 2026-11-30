@@ -255,11 +255,30 @@ test('Reddit keeps only posts that actually contain playable video', async () =>
   });
 });
 
-test('Reddit rejects malformed envelopes and HTTP blocks instead of reporting zero hits', async () => {
-  await withFetch(() => redditListing(null), () => assert.rejects(searchReddit('nature', 5), /unexpected response/));
-  await withFetch(() => new Response('{}', { status: 200 }), () => assert.rejects(searchReddit('nature', 5), /unexpected response/));
-  await withFetch(() => new Response('<html>blocked</html>', { status: 403 }), () => assert.rejects(searchReddit('nature', 5), /HTTP 403/));
-  await withFetch(() => redditListing([], null), async () => {
-    assert.deepEqual((await searchReddit('no-match', 5)).videos, []);
+test('Reddit reports malformed envelopes and HTTP blocks instead of zero hits', async () => {
+  const emptyIndex = async (url) => ({ pageUrl: String(url), state: 'none', servedPage: true, candidates: [] });
+  const malformed = await searchReddit('nature', 5, {
+    fetchImpl: async () => redditListing(null),
+    runPage: emptyIndex,
   });
+  assert.equal(malformed.videos.length, 0);
+  assert.match(malformed.nativeError, /unexpected response/);
+
+  const notJson = await searchReddit('nature', 5, {
+    fetchImpl: async () => new Response('{}', { status: 200 }),
+    runPage: emptyIndex,
+  });
+  assert.match(notJson.nativeError, /unexpected response/);
+
+  const blocked = await searchReddit('nature', 5, {
+    fetchImpl: async () => new Response('<html>blocked</html>', { status: 403 }),
+    runPage: emptyIndex,
+  });
+  assert.match(blocked.nativeError, /HTTP 403/);
+
+  const empty = await searchReddit('no-match', 5, {
+    fetchImpl: async () => redditListing([], null),
+    runPage: emptyIndex,
+  });
+  assert.deepEqual(empty.videos, []);
 });

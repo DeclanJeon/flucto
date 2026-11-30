@@ -15,8 +15,8 @@
 | VK Video | ✓ native 3건 | ✓ (재시도 후) | 일시적 추출 실패 | 동일 |
 | TikTok | ✓ web-index 3건 | ✓ | 정상(익명 네이티브는 로그인 필요) | — |
 | Threads | △ 네이티브/로그인월 혼재 | ✗ (이미지 전용 글) | 검색 오탐 | 게시물 API로 비디오 여부 검증 |
-| Reddit | ✗ HTTP 403 | — | 네트워크 봇 차단 | 코드 유지(IP/세션 문제), 인덱스 폴백 유지 |
-| Vimeo | ✗ 403 + 인덱스 차단 | — | Cloudflare 차단 + 네이티브 검색 없음 | 인덱스 전용임을 명시 |
+| Reddit | ✗ HTTP 403 | — | 네트워크 봇 차단 | JSON → Atom 피드(`rss.reddit.com`) → 인덱스 3단계로 확장, 3단계 사유 모두 표시 |
+| Vimeo | ✗ 403 + 인덱스 차단 | — | Cloudflare 차단 + 네이티브 검색 API 없음(401) | `nativeError`로 "인덱스 전용" 명시 |
 | Instagram | ✗ 로그인 월 | — | 익명 검색 불가 | 네이티브 검색 없음(인덱스 전용) |
 | X / Twitter | ✗ 키워드(로그인 필요) / ✓ `@handle` | ✓ | 키워드는 세션/토큰 필요 | 핸들 타임라인 레이어 사용 |
 
@@ -30,6 +30,9 @@
 3. **일시 오류 재시도** — X 외 플랫폼도 `HTTP 5xx`, timeout, connection reset, "No video formats found",
    "Unable to extract player" 같은 일시 오류에 1회 자동 재시도(실측에서 OK.ru/VK가 2번째에 성공).
 4. **실패 안내** — OK.ru player 미추출, VK 포맷 없음, 선택 화질 없음에 대해 원인 문구를 추가.
+5. **Reddit 검색 3단계** — `search.json` → `rss.reddit.com/search.rss`(Atom, v.redd.it·지원 사이트 링크만) → 공개 인덱스.
+   각 단계 실패 사유를 모두 모아 `nativeError`에 남긴다. JSON 403인 네트워크에서도 피드가 열리면 결과를 얻는다.
+6. **Vimeo 안내** — 익명 키워드 검색 API가 없음을 확인(사이트 403, api.vimeo.com 401). 결과가 인덱스에서 온 것임을 명시.
 
 ## 환경 때문에 확인하지 못한 것
 

@@ -1,6 +1,7 @@
 import type { VideoInfo, VideoSearchPlatform, VideoSearchProviderResult } from '../../shared/types.js';
 import { VIDEO_SEARCH_SITES } from '../../shared/videoSearchPlatforms.js';
 import { searchWebIndex } from './webIndexSearch.js';
+import type { IndexPageRun } from './webIndexSearch.js';
 
 // Reddit keyword search over the public listing endpoint, filtered down to
 // posts that actually contain a playable video (hosted reddit video, embed
@@ -11,6 +12,8 @@ import { searchWebIndex } from './webIndexSearch.js';
 // keeps the search usable.
 
 const SEARCH_API = 'https://www.reddit.com/search.json';
+// www.reddit.com/search.rss answers 404; the dedicated RSS host serves the feed.
+const SEARCH_RSS = 'https://rss.reddit.com/search.rss';
 const REQUEST_TIMEOUT_MS = 10_000;
 const PAGE_SIZE = 25; // fixed by the upstream API
 const MAX_PAGES = 4;
@@ -108,7 +111,13 @@ function mapRedditPost(post: RedditPost): VideoInfo | null {
   };
 }
 
-async function fetchListingPage(query: string, after: string | null): Promise<RedditListingResponse> {
+export interface RedditSearchDeps {
+  fetchImpl?: typeof fetch;
+  /** Index page runner for the final fallback (tests). */
+  runPage?: (url: string) => Promise<IndexPageRun>;
+}
+
+async function fetchListingPage(query: string, after: string | null, fetchImpl: typeof fetch): Promise<RedditListingResponse> {
   const params = new URLSearchParams({
     q: query,
     type: 'link',
@@ -122,7 +131,7 @@ async function fetchListingPage(query: string, after: string | null): Promise<Re
 
   let response: Response;
   try {
-    response = await fetch(`${SEARCH_API}?${params.toString()}`, {
+    response = await fetchImpl(`${SEARCH_API}?${params.toString()}`, {
       headers: { 'user-agent': USER_AGENT, accept: 'application/json' },
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
@@ -148,7 +157,7 @@ async function fetchListingPage(query: string, after: string | null): Promise<Re
   return body;
 }
 
-async function searchRedditNative(query: string, limit: number): Promise<VideoInfo[]> {
+async function searchRedditNative(query: string, limit: number, fetchImpl: typeof fetch): Promise<VideoInfo[]> {
   const trimmed = query.trim();
   if (!trimmed) return [];
   const effectiveLimit = Math.max(1, Math.min(Math.trunc(limit) || 1, MAX_LIMIT));
@@ -157,7 +166,7 @@ async function searchRedditNative(query: string, limit: number): Promise<VideoIn
   const seen = new Set<string>();
   let after: string | null = null;
   for (let page = 0; page < MAX_PAGES && videos.length < effectiveLimit; page += 1) {
-    const body = await fetchListingPage(trimmed, after);
+    const body = await fetchListingPage(trimmed, after, fetchImpl);
     for (const child of body.data?.children ?? []) {
       const video = mapRedditPost(child?.data ?? {});
       if (video && !seen.has(video.id)) {
@@ -171,22 +180,123 @@ async function searchRedditNative(query: string, limit: number): Promise<VideoIn
   return videos.slice(0, effectiveLimit);
 }
 
-export async function searchReddit(query: string, limit: number): Promise<VideoSearchProviderResult> {
+interface RedditRssEntry {
+  title: string;
+  permalink: string;
+  html: string;
+}
+
+const decodeXml = (value: string): string => value
+  .replace(/&#(\d+);/g, (_match, code: string) => String.fromCodePoint(Number(code)))
+  .replace(/&#x([0-9a-f]+);/gi, (_match, code: string) => String.fromCodePoint(Number.parseInt(code, 16)))
+  .replace(/&quot;/g, '"')
+  .replace(/&apos;/g, "'")
+  .replace(/&lt;/g, '<')
+  .replace(/&gt;/g, '>')
+  .replace(/&amp;/g, '&');
+
+/**
+ * Parses Reddit's Atom search feed. The JSON endpoint is the primary source;
+ * this tier exists because Reddit blocks anonymous JSON from some networks
+ * while still serving the feed.
+ */
+export const parseRedditRss = (xml: string): RedditRssEntry[] => {
+  const entries: RedditRssEntry[] = [];
+  for (const match of xml.matchAll(/<entry>([\s\S]*?)<\/entry>/g)) {
+    const body = match[1];
+    const title = decodeXml(body.match(/<title>([\s\S]*?)<\/title>/)?.[1] ?? '').trim();
+    const href = body.match(/<link[^>]*href="([^"]+)"/)?.[1] ?? '';
+    const html = body.match(/<content[^>]*>([\s\S]*?)<\/content>/)?.[1] ?? '';
+    let permalink = '';
+    try {
+      const url = new URL(decodeXml(href));
+      if (/(?:^|\.)reddit\.com$/i.test(url.hostname) && /^\/r\/[^/]+\/comments\/[A-Za-z0-9]+/.test(url.pathname)) {
+        permalink = `https://www.reddit.com${url.pathname}`;
+      }
+    } catch {
+      // Skip malformed entry links.
+    }
+    if (!title || !permalink) continue;
+    entries.push({ title, permalink, html: decodeXml(html) });
+  }
+  return entries;
+};
+
+/** A feed entry counts only when its content carries video (reddit-hosted or a supported site). */
+const rssEntryIsVideo = (entry: RedditRssEntry): boolean => {
+  if (/v\.redd\.it\//i.test(entry.html)) return true;
+  for (const url of entry.html.matchAll(/https?:\/\/[^"'\s<>]+/g)) {
+    if (linksToSupportedVideoSite({ url: url[0], url_overridden_by_dest: url[0] })) return true;
+  }
+  return false;
+};
+
+async function searchRedditRss(query: string, limit: number, fetchImpl: typeof fetch): Promise<VideoInfo[]> {
+  const params = new URLSearchParams({ q: query, sort: 'relevance', t: 'all' });
+  let response: Response;
+  try {
+    response = await fetchImpl(`${SEARCH_RSS}?${params.toString()}`, {
+      headers: { 'user-agent': USER_AGENT, accept: 'application/atom+xml' },
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+  } catch (error: unknown) {
+    throw new Error(`reddit RSS search failed (${error instanceof Error ? error.message : String(error)})`);
+  }
+  if (!response.ok) {
+    throw new Error(`reddit RSS search rejected the request (HTTP ${response.status})`);
+  }
+  const videos: VideoInfo[] = [];
+  const seen = new Set<string>();
+  for (const entry of parseRedditRss(await response.text())) {
+    if (!rssEntryIsVideo(entry)) continue;
+    const id = entry.permalink.match(/\/comments\/([A-Za-z0-9]+)/)?.[1];
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const subreddit = entry.permalink.match(/\/r\/([^/]+)\//)?.[1] ?? '';
+    videos.push({
+      id,
+      title: entry.title,
+      thumbnail: '',
+      duration: 0,
+      uploader: subreddit ? `r/${subreddit}` : 'reddit',
+      originalUrl: entry.permalink,
+    });
+    if (videos.length >= limit) break;
+  }
+  return videos;
+}
+
+export async function searchReddit(
+  query: string,
+  limit: number,
+  deps: RedditSearchDeps = {},
+): Promise<VideoSearchProviderResult> {
   const trimmed = typeof query === 'string' ? query.trim() : '';
   const searchUrl = getRedditSearchUrl(trimmed);
   if (!trimmed) return { videos: [], method: 'native', searchUrl };
   const effectiveLimit = Math.max(1, Math.min(Math.trunc(limit) || 1, MAX_LIMIT));
-  try {
-    const videos = await searchRedditNative(trimmed, effectiveLimit);
-    return { videos, method: 'native', searchUrl };
-  } catch (error: unknown) {
-    const nativeError = error instanceof Error ? error.message : String(error);
+  const fetchImpl = deps.fetchImpl ?? fetch;
+  const failures: string[] = [];
+
+  for (const tier of [
+    { name: 'JSON search', run: () => searchRedditNative(trimmed, effectiveLimit, fetchImpl) },
+    { name: 'RSS search', run: () => searchRedditRss(trimmed, effectiveLimit, fetchImpl) },
+  ]) {
     try {
-      const fallback = await searchWebIndex('reddit', trimmed, effectiveLimit);
-      return { ...fallback, nativeError };
-    } catch (fallbackError: unknown) {
-      const reason = fallbackError instanceof Error ? fallbackError.message : String(fallbackError);
-      throw new Error(`${nativeError} Web-index fallback also failed: ${reason}`);
+      const videos = await tier.run();
+      if (videos.length > 0) return { videos, method: 'native', searchUrl };
+      failures.push(`${tier.name} returned no video posts`);
+    } catch (error: unknown) {
+      failures.push(`${tier.name}: ${error instanceof Error ? error.message : String(error)}`);
     }
+  }
+
+  const nativeError = `reddit search is blocked on this network (${failures.join(' | ')}).`;
+  try {
+    const fallback = await searchWebIndex('reddit', trimmed, effectiveLimit, deps.runPage ? { runPage: deps.runPage } : {});
+    return { ...fallback, nativeError };
+  } catch (fallbackError: unknown) {
+    const reason = fallbackError instanceof Error ? fallbackError.message : String(fallbackError);
+    throw new Error(`${nativeError} Web-index fallback also failed: ${reason}`);
   }
 }

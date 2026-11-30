@@ -22,6 +22,8 @@ export interface VideoSearchDeps {
   xCookiesPath?: string;
   /** Optional X API v2 bearer token (user setting or env). */
   xApiToken?: string | null;
+  /** Injectable fetch for Reddit tier testing. */
+  redditFetch?: typeof fetch;
 }
 
 type SearchProvider = (
@@ -39,7 +41,7 @@ const providers: Record<VideoSearchPlatform, SearchProvider> = {
     xApiToken: deps.xApiToken,
   }),
   instagram: (query, limit) => searchSocialVideos('instagram', query, limit),
-  reddit: searchReddit,
+  reddit: (query, limit, deps) => searchReddit(query, limit, { fetchImpl: deps.redditFetch }),
   bilibili: searchBilibili,
   dailymotion: searchDailymotion,
   nicovideo: searchNicovideo,
@@ -47,7 +49,7 @@ const providers: Record<VideoSearchPlatform, SearchProvider> = {
   vkvideo: searchVkvideo,
   threads: (query, limit) => searchSocialVideos('threads', query, limit),
   tiktok: (query, limit) => searchSocialVideos('tiktok', query, limit),
-  vimeo: searchVimeo,
+  vimeo: (query, limit) => searchVimeo(query, limit),
 };
 
 export interface SearchSourceResult {
