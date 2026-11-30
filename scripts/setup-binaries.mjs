@@ -136,6 +136,34 @@ async function downloadFileWithRetry(url, destPath, { attempts = 3, delayMs = 15
   throw lastError ?? new Error(`Failed to download ${url}`);
 }
 
+/**
+ * GitHub's release CDN occasionally answers 5xx/618 for a single runner while
+ * the same asset works elsewhere, so the small manifest fetches retry with
+ * backoff instead of failing the whole build.
+ */
+async function fetchTextWithRetry(url, { attempts = 4, delayMs = 2000, headers = {}, fetchImpl = fetch } = {}) {
+  let lastError = null;
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    try {
+      const response = await fetchImpl(url, {
+        headers,
+        signal: AbortSignal.timeout(30000),
+        redirect: 'follow',
+      });
+      if (response.ok) return await response.text();
+      lastError = new Error(`HTTP ${response.status}`);
+      if (response.status === 404) break;
+    } catch (error) {
+      lastError = error;
+    }
+    if (attempt < attempts) {
+      console.warn(`⚠️  Manifest retry ${attempt}/${attempts - 1} for ${url} (${lastError?.message ?? 'error'})`);
+      await new Promise((resolve) => setTimeout(resolve, delayMs * attempt));
+    }
+  }
+  throw new Error(`Failed to fetch yt-dlp checksum manifest (${url}): ${lastError?.message ?? 'unknown error'}`);
+}
+
 const sha256File = (file) => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 
 const safeArchivePath = (value) => {
@@ -397,15 +425,11 @@ export async function provisionYtDlpAtomically({
   validateStaged = null,
 }) {
   const assetName = path.basename(new URL(url).pathname);
-  const manifestResponse = await fetchImpl(checksumsUrl, {
+  const manifest = await fetchTextWithRetry(checksumsUrl, {
     headers: { 'User-Agent': `Flucto binary setup (${platform})` },
-    signal: AbortSignal.timeout(30000),
-    redirect: 'follow',
+    fetchImpl,
   });
-  if (!manifestResponse.ok) {
-    throw new Error(`Failed to fetch yt-dlp checksum manifest (${checksumsUrl}): HTTP ${manifestResponse.status}`);
-  }
-  const expectedSha256 = parseSha256Manifest(await manifestResponse.text()).get(assetName);
+  const expectedSha256 = parseSha256Manifest(manifest).get(assetName);
   if (!expectedSha256) {
     throw new Error(`yt-dlp checksum manifest does not include ${assetName}`);
   }
