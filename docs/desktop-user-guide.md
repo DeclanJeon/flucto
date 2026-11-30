@@ -64,6 +64,8 @@ In **Search videos**, choose **X / Twitter** and use the session row:
   and the OS keychain are never read.
 - **Use cookies.txt / Change cookies.txt** — point at a Netscape-format
   `cookies.txt` you exported yourself.
+- The session row reports its own state: `signed in · renew by <date>`, or
+  `session expired — sign in again` / `file missing — sign in again` in amber.
 - **Clear** — deletes the stored file and turns session search off.
 
 The session is a single file, readable only by your user:
