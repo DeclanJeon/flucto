@@ -6,6 +6,7 @@ import { metadataToVideoInfo } from '../services/mediaInfo.js';
 import { classifyXFailure, xFailureHint } from '../platforms/xStrategy.js';
 import { searchXNative, type XSearchPageRun } from './xNative.js';
 import { searchXApi } from './xApi.js';
+import { parseXHandleQuery, searchXTimeline } from './xTimeline.js';
 import { readXSessionCookies, type XSessionCookie } from './xSession.js';
 import { searchWebIndex, WebIndexSearchError } from './webIndexSearch.js';
 import type { WebIndexDeps } from './webIndexSearch.js';
@@ -49,6 +50,8 @@ export interface XSearchDeps extends WebIndexDeps {
   xApiToken?: string | null;
   /** Injectable fetch for the X API layer (tests). */
   xApiFetch?: typeof fetch;
+  /** Injectable fetch for the public handle-timeline layer (tests). */
+  xTimelineFetch?: typeof fetch;
 }
 
 type SettledOutcome = Exclude<XProbeOutcome, { status: 'inconclusive' }>;
@@ -105,6 +108,27 @@ export async function searchX(
   // Explicit providers run in accuracy order: API v2, then a user session, then
   // the anonymous index plus verification. Only user-enabled layers are tried.
   const attemptErrors: string[] = [];
+
+  // A handle query is served by X's public embed timeline: real X data without
+  // a login, which keyword search cannot offer anonymously.
+  const handle = parseXHandleQuery(trimmed);
+  if (handle) {
+    try {
+      const videos = await searchXTimeline(handle, boundedLimit, { fetchImpl: deps.xTimelineFetch });
+      if (videos.length > 0) {
+        return {
+          videos,
+          method: 'native',
+          searchUrl: `https://x.com/${handle}`,
+          session: 'anonymous',
+        };
+      }
+      attemptErrors.push(`@${handle} has no recent video posts on the public timeline.`);
+    } catch (error: unknown) {
+      attemptErrors.push(`X timeline search failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
   if (deps.xApiToken) {
     try {
       const videos = await searchXApi(trimmed, boundedLimit, { token: deps.xApiToken, fetchImpl: deps.xApiFetch });

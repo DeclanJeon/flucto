@@ -12,6 +12,7 @@
 | P1 익명 인덱스 + 검증 | 완료 | `src/main/search/xSearch.ts` (후보 보강·캐시·예산), `services/videoSearch.ts` 주입 |
 | P2 opt-in X 세션 | 완료 (cookies.txt 한정) | `search/xSession.ts`, `search/xNative.ts`, `search/xSessionHandlers.ts`, 설정 `xSession`, 검색 UI, CLI `--x-cookies` |
 | P3 공식 API v2 | 완료 | `src/main/search/xApi.ts`, safeStorage 토큰 저장(`xSessionHandlers.ts`), `FLUCTO_X_API_TOKEN` 폴백 |
+| 핸들 타임라인(익명) | 완료 | `src/main/search/xTimeline.ts` — `flucto search "@handle"`. Node fetch/headless Chrome은 X 엣지에서 429이므로 curl로 같은 공개 HTML을 읽고, 실패 시 인덱스로 폴백 |
 | 세션 진단·다중 영상 | 완료 | `flucto doctor --x-cookies PATH`(쿠키 개수/auth_token 여부만 표시), `--x-items 1,2` |
 
 구현하며 바뀐 결정:

@@ -17,6 +17,7 @@ ${c.bold('Usage')}
   flucto search "<keyword>" [--platform SITE|all] [--limit 20] [--x-cookies PATH] [--json]
       ${c.dim('(default --platform all searches every supported site; --limit is the total result cap)')}
       ${c.dim('(--x-cookies opts one search into a logged-in X session; without it X search stays anonymous)')}
+      ${c.dim('(an @handle query such as "@NFL" reads the public X timeline, so it works without a login)')}
   flucto discover ["query"] [--platform SITE|all] [--limit 20] [--status STATUS] [--sort relevance|popularity] [--json]
       ${c.dim('(optional query scopes general AI-video discovery; public-metadata only; never downloads candidates)')}
   flucto craft build [--skills DIR] [--book-extracts FILE] [-o DIR] [--json]
