@@ -70,3 +70,24 @@
 - 남은 미검증: 쿠키 파일 → `searchXNative` 전체 경로. 쿠키 주입/파싱은 단위 테스트로만 확인됐다.
   쿠키를 연결하면 `flucto search "..." --platform twitter --x-cookies cookies.txt`로 즉시 확인 가능하다.
 - Vimeo를 로그인 세션으로 지원하려면 사용자 프로필 재사용이 필요하며, 이는 현재 "익명 검색" 원칙과 충돌하므로 opt-in 설계가 선행되어야 한다.
+
+## Desktop app path with a live X session (2026-12-01)
+
+Verified end to end in the packaged renderer, not just the CLI:
+
+- Settings `xSession` (path only, file mode 0600 under the app's userData) was
+  seeded from a signed-in Chrome profile over CDP; no cookie value is logged,
+  echoed or returned over IPC.
+- Search panel: platform X / Twitter, keyword `커피`, "Use my X session" on ->
+  **4 results in ~20s**, one source, 0 failed, method reported as native.
+- Queue and download: **Add** then **Download All** -> `✅ Downloaded 1/1
+  item(s)!`, 861,063 bytes mp4.
+
+Notes from this run:
+
+- A valid session makes anonymous index fallbacks unnecessary; when X throttles
+  a burst of searches the panel can take longer than a minute or come back
+  empty, and a later retry succeeds.
+- The app would not start on this Linux machine until `ffmpeg` and `yt-dlp`
+  existed in the managed bin directory (`~/.local/share/flucto/bin`); the repo's
+  `bin/` only ships the Windows binaries.
