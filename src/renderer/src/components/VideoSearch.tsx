@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { AlertTriangle, ExternalLink, Loader2, Plus, Search } from 'lucide-react';
-import type { VideoInfo, VideoSearchResponse, VideoSearchScope, XSessionSettings } from '../../../shared/types';
+import type { VideoInfo, VideoSearchResponse, VideoSearchScope, XSessionInfo, XSessionSettings } from '../../../shared/types';
 import { VIDEO_SEARCH_PLATFORM_IDS, VIDEO_SEARCH_SITES } from '../../../shared/videoSearchPlatforms';
 
 const methodLabel = (method: string): string =>
@@ -28,6 +28,7 @@ export function VideoSearch({ onAdd, queuedUrls, disabled }: {
   const [result, setResult] = useState<VideoSearchResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [xSession, setXSession] = useState<XSessionSettings | null>(null);
+  const [xSessionInfo, setXSessionInfo] = useState<XSessionInfo | null>(null);
   const [xSessionError, setXSessionError] = useState<string | null>(null);
   const [xApiStatus, setXApiStatus] = useState<{ configured: boolean; source: 'stored' | 'env' | null } | null>(null);
   const [xApiDraft, setXApiDraft] = useState('');
@@ -38,6 +39,9 @@ export function VideoSearch({ onAdd, queuedUrls, disabled }: {
     window.api.getXSession?.()
       .then((saved) => setXSession(saved))
       .catch(() => { /* older preload without X session support */ });
+    window.api.getXSessionInfo?.()
+      .then((info) => setXSessionInfo(info))
+      .catch(() => { /* session status is optional for older preloads */ });
     window.api.getXApiStatus?.()
       .then((status) => setXApiStatus(status))
       .catch(() => { /* X API token support is optional */ });
@@ -45,10 +49,19 @@ export function VideoSearch({ onAdd, queuedUrls, disabled }: {
 
   const showXSession = scope === 'all' || scope === 'twitter';
 
+  const refreshXSessionInfo = async () => {
+    try {
+      setXSessionInfo(await window.api.getXSessionInfo());
+    } catch {
+      /* keep the previous status */
+    }
+  };
+
   async function saveXSession(next: XSessionSettings) {
     setXSessionError(null);
     try {
       setXSession(await window.api.setXSession(next));
+      void refreshXSessionInfo();
     } catch (cause: unknown) {
       setXSessionError(cause instanceof Error ? cause.message : String(cause));
     }
@@ -73,6 +86,7 @@ export function VideoSearch({ onAdd, queuedUrls, disabled }: {
     try {
       const result = await window.api.openXLogin();
       setXSession(await window.api.getXSession());
+      await refreshXSessionInfo();
       const expiry = result.authExpiresAt ? new Date(result.authExpiresAt).toLocaleDateString() : null;
       setXLoginNote(`X session saved (${result.cookieCount} cookies${expiry ? `, valid to ${expiry}` : ''}).`);
     } catch (cause: unknown) {
@@ -87,6 +101,7 @@ export function VideoSearch({ onAdd, queuedUrls, disabled }: {
     setXSessionError(null);
     try {
       setXSession(await window.api.clearXSession());
+      setXSessionInfo(null);
       setXLoginNote('X session cleared.');
     } catch (cause: unknown) {
       setXSessionError(cause instanceof Error ? cause.message : String(cause));
@@ -122,6 +137,15 @@ export function VideoSearch({ onAdd, queuedUrls, disabled }: {
   const sources = result?.sources ?? [];
   const failedSources = sources.filter((source) => source.error);
   const hasIndexed = sources.some((source) => source.method === 'web-index');
+  const xStatus = (() => {
+    if (!xSession?.cookiesPath || !xSessionInfo) return null;
+    if (!xSessionInfo.exists) return { text: 'file missing — sign in again', warn: true };
+    if (xSessionInfo.expired) return { text: 'session expired — sign in again', warn: true };
+    if (xSessionInfo.authExpiresAt) {
+      return { text: `signed in · renew by ${new Date(xSessionInfo.authExpiresAt).toLocaleDateString()}`, warn: false };
+    }
+    return { text: 'signed in', warn: false };
+  })();
 
   return (
     <section className="w-full max-w-2xl mt-6 rounded-2xl border border-white/10 bg-[#1c1c1e] p-4" aria-label="Video search">
@@ -162,8 +186,9 @@ export function VideoSearch({ onAdd, queuedUrls, disabled }: {
               <button type="button" onClick={() => { void clearXSession(); }}
                 className="rounded bg-white/5 px-2 py-1 text-gray-400 hover:bg-white/10">Clear</button>
             )}
-            <span className="truncate text-gray-500">
+            <span className={`truncate ${xStatus?.warn ? 'text-amber-300' : 'text-gray-500'}`}>
               {xSession.cookiesPath ? xSession.cookiesPath.split(/[\\/]/).pop() : 'No X session'}
+              {xStatus ? ` · ${xStatus.text}` : ''}
             </span>
           </div>
           {xLoginNote && <p className="mt-1 text-gray-400">{xLoginNote}</p>}

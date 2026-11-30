@@ -1,10 +1,11 @@
 import { app, dialog, safeStorage } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { XSessionSettings } from '../../shared/types.js';
+import type { XSessionInfo, XSessionSettings } from '../../shared/types.js';
 import { handleTrustedIpc } from '../security/ipcGuard.js';
 import { getStoredXSession, setStoredXSession, settingsStore } from '../store.js';
 import { loginToX } from './xLoginWindow.js';
+import { readXSessionCookies, xSessionStatus } from './xSession.js';
 
 // Desktop X session settings. The renderer can only reference a cookies.txt
 // file that was chosen through the native picker (or the already-stored path);
@@ -65,6 +66,24 @@ handleTrustedIpc('set-x-api-token', (_event, token: unknown): { configured: bool
 });
 
 handleTrustedIpc('get-x-session', (): XSessionSettings => getStoredXSession());
+
+/**
+ * Login state for the session row: file presence, cookie count and expiry.
+ * Reads the file but never returns a cookie name or value.
+ */
+handleTrustedIpc('get-x-session-info', (): XSessionInfo => {
+  const settings = getStoredXSession();
+  const empty = { cookieCount: 0, authCookie: false, authExpiresAt: null, expired: false };
+  if (!settings.cookiesPath) return { cookiesPath: null, exists: false, ...empty };
+  const cookiesPath = settings.cookiesPath;
+  if (!fs.existsSync(cookiesPath)) return { cookiesPath, exists: false, ...empty };
+  try {
+    return { cookiesPath, exists: true, ...xSessionStatus(readXSessionCookies(cookiesPath)) };
+  } catch {
+    // An unreadable file behaves like an expired session: ask for a new login.
+    return { cookiesPath, exists: true, ...empty, expired: true };
+  }
+});
 
 /** Dedicated Flucto login window: isolated profile, cookies read from our own context. */
 handleTrustedIpc('open-x-login', async (): Promise<{ cookieCount: number; authExpiresAt: string | null }> => {

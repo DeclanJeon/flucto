@@ -91,6 +91,26 @@ export const summarizeXSession = (cookies: XSessionCookie[], now = Date.now()): 
 export const xCookieSummary = (cookies: XSessionCookie[]): string =>
   hasXAuthCookie(cookies) ? 'X session cookies loaded' : 'X session cookies have no valid auth_token';
 
+/** Login state the UI can show without ever exposing a cookie value. */
+export interface XSessionStatus {
+  cookieCount: number;
+  authCookie: boolean;
+  /** ISO expiry of the auth_token, or null when X issued it as a session cookie. */
+  authExpiresAt: string | null;
+  expired: boolean;
+}
+
+export const xSessionStatus = (cookies: XSessionCookie[], now = Date.now()): XSessionStatus => {
+  const auth = cookies.find((cookie) => cookie.name === 'auth_token');
+  const authExpiresAt = auth && auth.expires > 0 ? new Date(auth.expires * 1000).toISOString() : null;
+  return {
+    cookieCount: cookies.length,
+    authCookie: hasXAuthCookie(cookies, now),
+    authExpiresAt,
+    expired: Boolean(authExpiresAt && Date.parse(authExpiresAt) <= now),
+  };
+};
+
 /**
  * Writes X-scoped cookies as a Netscape cookies.txt body. Used by the dedicated
  * login window: cookies come from our own isolated browser context, so no OS

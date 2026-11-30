@@ -12,6 +12,7 @@ import type {
   IElectronAPI,
   NetworkStatusEvent,
   UpdateSettings,
+  XSessionInfo,
   XSessionSettings,
 } from '../shared/types.js';
 
@@ -88,6 +89,7 @@ const api: IElectronAPI = {
   setTranscriptSettings: (settings: TranscriptSettings) => ipcRenderer.invoke('set-transcript-settings', settings),
   pickCookiesFile: () => ipcRenderer.invoke('pick-cookies-file'),
   getXSession: (): Promise<XSessionSettings> => ipcRenderer.invoke('get-x-session'),
+  getXSessionInfo: (): Promise<XSessionInfo> => ipcRenderer.invoke('get-x-session-info'),
   setXSession: (settings: XSessionSettings): Promise<XSessionSettings> => ipcRenderer.invoke('set-x-session', settings),
   pickXCookiesFile: (): Promise<string | null> => ipcRenderer.invoke('pick-x-cookies-file'),
   openXLogin: (): Promise<{ cookieCount: number; authExpiresAt: string | null }> => ipcRenderer.invoke('open-x-login'),

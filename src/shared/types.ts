@@ -53,6 +53,17 @@ export interface XSessionSettings {
   useForDownload: boolean;
 }
 
+/** Non-secret state of the stored X session cookie file. */
+export interface XSessionInfo {
+  cookiesPath: string | null;
+  exists: boolean;
+  cookieCount: number;
+  authCookie: boolean;
+  /** ISO expiry of X's auth_token, or null for a session cookie. */
+  authExpiresAt: string | null;
+  expired: boolean;
+}
+
 export interface TranscriptSettings {
   language: string | null;
   includeTimestamps: boolean;
@@ -492,6 +503,7 @@ export interface IElectronAPI {
   getTranscriptSettings: () => Promise<TranscriptSettings>;
   setTranscriptSettings: (settings: TranscriptSettings) => Promise<void>;
   getXSession: () => Promise<XSessionSettings>;
+  getXSessionInfo: () => Promise<XSessionInfo>;
   setXSession: (settings: XSessionSettings) => Promise<XSessionSettings>;
   pickXCookiesFile: () => Promise<string | null>;
   openXLogin: () => Promise<{ cookieCount: number; authExpiresAt: string | null }>;

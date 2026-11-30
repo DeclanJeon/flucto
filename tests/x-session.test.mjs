@@ -202,3 +202,24 @@ test('X cookies round-trip through the Netscape writer', async () => {
   assert.equal(reparsed[0].httpOnly, true);
   assert.equal(reparsed[2].expires, -1);
 });
+
+test('X session status reports expiry without exposing values', async () => {
+  const { xSessionStatus } = await import('../dist-electron/main/search/xSession.js');
+  const cookies = parseNetscapeCookies(COOKIE_FILE);
+
+  const live = xSessionStatus(cookies, Date.parse('2026-06-01T00:00:00Z'));
+  assert.equal(live.cookieCount, 3);
+  assert.equal(live.authCookie, true);
+  assert.equal(live.authExpiresAt, new Date(1893456000 * 1000).toISOString());
+  assert.equal(live.expired, false);
+  assert.equal(JSON.stringify(live).includes('secret-auth-token'), false);
+
+  const stale = xSessionStatus(cookies, Date.parse('2030-01-01T00:00:00Z'));
+  assert.equal(stale.authCookie, false);
+  assert.equal(stale.expired, true);
+
+  const noAuth = xSessionStatus(cookies.filter((cookie) => cookie.name !== 'auth_token'));
+  assert.equal(noAuth.authCookie, false);
+  assert.equal(noAuth.authExpiresAt, null);
+  assert.equal(noAuth.expired, false);
+});
