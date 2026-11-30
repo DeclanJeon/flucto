@@ -99,7 +99,7 @@ const bestVideoVariant = (media: XTimelineMedia): string | null => {
 
 /** Maps embed payload tweets to canonical status URLs; drops non-video posts. */
 export const xTimelineVideos = (tweets: XTimelineTweet[], handle: string, limit: number): VideoInfo[] => {
-  const videos = new Map<string, VideoInfo & { createdAt: number }>();
+  const videos = new Map<string, { video: VideoInfo; createdAt: number }>();
   for (const tweet of tweets) {
     const id = tweet.id_str;
     if (!id) continue;
@@ -110,21 +110,23 @@ export const xTimelineVideos = (tweets: XTimelineTweet[], handle: string, limit:
     const createdAt = tweet.created_at ? Date.parse(tweet.created_at) : 0;
     const thumbnail = videoMedia.media_url_https ?? '';
     videos.set(id, {
-      id,
-      title: (tweet.full_text ?? '').replace(/\s+/g, ' ').trim().slice(0, 160) || `Post by @${author}`,
-      thumbnail: thumbnail.startsWith('https://') ? `${thumbnail.split('?')[0]}?name=small` : '',
-      duration: videoMedia.video_info?.duration_millis
-        ? Math.round(videoMedia.video_info.duration_millis / 1000)
-        : 0,
-      uploader: `@${author}`,
-      originalUrl: `https://x.com/${author}/status/${id}`,
       createdAt: Number.isFinite(createdAt) ? createdAt : 0,
+      video: {
+        id,
+        title: (tweet.full_text ?? '').replace(/\s+/g, ' ').trim().slice(0, 160) || `Post by @${author}`,
+        thumbnail: thumbnail.startsWith('https://') ? `${thumbnail.split('?')[0]}?name=small` : '',
+        duration: videoMedia.video_info?.duration_millis
+          ? Math.round(videoMedia.video_info.duration_millis / 1000)
+          : 0,
+        uploader: `@${author}`,
+        originalUrl: `https://x.com/${author}/status/${id}`,
+      },
     });
   }
   return Array.from(videos.values())
     .sort((left, right) => right.createdAt - left.createdAt)
     .slice(0, limit)
-    .map(({ createdAt: _createdAt, ...video }) => video);
+    .map((entry) => entry.video);
 };
 
 const TIMELINE_NAV_TIMEOUT_MS = 25_000;
