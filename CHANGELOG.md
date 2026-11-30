@@ -1,5 +1,24 @@
 # Changelog
 
+## [1.26.0](https://github.com/DeclanJeon/flucto/compare/v1.25.2...v1.26.0) (2026-11-30)
+
+### Features
+
+* **search:** add anonymous X handle timelines for search ([ef7e04b](https://github.com/DeclanJeon/flucto/commit/ef7e04bc1aaf14bad02da4dac7e2b320d24e9166))
+* **search:** make X search and download work end to end ([719c84b](https://github.com/DeclanJeon/flucto/commit/719c84bc74d699add7497bf22960c99e5b39df94))
+* **x:** add an isolated Sign in to X window ([1a92770](https://github.com/DeclanJeon/flucto/commit/1a927706463fff5fa382033322568d0b65a9ea0d))
+* **x:** show X session state in the search panel ([6b462e0](https://github.com/DeclanJeon/flucto/commit/6b462e06c13b5805192abd07726c035659a7ad0d))
+
+### Bug Fixes
+
+* **build:** retry the yt-dlp checksum manifest ([abfca0e](https://github.com/DeclanJeon/flucto/commit/abfca0e750bc258b1a72b6e9b37d9ee5421179ee))
+* **search:** add a Reddit Atom tier and label Vimeo as index-only ([1195ed6](https://github.com/DeclanJeon/flucto/commit/1195ed6c71d037e31f844d1f4e2a7c45c0dfe0d4))
+* **search:** drop the dead Reddit RSS tier and classify X navigation walls ([8609085](https://github.com/DeclanJeon/flucto/commit/8609085a51e50e0a956bb1725b91cf3c0eeb506a))
+* **sources:** make Threads search accurate and downloads resilient ([8b4e525](https://github.com/DeclanJeon/flucto/commit/8b4e52504dc65e3990dbf874c71060b63ffdf713))
+* **x:** read logged-in X search results again ([0c97529](https://github.com/DeclanJeon/flucto/commit/0c975290373cbf6c55856cf63f12fcf2ab8eb468))
+* **x:** recognise the onboarding login wall X serves anonymous sessions ([3a07d5f](https://github.com/DeclanJeon/flucto/commit/3a07d5f09d98c7cdbd0c528089e9bcff89553074))
+* **x:** use the clip length from X's player label ([08c8699](https://github.com/DeclanJeon/flucto/commit/08c8699d5f3aaa1ef03146ceffeb0733dbc53139))
+
 ## [1.25.2](https://github.com/DeclanJeon/flucto/compare/v1.25.1...v1.25.2) (2026-11-29)
 
 ### Bug Fixes
