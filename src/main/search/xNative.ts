@@ -9,7 +9,8 @@ import type { XSessionCookie } from './xSession.js';
 // result cards are read from the DOM, and everything is closed afterwards.
 
 const NAV_TIMEOUT_MS = 25_000;
-const SCROLL_WAIT_MS = 1200;
+const RESULT_WAIT_MS = 20_000;
+const RESULT_POLL_MS = 1_000;
 const MAX_LIMIT = 50;
 const DEFAULT_MAX_SCROLLS = 3;
 
@@ -66,7 +67,7 @@ export const xDurationSeconds = (text: string): number => {
 };
 
 /** Serialized into page.evaluate; keep it free of Node-side references. */
-function collectXCards(): XSearchCard[] {
+export function collectXCards(): XSearchCard[] {
   const cards: XSearchCard[] = [];
   const seen = new Set<string>();
   const durationOf = (text: string): number => {
@@ -78,7 +79,9 @@ function collectXCards(): XSearchCard[] {
     return longest;
   };
   for (const article of Array.from(document.querySelectorAll('article[data-testid="tweet"], article'))) {
-    if (article.querySelector('[data-testid="placementTracking"]')) continue;
+    // X attaches `placementTracking` to ordinary search results too, so judge
+    // promoted posts by their visible label instead of that node.
+    if (/(?:^|\n)\s*(?:Promoted|프로모션|広告|Реклама|Anzeige)\s*(?:\n|$)/i.test((article as HTMLElement).innerText ?? '')) continue;
     const anchor = Array.from(article.querySelectorAll('a[href*="/status/"]'))
       .find(link => /\/status\/\d+/.test(link.getAttribute('href') ?? ''));
     if (!anchor) continue;
@@ -90,10 +93,14 @@ function collectXCards(): XSearchCard[] {
     const text = (article.querySelector('[data-testid="tweetText"]')?.textContent ?? '').replace(/\s+/g, ' ').trim();
     const image = article.querySelector('img[src*="pbs.twimg.com"]');
     const thumb = (image?.getAttribute('src') ?? '').trim();
-    const hasVideo = article.querySelector('video, [data-testid="videoPlayer"], [data-testid="videoComponent"]') !== null;
     const timeSource = Array.from(article.querySelectorAll('div, span'))
       .map(element => element.textContent ?? '')
       .join(' ');
+    // A video player node is the primary signal. When media loading is blocked
+    // the node can be absent, but X still prints the player label ("0:01 / 0:20"),
+    // which a text/image post never has.
+    const hasVideo = article.querySelector('video, [data-testid="videoPlayer"], [data-testid="videoComponent"]') !== null
+      || /(?:^|\s)\d{1,2}:\d{2}(?::\d{2})?(?=\s|$)/.test(timeSource);
     cards.push({ href: url.href, text, hasVideo, thumb, duration: durationOf(timeSource) });
   }
   return cards;
@@ -117,12 +124,23 @@ async function scrapeXSearchPage(
         : 'timeout';
       return { pageUrl: page.url(), state, cards: [] };
     }
+    // X search is a SPA: results arrive after the initial DOM and keep loading
+    // while scrolling. Poll on a time budget instead of a fixed scroll count so
+    // a slow first render is not mistaken for an expired session.
+    const deadline = Date.now() + RESULT_WAIT_MS;
     let cards: XSearchCard[] = [];
-    for (let attempt = 0; attempt <= maxScrolls; attempt += 1) {
+    let scrolls = 0;
+    while (Date.now() <= deadline) {
       cards = await page.evaluate(collectXCards).catch(() => [] as XSearchCard[]);
-      if (cards.length > 0) break;
-      await page.evaluate(() => window.scrollBy(0, window.innerHeight * 2)).catch(() => {});
-      await page.waitForTimeout(SCROLL_WAIT_MS);
+      // Cards can appear before their player nodes; wait for one that already
+      // looks like a video so the caller does not read a half-rendered page.
+      if (cards.some(card => card.hasVideo)) break;
+      if (isXLoginWallUrl(page.url())) break;
+      if (scrolls < maxScrolls) {
+        await page.evaluate(() => window.scrollBy(0, window.innerHeight * 2)).catch(() => {});
+        scrolls += 1;
+      }
+      await page.waitForTimeout(RESULT_POLL_MS);
     }
     const pageUrl = page.url();
     if (cards.length > 0) return { pageUrl, state: 'results', cards };
