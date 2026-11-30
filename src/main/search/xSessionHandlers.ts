@@ -1,8 +1,10 @@
-import { dialog, safeStorage } from 'electron';
+import { app, dialog, safeStorage } from 'electron';
+import fs from 'node:fs';
 import path from 'node:path';
 import type { XSessionSettings } from '../../shared/types.js';
 import { handleTrustedIpc } from '../security/ipcGuard.js';
 import { getStoredXSession, setStoredXSession, settingsStore } from '../store.js';
+import { loginToX } from './xLoginWindow.js';
 
 // Desktop X session settings. The renderer can only reference a cookies.txt
 // file that was chosen through the native picker (or the already-stored path);
@@ -63,6 +65,24 @@ handleTrustedIpc('set-x-api-token', (_event, token: unknown): { configured: bool
 });
 
 handleTrustedIpc('get-x-session', (): XSessionSettings => getStoredXSession());
+
+/** Dedicated Flucto login window: isolated profile, cookies read from our own context. */
+handleTrustedIpc('open-x-login', async (): Promise<{ cookieCount: number; authExpiresAt: string | null }> => {
+  const profileDir = path.join(app.getPath('userData'), 'x-login-profile');
+  const cookiesPath = path.join(app.getPath('userData'), 'x-session.cookies.txt');
+  const result = await loginToX(profileDir, cookiesPath);
+  const current = getStoredXSession();
+  setStoredXSession({ ...current, cookiesPath: result.cookiesPath, useForSearch: true });
+  return { cookieCount: result.cookieCount, authExpiresAt: result.authExpiresAt };
+});
+
+handleTrustedIpc('clear-x-session', (): XSessionSettings => {
+  const current = getStoredXSession();
+  if (current.cookiesPath) fs.rmSync(current.cookiesPath, { force: true });
+  const next: XSessionSettings = { cookiesPath: null, useForSearch: false, useForDownload: false };
+  setStoredXSession(next);
+  return next;
+});
 
 handleTrustedIpc('pick-x-cookies-file', async (): Promise<string | null> => {
   const result = await dialog.showOpenDialog({

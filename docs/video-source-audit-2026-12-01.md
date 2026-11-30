@@ -65,6 +65,8 @@
   `x.com/search?f=video`가 **7개 카드 전부 영상**으로 렌더, `article[data-testid="tweet"]` →
   `a[href*="/status/"]` → `/status/<id>` 추출 성공, 썸네일(`img[src*="pbs.twimg.com"]`) 존재.
   같은 검증에서 duration 라벨이 `0:01 / 0:20` 형식임을 확인해, **가장 긴 시간값**을 클립 길이로 쓰도록 수정했다(1초 → 20초).
+- **Flucto 전용 로그인 창 구현**: 격리된 persistent profile에서 `context.cookies()`로 세션을 받아 0600 cookies.txt로 저장한다.
+  실측: 창이 열리고 8초 타임아웃 시 오류·잔여 프로세스·쿠키 파일이 모두 남지 않음을 확인. (실제 X 로그인은 사람 입력이 필요)
 - 남은 미검증: 쿠키 파일 → `searchXNative` 전체 경로. 쿠키 주입/파싱은 단위 테스트로만 확인됐다.
   쿠키를 연결하면 `flucto search "..." --platform twitter --x-cookies cookies.txt`로 즉시 확인 가능하다.
 - Vimeo를 로그인 세션으로 지원하려면 사용자 프로필 재사용이 필요하며, 이는 현재 "익명 검색" 원칙과 충돌하므로 opt-in 설계가 선행되어야 한다.

@@ -494,6 +494,8 @@ export interface IElectronAPI {
   getXSession: () => Promise<XSessionSettings>;
   setXSession: (settings: XSessionSettings) => Promise<XSessionSettings>;
   pickXCookiesFile: () => Promise<string | null>;
+  openXLogin: () => Promise<{ cookieCount: number; authExpiresAt: string | null }>;
+  clearXSession: () => Promise<XSessionSettings>;
   getXApiStatus: () => Promise<{ configured: boolean; source: 'stored' | 'env' | null }>;
   setXApiToken: (token: string) => Promise<{ configured: boolean }>;
   pickCookiesFile: () => Promise<string | null>;

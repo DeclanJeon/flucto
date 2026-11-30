@@ -190,3 +190,15 @@ test('X clip length uses the longest time label, not the player position', async
   assert.equal(xDurationSeconds('no time here'), 0);
   assert.equal(xDurationSeconds(''), 0);
 });
+
+test('X cookies round-trip through the Netscape writer', async () => {
+  const { serializeNetscapeCookies } = await import('../dist-electron/main/search/xSession.js');
+  const original = parseNetscapeCookies(COOKIE_FILE);
+  const text = serializeNetscapeCookies(original);
+  assert.match(text, /^# Netscape HTTP Cookie File/);
+  assert.match(text, /#HttpOnly_\.x\.com\tTRUE\t\/\tTRUE\t1893456000\tauth_token\t/);
+  const reparsed = parseNetscapeCookies(text);
+  assert.deepEqual(reparsed.map((cookie) => cookie.name), original.map((cookie) => cookie.name));
+  assert.equal(reparsed[0].httpOnly, true);
+  assert.equal(reparsed[2].expires, -1);
+});

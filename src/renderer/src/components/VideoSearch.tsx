@@ -31,6 +31,8 @@ export function VideoSearch({ onAdd, queuedUrls, disabled }: {
   const [xSessionError, setXSessionError] = useState<string | null>(null);
   const [xApiStatus, setXApiStatus] = useState<{ configured: boolean; source: 'stored' | 'env' | null } | null>(null);
   const [xApiDraft, setXApiDraft] = useState('');
+  const [xLoginBusy, setXLoginBusy] = useState(false);
+  const [xLoginNote, setXLoginNote] = useState<string | null>(null);
 
   useEffect(() => {
     window.api.getXSession?.()
@@ -59,6 +61,33 @@ export function VideoSearch({ onAdd, queuedUrls, disabled }: {
       const path = await window.api.pickXCookiesFile();
       if (!path) return;
       await saveXSession({ ...xSession, cookiesPath: path, useForSearch: true });
+    } catch (cause: unknown) {
+      setXSessionError(cause instanceof Error ? cause.message : String(cause));
+    }
+  }
+
+  async function openXLogin() {
+    setXSessionError(null);
+    setXLoginBusy(true);
+    setXLoginNote('A Chrome window opened. Sign in to X there; this panel updates when the session is detected.');
+    try {
+      const result = await window.api.openXLogin();
+      setXSession(await window.api.getXSession());
+      const expiry = result.authExpiresAt ? new Date(result.authExpiresAt).toLocaleDateString() : null;
+      setXLoginNote(`X session saved (${result.cookieCount} cookies${expiry ? `, valid to ${expiry}` : ''}).`);
+    } catch (cause: unknown) {
+      setXLoginNote(null);
+      setXSessionError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setXLoginBusy(false);
+    }
+  }
+
+  async function clearXSession() {
+    setXSessionError(null);
+    try {
+      setXSession(await window.api.clearXSession());
+      setXLoginNote('X session cleared.');
     } catch (cause: unknown) {
       setXSessionError(cause instanceof Error ? cause.message : String(cause));
     }
@@ -120,14 +149,24 @@ export function VideoSearch({ onAdd, queuedUrls, disabled }: {
             Use my X session for X search (native results)
           </label>
           <div className="mt-2 flex flex-wrap items-center gap-2">
+            <button type="button" onClick={() => { void openXLogin(); }} disabled={xLoginBusy}
+              className="flex items-center gap-2 rounded bg-blue-600 px-2 py-1 text-white hover:bg-blue-500 disabled:opacity-50">
+              {xLoginBusy ? <Loader2 size={12} className="animate-spin" /> : null}
+              Sign in to X
+            </button>
             <button type="button" onClick={() => { void chooseXCookiesFile(); }}
               className="rounded bg-white/10 px-2 py-1 text-gray-200 hover:bg-white/20">
-              {xSession.cookiesPath ? 'Change cookies.txt' : 'Choose X cookies.txt'}
+              {xSession.cookiesPath ? 'Change cookies.txt' : 'Use cookies.txt'}
             </button>
+            {xSession.cookiesPath && (
+              <button type="button" onClick={() => { void clearXSession(); }}
+                className="rounded bg-white/5 px-2 py-1 text-gray-400 hover:bg-white/10">Clear</button>
+            )}
             <span className="truncate text-gray-500">
-              {xSession.cookiesPath ? xSession.cookiesPath.split(/[\\/]/).pop() : 'No session file selected'}
+              {xSession.cookiesPath ? xSession.cookiesPath.split(/[\\/]/).pop() : 'No X session'}
             </span>
           </div>
+          {xLoginNote && <p className="mt-1 text-gray-400">{xLoginNote}</p>}
           <p className="mt-1 text-gray-500">
             Anonymous search falls back to public indexes. A session gives real X results, but X may limit automated collection and your account could be affected — use a dedicated account.
           </p>
