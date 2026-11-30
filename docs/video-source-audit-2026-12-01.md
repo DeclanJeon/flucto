@@ -15,7 +15,7 @@
 | VK Video | ✓ native 3건 | ✓ (재시도 후) | 일시적 추출 실패 | 동일 |
 | TikTok | ✓ web-index 3건 | ✓ | 정상(익명 네이티브는 로그인 필요) | — |
 | Threads | △ 네이티브/로그인월 혼재 | ✗ (이미지 전용 글) | 검색 오탐 | 게시물 API로 비디오 여부 검증 |
-| Reddit | ✗ HTTP 403 | — | 네트워크 봇 차단 | JSON → Atom 피드(`rss.reddit.com`) → 인덱스 3단계로 확장, 3단계 사유 모두 표시 |
+| Reddit | ✗ HTTP 403 | — | 네트워크 봇 차단 | 사유 표시 강화. 검색 RSS는 존재하지 않음(www·old·rss 호스트 모두 404/로그인 리다이렉트) 확인 후 제외 |
 | Vimeo | ✗ 403 + 인덱스 차단 | — | Cloudflare 차단 + 네이티브 검색 API 없음(401) | `nativeError`로 "인덱스 전용" 명시 |
 | Instagram | ✗ 로그인 월 | — | 익명 검색 불가 | 네이티브 검색 없음(인덱스 전용) |
 | X / Twitter | ✗ 키워드(로그인 필요) / ✓ `@handle` | ✓ | 키워드는 세션/토큰 필요 | 핸들 타임라인 레이어 사용 |
@@ -30,8 +30,9 @@
 3. **일시 오류 재시도** — X 외 플랫폼도 `HTTP 5xx`, timeout, connection reset, "No video formats found",
    "Unable to extract player" 같은 일시 오류에 1회 자동 재시도(실측에서 OK.ru/VK가 2번째에 성공).
 4. **실패 안내** — OK.ru player 미추출, VK 포맷 없음, 선택 화질 없음에 대해 원인 문구를 추가.
-5. **Reddit 검색 3단계** — `search.json` → `rss.reddit.com/search.rss`(Atom, v.redd.it·지원 사이트 링크만) → 공개 인덱스.
-   각 단계 실패 사유를 모두 모아 `nativeError`에 남긴다. JSON 403인 네트워크에서도 피드가 열리면 결과를 얻는다.
+5. **Reddit 검색** — `search.json` → 공개 인덱스. 실측으로 Reddit 검색 RSS 부재를 확인했다:
+   `www.reddit.com/search.rss` 404, `rss.reddit.com/search.rss` 404, `old.reddit.com/search.rss`는 로그인 리다이렉트.
+   따라서 RSS 티어는 넣지 않고, 실패 사유(HTTP 코드 포함)를 `nativeError`/오류 메시지에 남긴다.
 6. **Vimeo 안내** — 익명 키워드 검색 API가 없음을 확인(사이트 403, api.vimeo.com 401). 결과가 인덱스에서 온 것임을 명시.
 
 ## 환경 때문에 확인하지 못한 것
@@ -47,3 +48,16 @@
 - Vimeo에 공개 네이티브 검색 경로가 있는지 재조사(현재 인덱스 의존).
 - Reddit은 주거용 네트워크에서 `search.json` 200 여부 확인 후 필요 시 RSS 경로 추가.
 - Bilibili는 로그인 cookies.txt를 연결해 1080P/프리미엄 포맷까지 검증.
+
+## agbrowse(사용자 세션) 재확인 — 2026-12-01
+
+| 확인 항목 | 명령 | 결과 |
+| --- | --- | --- |
+| Reddit 검색 JSON | `agbrowse fetch search.json --browser-session user` | `blocked` ("blocked by network security") — 세션으로도 차단 |
+| Reddit 검색 RSS | `search.rss`(www/rss/old) | 404 또는 로그인 리다이렉트. **검색 RSS 엔드포인트 없음** → RSS 티어 제거 |
+| Vimeo 검색 | `agbrowse fetch vimeo.com/search --browser-session user` | `strong_ok` — 로그인 브라우저에서는 결과 렌더. 익명/헤드리스는 403(Cloudflare)이라 제품 기본 경로로는 불가 |
+| X 검색(익명) | `xNative.searchXNative` + 더미 쿠키 | `XSessionError: logged out or expired` — 페이지 이동 단계의 401/403을 로그인 월로 분류하도록 수정 |
+
+- X는 실제 로그인 쿠키가 없어 카드 셀렉터(`article[data-testid="tweet"]`)의 실검증은 남아 있다.
+  쿠키를 연결하면 `flucto search "..." --platform twitter --x-cookies cookies.txt`로 바로 확인 가능하다.
+- Vimeo를 로그인 세션으로 지원하려면 사용자 프로필 재사용이 필요하며, 이는 현재 "익명 검색" 원칙과 충돌하므로 opt-in 설계가 선행되어야 한다.

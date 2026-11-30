@@ -77,7 +77,16 @@ async function scrapeXSearchPage(
   maxScrolls: number,
 ): Promise<XSearchPageRun> {
   return withAnonymousPage(async (page) => {
-    await page.goto(url, { waitUntil: 'domcontentloaded', timeout: NAV_TIMEOUT_MS });
+    try {
+      await page.goto(url, { waitUntil: 'domcontentloaded', timeout: NAV_TIMEOUT_MS });
+    } catch (error: unknown) {
+      // X answers an expired/invalid session with a non-2xx search page, which
+      // Playwright reports as a navigation error. Treat it as a session wall so
+      // the caller can fall back instead of surfacing a raw page.goto message.
+      const message = error instanceof Error ? error.message : String(error);
+      const state = /401|403|HTTP_RESPONSE_CODE_FAILURE|login/i.test(message) ? 'login-wall' : 'timeout';
+      return { pageUrl: page.url(), state, cards: [] };
+    }
     let cards: XSearchCard[] = [];
     for (let attempt = 0; attempt <= maxScrolls; attempt += 1) {
       cards = await page.evaluate(collectXCards).catch(() => [] as XSearchCard[]);

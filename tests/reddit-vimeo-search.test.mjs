@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseRedditRss, searchReddit } from '../dist-electron/main/search/reddit.js';
+import { searchReddit } from '../dist-electron/main/search/reddit.js';
 import { searchVimeo, VIMEO_INDEX_ONLY_NOTE } from '../dist-electron/main/search/vimeo.js';
 
-// Reddit serves JSON to some networks and blocks it on others, so search tries
-// JSON, then the Atom feed, then the public index. fetch is injected here.
+// Reddit answers anonymous JSON with 403 on many networks. Reddit has no
+// search RSS endpoint (verified live: www/old/rss.reddit.com all answer 404 or
+// a login redirect), so the tiers are JSON search and then the public index.
 
 const listing = {
   kind: 'Listing',
@@ -36,27 +37,9 @@ const listing = {
   },
 };
 
-const rss = `<?xml version="1.0" encoding="UTF-8"?>
-<feed xmlns="http://www.w3.org/2005/Atom">
-  <entry>
-    <title>Harbour &amp; pier clip</title>
-    <link rel="alternate" href="https://www.reddit.com/r/videos/comments/abc123/harbour_and_pier/" />
-    <content type="html">&lt;a href="https://v.redd.it/xyz"&gt;video&lt;/a&gt;</content>
-  </entry>
-  <entry>
-    <title>An article</title>
-    <link rel="alternate" href="https://www.reddit.com/r/news/comments/ghi789/an_article/" />
-    <content type="html">&lt;a href="https://example.com/story"&gt;story&lt;/a&gt;</content>
-  </entry>
-</feed>`;
-
 const jsonResponse = (body, status = 200) => new Response(JSON.stringify(body), {
   status,
   headers: { 'content-type': 'application/json' },
-});
-const textResponse = (body, status = 200) => new Response(body, {
-  status,
-  headers: { 'content-type': 'application/atom+xml' },
 });
 
 test('Reddit JSON search keeps only video posts', async () => {
@@ -72,20 +55,7 @@ test('Reddit JSON search keeps only video posts', async () => {
   assert.equal(result.videos[0].originalUrl, 'https://www.reddit.com/r/videos/comments/abc123/harbour_timelapse/');
 });
 
-test('Reddit falls back to the Atom feed when JSON is blocked', async () => {
-  const result = await searchReddit('coffee', 5, {
-    fetchImpl: async (url) => {
-      if (String(url).includes('search.json')) return new Response('blocked', { status: 403 });
-      return textResponse(rss);
-    },
-  });
-  assert.equal(result.method, 'native');
-  assert.deepEqual(result.videos.map((video) => video.id), ['abc123']);
-  assert.equal(result.videos[0].title, 'Harbour & pier clip');
-  assert.equal(result.videos[0].uploader, 'r/videos');
-});
-
-test('Reddit reports every native tier before using the index', async () => {
+test('Reddit reports the block reason before falling back to the index', async () => {
   const result = await searchReddit('coffee', 5, {
     fetchImpl: async () => new Response('blocked', { status: 403 }),
     runPage: async (url) => ({
@@ -97,16 +67,8 @@ test('Reddit reports every native tier before using the index', async () => {
   });
   assert.equal(result.method, 'web-index');
   assert.equal(result.videos.length, 0);
-  assert.match(result.nativeError, /JSON search: reddit search API rejected/);
-  assert.match(result.nativeError, /RSS search: reddit RSS search rejected/);
-});
-
-test('Reddit feed parsing decodes entities and ignores non-post links', () => {
-  const entries = parseRedditRss(rss);
-  assert.equal(entries.length, 2);
-  assert.equal(entries[0].title, 'Harbour & pier clip');
-  assert.equal(entries[0].permalink, 'https://www.reddit.com/r/videos/comments/abc123/harbour_and_pier/');
-  assert.equal(parseRedditRss('<feed><entry><title>x</title></entry></feed>').length, 0);
+  assert.match(result.nativeError, /reddit search is blocked on this network/);
+  assert.match(result.nativeError, /HTTP 403/);
 });
 
 test('Vimeo search states it is index-only', async () => {
