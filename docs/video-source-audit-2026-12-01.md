@@ -91,3 +91,17 @@ Notes from this run:
 - The app would not start on this Linux machine until `ffmpeg` and `yt-dlp`
   existed in the managed bin directory (`~/.local/share/flucto/bin`); the repo's
   `bin/` only ships the Windows binaries.
+
+## Packaged Linux build (AppImage)
+
+`npm run dist:linux` produced `release/Flucto-1.25.2-x86_64.AppImage` (326 MB) and
+it was exercised as an installed app, not from the repo:
+
+- Bundle contains `resources/bin/{ffmpeg,ffprobe,yt-dlp}` for Linux.
+- App starts, reads the stored X session, and the search panel returned **3
+  results** for `커피` on X; queue + Download All produced a 5.6 MB mp4.
+- Building without those binaries is what made the app exit on start earlier, so
+  every `dist*` script now runs `scripts/setup-binaries.mjs` first (`predist`
+  hooks) and therefore always bundles the build platform's binaries.
+- Building on Linux therefore leaves Linux binaries in `bin/`; they are build
+  outputs and should not be committed.
