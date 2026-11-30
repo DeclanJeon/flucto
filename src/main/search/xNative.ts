@@ -40,6 +40,17 @@ export class XSessionError extends Error {
   }
 }
 
+/**
+ * X redirects logged-out sessions to several different walls, including
+ * `/i/jf/onboarding/web?...&mode=login` (verified live in 2026-12).
+ */
+export const isXLoginWallUrl = (rawUrl: string): boolean => {
+  let url: URL;
+  try { url = new URL(rawUrl); } catch { return false; }
+  if (/^\/(?:i\/flow\/login|i\/flow\/signup|i\/jf\/onboarding|login|signup)\b/.test(url.pathname)) return true;
+  return url.searchParams.get('mode') === 'login';
+};
+
 /** Serialized into page.evaluate; keep it free of Node-side references. */
 function collectXCards(): XSearchCard[] {
   const cards: XSearchCard[] = [];
@@ -84,7 +95,9 @@ async function scrapeXSearchPage(
       // Playwright reports as a navigation error. Treat it as a session wall so
       // the caller can fall back instead of surfacing a raw page.goto message.
       const message = error instanceof Error ? error.message : String(error);
-      const state = /401|403|HTTP_RESPONSE_CODE_FAILURE|login/i.test(message) ? 'login-wall' : 'timeout';
+      const state = isXLoginWallUrl(page.url()) || /401|403|HTTP_RESPONSE_CODE_FAILURE|login/i.test(message)
+        ? 'login-wall'
+        : 'timeout';
       return { pageUrl: page.url(), state, cards: [] };
     }
     let cards: XSearchCard[] = [];
@@ -96,9 +109,7 @@ async function scrapeXSearchPage(
     }
     const pageUrl = page.url();
     if (cards.length > 0) return { pageUrl, state: 'results', cards };
-    let pathname = '';
-    try { pathname = new URL(pageUrl).pathname; } catch { /* keep empty */ }
-    if (/\/(?:i\/flow\/login|login|i\/flow\/signup)/.test(pathname)) {
+    if (isXLoginWallUrl(pageUrl)) {
       return { pageUrl, state: 'login-wall', cards: [] };
     }
     const bodyText = await page.evaluate(() => document.body?.innerText ?? '').catch(() => '');

@@ -169,3 +169,14 @@ test('session diagnostics report counts only, never cookie values', () => {
   assert.deepEqual(summary, { cookieCount: 3, authCookie: true, expired: 0, sessionCookies: 1 });
   assert.ok(!JSON.stringify(summary).includes('secret-auth-token'));
 });
+
+test('X login walls cover the onboarding redirect X actually serves', async () => {
+  const { isXLoginWallUrl } = await import('../dist-electron/main/search/xNative.js');
+  // Captured live from a logged-out browser profile.
+  assert.equal(isXLoginWallUrl('https://x.com/i/jf/onboarding/web?redirect_after_login=%2Fsearch%3Ff%3Dvideo%26q%3Dcoffee&mode=login'), true);
+  assert.equal(isXLoginWallUrl('https://x.com/i/flow/login?redirect_after_login=%2Fhome'), true);
+  assert.equal(isXLoginWallUrl('https://x.com/login'), true);
+  assert.equal(isXLoginWallUrl('https://x.com/search?q=coffee&f=video'), false);
+  assert.equal(isXLoginWallUrl('https://x.com/i/status/123'), false);
+  assert.equal(isXLoginWallUrl('not a url'), false);
+});

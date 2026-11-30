@@ -57,6 +57,9 @@
 | Reddit 검색 RSS | `search.rss`(www/rss/old) | 404 또는 로그인 리다이렉트. **검색 RSS 엔드포인트 없음** → RSS 티어 제거 |
 | Vimeo 검색 | `agbrowse fetch vimeo.com/search --browser-session user` | `strong_ok` — 로그인 브라우저에서는 결과 렌더. 익명/헤드리스는 403(Cloudflare)이라 제품 기본 경로로는 불가 |
 | X 검색(익명) | `xNative.searchXNative` + 더미 쿠키 | `XSessionError: logged out or expired` — 페이지 이동 단계의 401/403을 로그인 월로 분류하도록 수정 |
+| X 로그아웃 리다이렉트 | CDP(9223) 세션으로 실제 접속 | `/i/jf/onboarding/web?...&mode=login` — 기존 정규식이 놓치던 월. `isXLoginWallUrl()`로 통합 |
+| Threads 검색 DOM | CDP 세션, 4회 스크롤 | 게시물 링크 46개, `<video>` 0개 — 현재 "coffee" 결과에 영상이 없어 네이티브 결과 0이 정상 |
+| Instagram | CDP 세션 | `/accounts/login/` 리다이렉트 재확인 |
 
 - X는 실제 로그인 쿠키가 없어 카드 셀렉터(`article[data-testid="tweet"]`)의 실검증은 남아 있다.
   쿠키를 연결하면 `flucto search "..." --platform twitter --x-cookies cookies.txt`로 바로 확인 가능하다.
