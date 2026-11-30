@@ -61,6 +61,10 @@
 | Threads 검색 DOM | CDP 세션, 4회 스크롤 | 게시물 링크 46개, `<video>` 0개 — 현재 "coffee" 결과에 영상이 없어 네이티브 결과 0이 정상 |
 | Instagram | CDP 세션 | `/accounts/login/` 리다이렉트 재확인 |
 
-- X는 실제 로그인 쿠키가 없어 카드 셀렉터(`article[data-testid="tweet"]`)의 실검증은 남아 있다.
-  쿠키를 연결하면 `flucto search "..." --platform twitter --x-cookies cookies.txt`로 바로 확인 가능하다.
+- X는 로그인된 프로필(`agbrowse-main/Default`, "내 Chrome")로 CDP 검증을 마쳤다. 결과:
+  `x.com/search?f=video`가 **7개 카드 전부 영상**으로 렌더, `article[data-testid="tweet"]` →
+  `a[href*="/status/"]` → `/status/<id>` 추출 성공, 썸네일(`img[src*="pbs.twimg.com"]`) 존재.
+  같은 검증에서 duration 라벨이 `0:01 / 0:20` 형식임을 확인해, **가장 긴 시간값**을 클립 길이로 쓰도록 수정했다(1초 → 20초).
+- 남은 미검증: 쿠키 파일 → `searchXNative` 전체 경로. 쿠키 주입/파싱은 단위 테스트로만 확인됐다.
+  쿠키를 연결하면 `flucto search "..." --platform twitter --x-cookies cookies.txt`로 즉시 확인 가능하다.
 - Vimeo를 로그인 세션으로 지원하려면 사용자 프로필 재사용이 필요하며, 이는 현재 "익명 검색" 원칙과 충돌하므로 opt-in 설계가 선행되어야 한다.

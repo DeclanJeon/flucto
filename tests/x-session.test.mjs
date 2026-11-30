@@ -180,3 +180,13 @@ test('X login walls cover the onboarding redirect X actually serves', async () =
   assert.equal(isXLoginWallUrl('https://x.com/i/status/123'), false);
   assert.equal(isXLoginWallUrl('not a url'), false);
 });
+
+test('X clip length uses the longest time label, not the player position', async () => {
+  const { xDurationSeconds } = await import('../dist-electron/main/search/xNative.js');
+  // Captured live from x.com/search: the player label reads "0:01 / 0:20".
+  assert.equal(xDurationSeconds('0:01 / 0:20'), 20);
+  assert.equal(xDurationSeconds('12:34'), 754);
+  assert.equal(xDurationSeconds('1:02:03'), 3723);
+  assert.equal(xDurationSeconds('no time here'), 0);
+  assert.equal(xDurationSeconds(''), 0);
+});

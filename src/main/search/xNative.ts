@@ -51,14 +51,31 @@ export const isXLoginWallUrl = (rawUrl: string): boolean => {
   return url.searchParams.get('mode') === 'login';
 };
 
+/**
+ * Longest `m:ss` / `h:mm:ss` in a label, in seconds. X shows player positions
+ * like "0:01 / 0:20", so the longest match is the clip length, not the
+ * current position. Kept in sync with the in-page helper below.
+ */
+export const xDurationSeconds = (text: string): number => {
+  let longest = 0;
+  for (const match of text.matchAll(/(?:^|\s)(\d{1,2}:\d{2}(?::\d{2})?)(?=\s|$)/g)) {
+    const seconds = match[1].split(':').reduce((total, part) => total * 60 + Number(part), 0);
+    if (seconds > longest) longest = seconds;
+  }
+  return longest;
+};
+
 /** Serialized into page.evaluate; keep it free of Node-side references. */
 function collectXCards(): XSearchCard[] {
   const cards: XSearchCard[] = [];
   const seen = new Set<string>();
   const durationOf = (text: string): number => {
-    const match = text.match(/(?:^|\s)(\d{1,2}:\d{2}(?::\d{2})?)(?:\s|$)/);
-    if (!match) return 0;
-    return match[1].split(':').reduce((total, part) => total * 60 + Number(part), 0);
+    let longest = 0;
+    for (const match of text.matchAll(/(?:^|\s)(\d{1,2}:\d{2}(?::\d{2})?)(?=\s|$)/g)) {
+      const seconds = match[1].split(':').reduce((total, part) => total * 60 + Number(part), 0);
+      if (seconds > longest) longest = seconds;
+    }
+    return longest;
   };
   for (const article of Array.from(document.querySelectorAll('article[data-testid="tweet"], article'))) {
     if (article.querySelector('[data-testid="placementTracking"]')) continue;
@@ -76,7 +93,7 @@ function collectXCards(): XSearchCard[] {
     const hasVideo = article.querySelector('video, [data-testid="videoPlayer"], [data-testid="videoComponent"]') !== null;
     const timeSource = Array.from(article.querySelectorAll('div, span'))
       .map(element => element.textContent ?? '')
-      .find(value => /(?:^|\s)\d{1,2}:\d{2}(?::\d{2})?(?:\s|$)/.test(value)) ?? '';
+      .join(' ');
     cards.push({ href: url.href, text, hasVideo, thumb, duration: durationOf(timeSource) });
   }
   return cards;
