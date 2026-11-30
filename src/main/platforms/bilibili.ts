@@ -27,8 +27,13 @@ export function createBilibiliAdapter(): PlatformAdapter {
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
       '--add-header',
       'Accept-Language: zh-CN,zh;q=0.9,en;q=0.8',
-      '--add-header',
-      'Referer: https://www.bilibili.com/',
+      // The Referer comes from the adapter's referer field (added once by the
+      // download builder). Bilibili's CDN rejects some requests that carry two
+      // Referer headers with HTTP 567, so it is not repeated here.
+      '--retries',
+      '3',
+      '--fragment-retries',
+      '3',
     ],
   });
 }

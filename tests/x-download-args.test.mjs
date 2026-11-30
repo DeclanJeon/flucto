@@ -125,10 +125,10 @@ after(() => {
   fs.rmSync(retryDir, { recursive: true, force: true });
 });
 
-const downloadWithStub = async () => {
+const downloadWithStub = async (url = 'https://x.com/user/status/1234567890') => {
   fs.writeFileSync(argsLog, '');
   return runMediaDownload(
-    { url: 'https://x.com/user/status/1234567890', format: 'mp4', outputDir: retryDir, requestId: 'x-retry' },
+    { url, format: 'mp4', outputDir: retryDir, requestId: 'x-retry' },
     { binaries: { ytDlpPath: stubBinary, ffmpegPath: '/bin/ffmpeg' }, sleep: async () => {} },
   );
 };
@@ -177,4 +177,31 @@ test('CLI accepts --x-items and rejects out-of-range positions', () => {
   assert.deepEqual(parsed.xItems, [2, 1]);
   assert.throws(() => parseCliArgs(['download', 'https://x.com/user/status/77', '--x-items', '5']), /1-4/);
   assert.throws(() => parseCliArgs(['download', 'https://x.com/user/status/77', '--x-items', 'a']), /1-4/);
+});
+
+test('a transient non-X failure gets exactly one retry and a clear hint', async () => {
+  stubStderr = 'ERROR: [download] Got error: HTTP Error 567: Unknown Status. Giving up after 10 retries';
+  const result = await downloadWithStub('https://www.bilibili.com/video/BV1cr4y1s7Q1');
+  assert.equal(result.success, false);
+  const attempts = fs.readFileSync(argsLog, 'utf8').trim().split('\n').filter(Boolean);
+  assert.equal(attempts.length, 2, `expected 2 attempts, got ${attempts.length}`);
+  assert.match(result.message, /Bilibili is throttling this network/);
+});
+
+test('a non-transient non-X failure does not retry', async () => {
+  stubStderr = 'ERROR: Video unavailable';
+  const result = await downloadWithStub('https://www.youtube.com/watch?v=abcDEF12345');
+  assert.equal(result.success, false);
+  const attempts = fs.readFileSync(argsLog, 'utf8').trim().split('\n').filter(Boolean);
+  assert.equal(attempts.length, 1);
+});
+
+test('Bilibili args carry one referer and bounded retries', () => {
+  const args = buildDownloadArgs(
+    { url: 'https://www.bilibili.com/video/BV1cr4y1s7Q1', format: 'mp4', outputDir: '/tmp/flucto-bili' },
+    { ytDlpPath: '/bin/yt-dlp', ffmpegPath: '/bin/ffmpeg' },
+  );
+  const headers = args.map((arg, index) => (arg === '--add-header' ? args[index + 1] : null)).filter(Boolean);
+  assert.equal(headers.filter((header) => /^referer:/i.test(String(header))).length, 1);
+  assert.ok(args.includes('--retries') && args.includes('3'));
 });

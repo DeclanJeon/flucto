@@ -8,6 +8,7 @@ import {
   WebIndexSearchError,
 } from './webIndexSearch.js';
 import type { IndexPageCandidate, IndexPageRun, WebIndexDeps } from './webIndexSearch.js';
+import { probeThreadsPost } from '../platforms/threads.js';
 
 // Anonymous native-search boundaries, verified with live probes (headless
 // Chrome + plain HTTP): X redirects to the login onboarding flow, Instagram to
@@ -78,25 +79,81 @@ async function scrapeSearchPage(url: string, site: { hosts: string[]; mediaPath:
   });
 }
 
-function threadsVideoPosts(candidates: IndexPageCandidate[], limit: number): VideoInfo[] {
-  const videos = new Map<string, VideoInfo>();
+const THREADS_VERIFY_CONCURRENCY = 3;
+const THREADS_MAX_CANDIDATES = 12;
+
+interface ThreadsCandidate {
+  id: string;
+  canonicalUrl: string;
+  title: string;
+  thumb: string;
+  duration: number;
+}
+
+/**
+ * Turns Threads cards into video posts. Feed cards can show a player that does
+ * not belong to the linked post, so each candidate is verified against the post
+ * API (the same source the download path uses). When verification is
+ * unavailable, a real card duration is the only remaining signal.
+ */
+async function threadsVideoPosts(
+  candidates: IndexPageCandidate[],
+  limit: number,
+  verify?: WebIndexDeps['verifyThreadsPost'],
+): Promise<VideoInfo[]> {
+  const entries: ThreadsCandidate[] = [];
+  const seen = new Set<string>();
   for (const candidate of candidates) {
     if (/\/media\/?$/.test(candidate.href)) continue;
     const link = canonicalMediaLink('threads', candidate.href);
-    if (!link || videos.has(link.id)) continue;
-    if (!candidate.hasVideo) continue;
-    const uploader = link.canonicalUrl.match(/^https?:\/\/[^/]+\/(@[^/]+)/)?.[1] ?? '';
-    videos.set(link.id, {
+    if (!link || seen.has(link.id)) continue;
+    seen.add(link.id);
+    entries.push({
       id: link.id,
-      title: cleanIndexTitle(candidate.title) || (uploader ? `Post by ${uploader}` : 'Threads video'),
-      thumbnail: candidate.thumb.startsWith('http') ? candidate.thumb : '',
-      duration: candidate.duration ?? 0,
-      uploader,
-      originalUrl: link.canonicalUrl,
+      canonicalUrl: link.canonicalUrl,
+      title: cleanIndexTitle(candidate.title),
+      thumb: candidate.thumb,
+      duration: Number.isFinite(candidate.duration) ? (candidate.duration ?? 0) : 0,
     });
-    if (videos.size >= limit) break;
+    if (entries.length >= THREADS_MAX_CANDIDATES) break;
   }
-  return Array.from(videos.values());
+
+  const build = (entry: ThreadsCandidate, probe?: { username?: string; text?: string }): VideoInfo => {
+    const uploader = probe?.username
+      ? `@${probe.username}`
+      : entry.canonicalUrl.match(/^https?:\/\/[^/]+\/(@[^/]+)/)?.[1] ?? '';
+    const probeTitle = probe?.text ? cleanIndexTitle(probe.text) : '';
+    return {
+      id: entry.id,
+      title: probeTitle || entry.title || (uploader ? `Post by ${uploader}` : 'Threads video'),
+      thumbnail: entry.thumb.startsWith('http') ? entry.thumb : '',
+      duration: entry.duration,
+      uploader,
+      originalUrl: entry.canonicalUrl,
+    };
+  };
+
+  const videos: VideoInfo[] = [];
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    while (next < entries.length && videos.length < limit) {
+      const entry = entries[next];
+      next += 1;
+      if (!verify) {
+        if (entry.duration > 0) videos.push(build(entry));
+        continue;
+      }
+      try {
+        const probe = await verify(entry.canonicalUrl);
+        if (probe.isVideo) videos.push(build(entry, probe));
+      } catch {
+        // Verification failed (service down/blocked): fall back to the card.
+        if (entry.duration > 0) videos.push(build(entry));
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(THREADS_VERIFY_CONCURRENCY, entries.length) }, worker));
+  return videos.slice(0, limit);
 }
 
 async function searchThreadsNative(query: string, limit: number, deps: WebIndexDeps): Promise<VideoInfo[]> {
@@ -109,7 +166,7 @@ async function searchThreadsNative(query: string, limit: number, deps: WebIndexD
       ? 'Threads anonymous search reported no results'
       : 'Threads anonymous search did not render results (login wall or session-dependent block)');
   }
-  const videos = threadsVideoPosts(run.candidates, limit);
+  const videos = await threadsVideoPosts(run.candidates, limit, deps.verifyThreadsPost ?? probeThreadsPost);
   if (videos.length === 0) {
     throw new Error('Threads anonymous search returned no video-bearing posts');
   }

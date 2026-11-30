@@ -10,6 +10,7 @@ import { defaultQualityPreferences } from './settingsDefaults.js';
 import { getCaptionNetworkArgs, type CaptionNetworkOptions } from '../net/captionNetwork.js';
 import { assertSafeHttpUrl, fetchWithSafeRedirects, hostMatches, type DnsLookupFn } from '../security/urlGuard.js';
 import { applyXApiMode, classifyXFailure, getXAttempt, isTerminalXFailure, isXUrl, xFailureHint, type XApiMode } from '../platforms/xStrategy.js';
+import { downloadFailureHint, isTransientDownloadFailure } from '../platforms/downloadFailures.js';
 
 const registry = createPlatformRegistry();
 
@@ -275,7 +276,15 @@ export const runMediaDownload = async (
         }
         return tryDownload(attempt + 1);
       }
-      const hint = xFailureHint(reason);
+      // Non-X platforms get one retry for transient network/5xx/player hiccups.
+      if (!isXUrl(options.url) && attempt === 0 && isTransientDownloadFailure(message)) {
+        await sleep(1500);
+        if (options.signal?.aborted) {
+          throw Object.assign(new Error('Download cancelled.'), { cancelled: true });
+        }
+        return tryDownload(attempt + 1);
+      }
+      const hint = xFailureHint(reason) ?? downloadFailureHint(options.url, message);
       throw hint ? new Error(`${message}\n${hint}`) : error;
     }
   };

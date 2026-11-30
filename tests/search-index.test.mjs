@@ -113,7 +113,14 @@ test('threads social search prefers native video posts and ignores text and imag
       { href: 'https://www.threads.com/@esva/post/DeJJqKiDFkZ', title: 'image post', cardText: '@esva 5시간 sunset photo 번역하기', thumb: 'https://img.example/s.jpg', hasVideo: false },
     ]);
   };
-  const result = await searchSocialVideos('threads', 'nature', 10, { runPage });
+  const result = await searchSocialVideos('threads', 'nature', 10, {
+    runPage,
+    verifyThreadsPost: async (url) => ({
+      isVideo: url.includes('DeJ4VixluvW'),
+      username: 'jessy',
+      text: 'Roses in my garden',
+    }),
+  });
   assert.equal(result.method, 'native');
   assert.match(result.searchUrl, /threads\.com\/search/);
   const urls = result.videos.map(v => v.originalUrl).sort();

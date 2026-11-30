@@ -25,6 +25,25 @@ interface ThreadsApiResponse {
   medias: ThreadsMedia[];
 }
 
+export interface ThreadsPostProbe {
+  username: string;
+  text: string;
+  isVideo: boolean;
+}
+
+/**
+ * Ground truth for a Threads post: the feed card can show another post's video
+ * player, so search verification asks the same post API the download path uses.
+ */
+export const probeThreadsPost = async (url: string, signal?: AbortSignal): Promise<ThreadsPostProbe> => {
+  const data = await fetchThreadsApi(url, signal);
+  return {
+    username: data.username,
+    text: data.text,
+    isVideo: data.medias.some((media) => media.mediaType === 2),
+  };
+};
+
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------

@@ -42,6 +42,8 @@ export interface IndexEngine {
 
 export interface WebIndexDeps {
   runPage?: (url: string) => Promise<IndexPageRun>;
+  /** Ground-truth check for a Threads post (search verification). */
+  verifyThreadsPost?: (url: string) => Promise<{ isVideo: boolean; username?: string; text?: string }>;
 }
 
 export class WebIndexSearchError extends Error {
