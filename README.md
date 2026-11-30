@@ -23,7 +23,7 @@
 - 📝 **Caption to Markdown**: Convert available subtitles/captions into clean `.md` files with metadata and timestamps
 - 📦 **Batch Processing**: Import `.txt` lists to download media or convert caption queues automatically
 - ⚡ **Auto-Setup**: Automatically fetches and configures `yt-dlp` and `ffmpeg` binaries
-- 🔒 **Anonymous Search Sessions**: Media processing stays local; keyword searches contact site APIs/public indexes without reusing your logged-in browser profile
+- 🔒 **Anonymous by default**: Media processing stays local; keyword searches contact site APIs and public indexes without reusing your logged-in browser profile. An X session is opt-in only, stored as a private file, and never read from your normal browser
 - 🎵 **Format Choice**: Save video (MP4), audio extraction (MP3), or Markdown transcript output
 - **Typed core:** Desktop and CLI share TypeScript media services.
 - **Reference-video craft analysis (experimental):** Break a reference video into shot/scene observations, optionally use your authenticated Codex CLI account for consented frame labeling, and export evidence-linked JSON/CSV reports. This creates a reviewable production-planning aid; it does not generate video or establish the original creator's intent.
@@ -210,6 +210,8 @@ This feature analyzes a local or permitted reference video to help plan a simila
 See the [analysis guide](docs/cinematic-craft-analysis-user-guide.md) for setup, CLI examples, output details, and limitations.
 
 ## Video Search
+
+See the [desktop install and usage guide](docs/desktop-user-guide.md) for first-run setup, X sign-in, session storage and troubleshooting.
 
 In the desktop app, **Search videos** defaults to **All sites (integrated)** and searches all 12 registered sites. Choose an individual site to narrow the search, enter a keyword, and click **Add** beside a result to use the existing download queue. Results show their site and **native** or **index** search method. Expand **Search sources** for per-site counts, actual errors, native-search restrictions, and site/index search links. A failed site does not hide the other sites' results.
 
