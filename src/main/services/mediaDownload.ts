@@ -9,6 +9,7 @@ import type { BinaryResolver } from './binaryResolver.js';
 import { defaultQualityPreferences } from './settingsDefaults.js';
 import { getCaptionNetworkArgs, type CaptionNetworkOptions } from '../net/captionNetwork.js';
 import { assertSafeHttpUrl, fetchWithSafeRedirects, hostMatches, type DnsLookupFn } from '../security/urlGuard.js';
+import { applyXApiMode, classifyXFailure, getXAttempt, isTerminalXFailure, isXUrl, xFailureHint, type XApiMode } from '../platforms/xStrategy.js';
 
 const registry = createPlatformRegistry();
 
@@ -22,6 +23,8 @@ export interface MediaDownloadOptions {
   title?: string;
   forceOverwrite?: boolean;
   network?: CaptionNetworkOptions;
+  /** X only: select specific videos from a multi-video post (1-based). */
+  xPlaylistItems?: number[];
   signal?: AbortSignal;
 }
 
@@ -127,12 +130,13 @@ export const parseFinalFilePath = (output: string): string | null => {
   return finalPath;
 };
 
-export const buildDownloadArgs = (options: MediaDownloadOptions, binaries: BinaryResolver, extraArgs: string[] = []): string[] => {
+export const buildDownloadArgs = (options: MediaDownloadOptions, binaries: BinaryResolver, extraArgs: string[] = [], xApi: XApiMode = 'graphql'): string[] => {
   const safeUrl = assertSafeHttpUrl(options.url, 'Download URL');
   const quality = options.quality ?? defaultQualityPreferences;
   const outputTemplate = path.join(options.outputDir, '%(title)s.%(ext)s');
   const adapter = registry.resolve(safeUrl);
   const referer = adapter?.getReferer?.(safeUrl) ?? getRefererForUrl(safeUrl) ?? '';
+  const platformArgs = adapter?.getYtDlpArgs?.(safeUrl) ?? getCommonYtDlpArgs(safeUrl);
   const args = [
     '--output', outputTemplate,
     '--encoding', 'utf-8',
@@ -142,11 +146,13 @@ export const buildDownloadArgs = (options: MediaDownloadOptions, binaries: Binar
     '--no-simulate',
     '--no-quiet',
     '--progress',
-    '--no-playlist',
     options.forceOverwrite === false ? '--no-overwrites' : '--force-overwrites',
     ...(referer ? ['--add-header', `referer:${referer}`] : []),
     '--ffmpeg-location', path.dirname(binaries.ffmpegPath),
-    ...(adapter?.getYtDlpArgs?.(safeUrl) ?? getCommonYtDlpArgs(safeUrl)),
+    ...(isXUrl(safeUrl) && options.xPlaylistItems?.length
+      ? ['--playlist-items', options.xPlaylistItems.join(',')]
+      : ['--no-playlist']),
+    ...(isXUrl(safeUrl) ? applyXApiMode(platformArgs, xApi) : platformArgs),
     ...getCaptionNetworkArgs(options.network),
   ];
 
@@ -219,14 +225,14 @@ export const runMediaDownload = async (
     }
   }
 
-  const tryDownload = async (retryCount = 0): Promise<void> => {
+  const tryDownload = async (attempt = 0): Promise<void> => {
     if (options.signal?.aborted) {
       throw Object.assign(new Error('Download cancelled.'), { cancelled: true });
     }
-    const retryExtraArgs = hostMatches(options.url, ['x.com', 'twitter.com']) && retryCount > 0
-      ? ['--extractor-args', 'twitter:api=graph']
-      : [];
-    const args = buildDownloadArgs(options, deps.binaries, retryExtraArgs);
+    const hasXSession = isXUrl(options.url)
+      && Boolean(options.network?.cookiesPath || options.network?.cookiesFromBrowser);
+    const xAttempt = isXUrl(options.url) ? getXAttempt(attempt, hasXSession) : null;
+    const args = buildDownloadArgs(options, deps.binaries, [], xAttempt?.api ?? 'graphql');
 
     deps.onProgress?.({
       requestId,
@@ -257,14 +263,20 @@ export const runMediaDownload = async (
       if (isCancelledError(error)) {
         throw Object.assign(new Error('Download cancelled.'), { cancelled: true });
       }
-      if (hostMatches(options.url, ['x.com', 'twitter.com']) && retryCount < 2) {
-        await sleep(1000 * (retryCount + 1));
+      const message = error instanceof Error ? error.message : String(error);
+      const reason = isXUrl(options.url) ? classifyXFailure(message) : null;
+      const hasXSession = isXUrl(options.url)
+        && Boolean(options.network?.cookiesPath || options.network?.cookiesFromBrowser);
+      const nextAttempt = isXUrl(options.url) ? getXAttempt(attempt + 1, hasXSession) : null;
+      if (nextAttempt && !isTerminalXFailure(reason)) {
+        await sleep(1000 * (attempt + 1));
         if (options.signal?.aborted) {
           throw Object.assign(new Error('Download cancelled.'), { cancelled: true });
         }
-        return tryDownload(retryCount + 1);
+        return tryDownload(attempt + 1);
       }
-      throw error;
+      const hint = xFailureHint(reason);
+      throw hint ? new Error(`${message}\n${hint}`) : error;
     }
   };
 

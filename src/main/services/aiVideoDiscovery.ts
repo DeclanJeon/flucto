@@ -7,7 +7,7 @@ import type {
 } from '../../shared/types.js';
 import { VIDEO_SEARCH_PLATFORM_IDS } from '../../shared/videoSearchPlatforms.js';
 import { classifyAiVideoEvidence } from './aiVideoEvidence.js';
-import { searchVideos } from './videoSearch.js';
+import { searchVideos, type VideoSearchDeps } from './videoSearch.js';
 
 const GENERIC_QUERIES = ['AI generated video', 'video made with AI', 'AI generated animation'] as const;
 const MAX_RESULTS = 50;
@@ -68,8 +68,9 @@ async function searchQuery(
   query: string,
   limit: number,
   queryIndex: number,
+  deps: VideoSearchDeps = {},
 ): Promise<QueryResult> {
-  const response = await searchVideos({ platform, query, limit });
+  const response = await searchVideos({ platform, query, limit }, deps);
   return {
     reports: response.sources.map((source) => ({ ...source, query })),
     videos: response.videos.map((video, rank) => {
@@ -114,7 +115,10 @@ function applyPopularityRanking(candidates: AiVideoDiscoveryCandidate[]): void {
   }
 }
 
-export async function discoverAiVideos(request: AiVideoDiscoveryRequest): Promise<AiVideoDiscoveryResponse> {
+export async function discoverAiVideos(
+  request: AiVideoDiscoveryRequest,
+  deps: VideoSearchDeps = {},
+): Promise<AiVideoDiscoveryResponse> {
   validateRequest(request);
   const platform = request.platform ?? 'all';
   const normalizedQuery = request.query?.trim() || undefined;
@@ -125,7 +129,7 @@ export async function discoverAiVideos(request: AiVideoDiscoveryRequest): Promis
     while (next < queries.length) {
       const index = next++;
       try {
-        results[index] = await searchQuery(platform, queries[index], request.limit, index);
+        results[index] = await searchQuery(platform, queries[index], request.limit, index, deps);
       } catch (error: unknown) {
         const message = error instanceof Error ? error.message : String(error);
         const platforms = platform === 'all' ? VIDEO_SEARCH_PLATFORM_IDS : [platform];

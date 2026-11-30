@@ -56,6 +56,10 @@ export interface CliOptions {
   sort?: AiVideoDiscoverySort;
   cookies?: string;
   cookiesFromBrowser?: string;
+  /** Opt-in X session (Netscape cookies.txt) used for native X keyword search. */
+  xCookies?: string;
+  /** X only: 1-based video positions inside a multi-video post. */
+  xItems?: number[];
   proxy?: string;
   impersonate?: string;
   craftDir?: string;
@@ -171,8 +175,17 @@ const parseAudioQuality = (value: string | boolean | undefined): AudioQualityPre
 };
 const searchScopes = new Set<string>([...VIDEO_SEARCH_PLATFORM_IDS, 'all']);
 
-const parseSearchScope = (value: string | boolean | undefined): VideoSearchScope | undefined => {
+const parseXItems = (value: string | boolean | undefined): number[] | undefined => {
   const raw = stringOption(value);
+  if (!raw) return undefined;
+  const items = raw.split(',').map((part) => Number.parseInt(part.trim(), 10));
+  if (items.length === 0 || items.some((item) => !Number.isInteger(item) || item < 1 || item > 4)) {
+    throw new CliUsageError('--x-items takes 1-4 comma-separated video positions (e.g. --x-items 1,2).');
+  }
+  return [...new Set(items)];
+};
+
+const parseSearchScope = (value: string | boolean | undefined): VideoSearchScope | undefined => {  const raw = stringOption(value);
   if (!raw) return undefined;
   if (!searchScopes.has(raw)) {
     throw new CliUsageError(`--platform must be one of: all, ${VIDEO_SEARCH_PLATFORM_IDS.join(', ')}.`);
@@ -256,6 +269,8 @@ export const parseCliArgs = (argv: string[]): CliOptions => {
       concurrency: { type: 'string', short: 'c' },
       cookies: { type: 'string' },
       'cookies-from-browser': { type: 'string' },
+      'x-cookies': { type: 'string' },
+      'x-items': { type: 'string' },
       proxy: { type: 'string' },
       impersonate: { type: 'string' },
       limit: { type: 'string' },
@@ -354,6 +369,8 @@ const baseOptions = (
     platform: parseSearchScope(values.platform),
     cookies: stringOption(values.cookies),
     cookiesFromBrowser: stringOption(values['cookies-from-browser']),
+    xCookies: stringOption(values['x-cookies']),
+    xItems: parseXItems(values['x-items']),
     proxy: stringOption(values.proxy),
     impersonate: stringOption(values.impersonate),
     craftDir: stringOption(values.craft),

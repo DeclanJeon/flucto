@@ -1,20 +1,24 @@
 import Store from 'electron-store';
-import type { DownloadQualityPreferences, TranscriptSettings, UpdateSettings } from '../shared/types.js';
+import type { DownloadQualityPreferences, TranscriptSettings, UpdateSettings, XSessionSettings } from '../shared/types.js';
 import {
   getDownloadSettingsDefaults,
   getTranscriptSettingsDefaults,
   getUpdateSettingsDefaults,
+  getXSessionSettingsDefaults,
   isQualityPreferences,
   isTranscriptSettings,
   isUpdateSettings,
+  isXSessionSettings,
 } from './services/settingsDefaults.js';
 
 export {
   getDownloadSettingsDefaults,
   getTranscriptSettingsDefaults,
   getUpdateSettingsDefaults,
+  getXSessionSettingsDefaults,
   isTranscriptSettings,
   isUpdateSettings,
+  isXSessionSettings,
 };
 
 type FluctoSettingsStore = {
@@ -37,6 +41,9 @@ type FluctoSettingsStore = {
     notifyPerItemInBatch: boolean;
   };
   transcriptSettings: TranscriptSettings;
+  xSession: XSessionSettings;
+  /** safeStorage-encrypted X API v2 bearer token (never stored in plaintext). */
+  xApiTokenCipher?: string;
 }
 
 export const settingsStore = new Store<FluctoSettingsStore>({
@@ -48,6 +55,8 @@ export const settingsStore = new Store<FluctoSettingsStore>({
     codexVision: { modelID: '', binaryPath: '' },
     downloadSettings: getDownloadSettingsDefaults(),
     transcriptSettings: getTranscriptSettingsDefaults(),
+    xSession: getXSessionSettingsDefaults(),
+    xApiTokenCipher: '',
   },
 });
 
@@ -155,4 +164,18 @@ export const getStoredTranscriptSettings = (): TranscriptSettings => {
   const defaults = getTranscriptSettingsDefaults();
   settingsStore.set('transcriptSettings', defaults);
   return defaults;
+};
+
+export const getStoredXSession = (): XSessionSettings => {
+  const stored: unknown = settingsStore.get('xSession');
+  if (isXSessionSettings(stored)) {
+    return { ...getXSessionSettingsDefaults(), ...stored };
+  }
+  const defaults = getXSessionSettingsDefaults();
+  settingsStore.set('xSession', defaults);
+  return defaults;
+};
+
+export const setStoredXSession = (settings: XSessionSettings): void => {
+  settingsStore.set('xSession', settings);
 };

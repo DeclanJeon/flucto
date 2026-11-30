@@ -1,0 +1,167 @@
+import type { VideoInfo } from '../../shared/types.js';
+import { VIDEO_SEARCH_SITES } from '../../shared/videoSearchPlatforms.js';
+import { withAnonymousPage } from './webIndexSearch.js';
+import type { XSessionCookie } from './xSession.js';
+
+// Native X keyword search. Only used when the user supplies an explicit X
+// session (cookie file) — anonymous sessions land on the login onboarding flow.
+// The page is opened in a fresh isolated context seeded with those cookies, the
+// result cards are read from the DOM, and everything is closed afterwards.
+
+const NAV_TIMEOUT_MS = 25_000;
+const SCROLL_WAIT_MS = 1200;
+const MAX_LIMIT = 50;
+const DEFAULT_MAX_SCROLLS = 3;
+
+export interface XSearchCard {
+  href: string;
+  text: string;
+  hasVideo: boolean;
+  thumb: string;
+  duration: number;
+}
+
+export interface XSearchPageRun {
+  pageUrl: string;
+  state: 'results' | 'none' | 'login-wall' | 'challenge' | 'timeout';
+  cards: XSearchCard[];
+}
+
+export interface XSearchPageDeps {
+  /** Injectable page runner (tests); receives the search URL and session cookies. */
+  runPage?: (url: string, cookies: XSessionCookie[]) => Promise<XSearchPageRun>;
+  maxScrolls?: number;
+}
+
+export class XSessionError extends Error {
+  constructor(message: string, readonly state: XSearchPageRun['state']) {
+    super(message);
+    this.name = 'XSessionError';
+  }
+}
+
+/** Serialized into page.evaluate; keep it free of Node-side references. */
+function collectXCards(): XSearchCard[] {
+  const cards: XSearchCard[] = [];
+  const seen = new Set<string>();
+  const durationOf = (text: string): number => {
+    const match = text.match(/(?:^|\s)(\d{1,2}:\d{2}(?::\d{2})?)(?:\s|$)/);
+    if (!match) return 0;
+    return match[1].split(':').reduce((total, part) => total * 60 + Number(part), 0);
+  };
+  for (const article of Array.from(document.querySelectorAll('article[data-testid="tweet"], article'))) {
+    if (article.querySelector('[data-testid="placementTracking"]')) continue;
+    const anchor = Array.from(article.querySelectorAll('a[href*="/status/"]'))
+      .find(link => /\/status\/\d+/.test(link.getAttribute('href') ?? ''));
+    if (!anchor) continue;
+    let url: URL;
+    try { url = new URL(anchor.getAttribute('href') ?? '', location.href); } catch { continue; }
+    if (!/(?:^|\.)(?:x\.com|twitter\.com)$/i.test(url.hostname)) continue;
+    if (seen.has(url.pathname)) continue;
+    seen.add(url.pathname);
+    const text = (article.querySelector('[data-testid="tweetText"]')?.textContent ?? '').replace(/\s+/g, ' ').trim();
+    const image = article.querySelector('img[src*="pbs.twimg.com"]');
+    const thumb = (image?.getAttribute('src') ?? '').trim();
+    const hasVideo = article.querySelector('video, [data-testid="videoPlayer"], [data-testid="videoComponent"]') !== null;
+    const timeSource = Array.from(article.querySelectorAll('div, span'))
+      .map(element => element.textContent ?? '')
+      .find(value => /(?:^|\s)\d{1,2}:\d{2}(?::\d{2})?(?:\s|$)/.test(value)) ?? '';
+    cards.push({ href: url.href, text, hasVideo, thumb, duration: durationOf(timeSource) });
+  }
+  return cards;
+}
+
+async function scrapeXSearchPage(
+  url: string,
+  cookies: XSessionCookie[],
+  maxScrolls: number,
+): Promise<XSearchPageRun> {
+  return withAnonymousPage(async (page) => {
+    await page.goto(url, { waitUntil: 'domcontentloaded', timeout: NAV_TIMEOUT_MS });
+    let cards: XSearchCard[] = [];
+    for (let attempt = 0; attempt <= maxScrolls; attempt += 1) {
+      cards = await page.evaluate(collectXCards).catch(() => [] as XSearchCard[]);
+      if (cards.length > 0) break;
+      await page.evaluate(() => window.scrollBy(0, window.innerHeight * 2)).catch(() => {});
+      await page.waitForTimeout(SCROLL_WAIT_MS);
+    }
+    const pageUrl = page.url();
+    if (cards.length > 0) return { pageUrl, state: 'results', cards };
+    let pathname = '';
+    try { pathname = new URL(pageUrl).pathname; } catch { /* keep empty */ }
+    if (/\/(?:i\/flow\/login|login|i\/flow\/signup)/.test(pathname)) {
+      return { pageUrl, state: 'login-wall', cards: [] };
+    }
+    const bodyText = await page.evaluate(() => document.body?.innerText ?? '').catch(() => '');
+    if (/something went wrong|try again|rate limit|too many requests/i.test(bodyText)) {
+      return { pageUrl, state: 'challenge', cards: [] };
+    }
+    if (/no results|try searching for something else|검색 결과가 없습니다/i.test(bodyText)) {
+      return { pageUrl, state: 'none', cards: [] };
+    }
+    return { pageUrl, state: 'timeout', cards: [] };
+  }, { cookies });
+}
+
+/** Maps scraped cards to canonical status URLs, dropping non-video posts. */
+export const xVideosFromCards = (cards: XSearchCard[], limit: number): VideoInfo[] => {
+  const videos = new Map<string, VideoInfo>();
+  for (const card of cards) {
+    if (!card.hasVideo) continue;
+    let url: URL;
+    try { url = new URL(card.href); } catch { continue; }
+    const match = url.pathname.match(/^\/([^/]+)\/status\/(\d+)/);
+    if (!match) continue;
+    const [, handle, statusId] = match;
+    if (videos.has(statusId)) continue;
+    const title = card.text.length > 0 ? card.text.slice(0, 160) : `Post by @${handle}`;
+    videos.set(statusId, {
+      id: statusId,
+      title,
+      thumbnail: card.thumb.startsWith('https://') ? card.thumb : '',
+      duration: card.duration,
+      uploader: `@${handle}`,
+      originalUrl: `https://x.com/${handle}/status/${statusId}`,
+    });
+    if (videos.size >= limit) break;
+  }
+  return Array.from(videos.values());
+};
+
+/**
+ * Runs one X keyword search with the user's session. Throws XSessionError when
+ * the session is missing/expired, so the caller can fall back to the index.
+ */
+export async function searchXNative(
+  query: string,
+  limit: number,
+  cookies: XSessionCookie[],
+  deps: XSearchPageDeps = {},
+): Promise<VideoInfo[]> {
+  const trimmed = query.trim();
+  if (!trimmed) throw new XSessionError('X session search needs a keyword.', 'none');
+  if (cookies.length === 0) throw new XSessionError('No X session cookies were provided.', 'login-wall');
+  const boundedLimit = Math.max(1, Math.min(Math.trunc(limit) || 1, MAX_LIMIT));
+  const url = VIDEO_SEARCH_SITES.twitter.searchUrl(trimmed);
+  const run = deps.runPage
+    ? await deps.runPage(url, cookies)
+    : await scrapeXSearchPage(url, cookies, deps.maxScrolls ?? DEFAULT_MAX_SCROLLS);
+  if (run.state === 'login-wall') {
+    throw new XSessionError(
+      'The X session is logged out or expired; export a fresh cookies.txt from a logged-in browser.',
+      'login-wall',
+    );
+  }
+  if (run.state === 'challenge') {
+    throw new XSessionError('X answered the session search with a rate-limit or error page; try again later.', 'challenge');
+  }
+  if (run.state === 'timeout') {
+    throw new XSessionError('The X session search page did not render results in time.', 'timeout');
+  }
+  if (run.state === 'none') return [];
+  const videos = xVideosFromCards(run.cards, boundedLimit);
+  if (videos.length === 0) {
+    throw new XSessionError('The X session search returned no video posts.', 'none');
+  }
+  return videos;
+}

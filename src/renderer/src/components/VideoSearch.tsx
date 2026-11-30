@@ -1,7 +1,10 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { AlertTriangle, ExternalLink, Loader2, Plus, Search } from 'lucide-react';
-import type { VideoInfo, VideoSearchResponse, VideoSearchScope } from '../../../shared/types';
+import type { VideoInfo, VideoSearchResponse, VideoSearchScope, XSessionSettings } from '../../../shared/types';
 import { VIDEO_SEARCH_PLATFORM_IDS, VIDEO_SEARCH_SITES } from '../../../shared/videoSearchPlatforms';
+
+const methodLabel = (method: string): string =>
+  method === 'native' ? 'native' : method === 'native-auth' ? 'session' : method === 'api' ? 'api' : 'index';
 
 
 const safeExternalHref = (raw?: string): string | undefined => {
@@ -24,6 +27,53 @@ export function VideoSearch({ onAdd, queuedUrls, disabled }: {
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<VideoSearchResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [xSession, setXSession] = useState<XSessionSettings | null>(null);
+  const [xSessionError, setXSessionError] = useState<string | null>(null);
+  const [xApiStatus, setXApiStatus] = useState<{ configured: boolean; source: 'stored' | 'env' | null } | null>(null);
+  const [xApiDraft, setXApiDraft] = useState('');
+
+  useEffect(() => {
+    window.api.getXSession?.()
+      .then((saved) => setXSession(saved))
+      .catch(() => { /* older preload without X session support */ });
+    window.api.getXApiStatus?.()
+      .then((status) => setXApiStatus(status))
+      .catch(() => { /* X API token support is optional */ });
+  }, []);
+
+  const showXSession = scope === 'all' || scope === 'twitter';
+
+  async function saveXSession(next: XSessionSettings) {
+    setXSessionError(null);
+    try {
+      setXSession(await window.api.setXSession(next));
+    } catch (cause: unknown) {
+      setXSessionError(cause instanceof Error ? cause.message : String(cause));
+    }
+  }
+
+  async function chooseXCookiesFile() {
+    if (!xSession) return;
+    setXSessionError(null);
+    try {
+      const path = await window.api.pickXCookiesFile();
+      if (!path) return;
+      await saveXSession({ ...xSession, cookiesPath: path, useForSearch: true });
+    } catch (cause: unknown) {
+      setXSessionError(cause instanceof Error ? cause.message : String(cause));
+    }
+  }
+
+  async function saveXApiToken(token: string) {
+    setXSessionError(null);
+    try {
+      await window.api.setXApiToken(token);
+      setXApiStatus(await window.api.getXApiStatus());
+      setXApiDraft('');
+    } catch (cause: unknown) {
+      setXSessionError(cause instanceof Error ? cause.message : String(cause));
+    }
+  }
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -61,6 +111,52 @@ export function VideoSearch({ onAdd, queuedUrls, disabled }: {
           {busy ? <Loader2 size={16} className="animate-spin" /> : <Search size={16} />} Search
         </button>
       </form>
+      {showXSession && xSession && (
+        <div className="mt-3 rounded-lg border border-white/10 bg-black/20 p-2 text-xs text-gray-400">
+          <label className="flex items-center gap-2 text-gray-300">
+            <input type="checkbox" checked={xSession.useForSearch}
+              onChange={(event) => { void saveXSession({ ...xSession, useForSearch: event.target.checked }); }}
+              disabled={!xSession.cookiesPath} />
+            Use my X session for X search (native results)
+          </label>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <button type="button" onClick={() => { void chooseXCookiesFile(); }}
+              className="rounded bg-white/10 px-2 py-1 text-gray-200 hover:bg-white/20">
+              {xSession.cookiesPath ? 'Change cookies.txt' : 'Choose X cookies.txt'}
+            </button>
+            <span className="truncate text-gray-500">
+              {xSession.cookiesPath ? xSession.cookiesPath.split(/[\\/]/).pop() : 'No session file selected'}
+            </span>
+          </div>
+          <p className="mt-1 text-gray-500">
+            Anonymous search falls back to public indexes. A session gives real X results, but X may limit automated collection and your account could be affected — use a dedicated account.
+          </p>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <input
+              type="password"
+              aria-label="X API bearer token"
+              placeholder={xApiStatus?.configured ? 'X API token configured' : 'Optional X API v2 bearer token'}
+              value={xApiDraft}
+              onChange={(event) => setXApiDraft(event.target.value)}
+              className="min-w-40 flex-1 rounded bg-[#0d0d0d] border border-white/15 px-2 py-1 text-gray-200" />
+            <button type="button" disabled={!xApiDraft.trim()}
+              onClick={() => { void saveXApiToken(xApiDraft.trim()); }}
+              className="rounded bg-white/10 px-2 py-1 text-gray-200 hover:bg-white/20 disabled:opacity-50">
+              Save token
+            </button>
+            {xApiStatus?.configured && (
+              <button type="button" onClick={() => { void saveXApiToken(''); }}
+                className="rounded bg-white/5 px-2 py-1 text-gray-400 hover:bg-white/10">Clear</button>
+            )}
+            <span className="text-gray-500">
+              {xApiStatus?.configured
+                ? `Exact X results via API (${xApiStatus.source === 'env' ? 'environment' : 'stored token'})`
+                : 'API not configured'}
+            </span>
+          </div>
+          {xSessionError && <p role="alert" className="mt-1 text-amber-300">{xSessionError}</p>}
+        </div>
+      )}
       <div aria-live="polite" className="mt-3 text-sm">
         {busy && <p className="text-gray-400">Searching…</p>}
         {error && <p role="alert" className="text-amber-300">{error}</p>}
@@ -79,7 +175,7 @@ export function VideoSearch({ onAdd, queuedUrls, disabled }: {
                 {sources.map((source) => (
                   <li key={source.platform} className="flex flex-wrap items-center gap-x-2 gap-y-1 text-gray-400">
                     <span className="rounded bg-white/10 px-1.5 py-0.5 font-medium text-gray-200">{VIDEO_SEARCH_SITES[source.platform].name}</span>
-                    <span className="rounded bg-white/5 px-1.5 py-0.5 uppercase tracking-wide text-gray-500">{source.method === 'native' ? 'native' : 'index'}</span>
+                    <span className="rounded bg-white/5 px-1.5 py-0.5 uppercase tracking-wide text-gray-500">{methodLabel(source.method)}</span>
                     {source.error
                       ? <span className="inline-flex items-center gap-1 text-amber-300"><AlertTriangle size={12} />{source.error}</span>
                       : <span>{source.count} result{source.count === 1 ? '' : 's'}</span>}
@@ -114,7 +210,7 @@ export function VideoSearch({ onAdd, queuedUrls, disabled }: {
                     ? <a href={safeExternalHref(video.originalUrl)} target="_blank" rel="noopener noreferrer" className="block truncate text-gray-200 hover:text-blue-300">{video.title}</a>
                     : <span className="block truncate text-gray-200">{video.title}</span>}
                   <p className="text-xs text-gray-500 truncate">
-                    <span className="mr-1 rounded bg-white/10 px-1 py-0.5 text-gray-300">{VIDEO_SEARCH_SITES[video.platform].name} · {video.searchMethod === 'native' ? 'native' : 'index'}</span>
+                    <span className="mr-1 rounded bg-white/10 px-1 py-0.5 text-gray-300">{VIDEO_SEARCH_SITES[video.platform].name} · {methodLabel(video.searchMethod)}</span>
                     {video.uploader}{video.duration > 0 ? ` · ${Math.floor(video.duration / 60)}:${String(Math.floor(video.duration % 60)).padStart(2, '0')}` : ''}
                   </p>
                 </div>

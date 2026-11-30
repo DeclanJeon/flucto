@@ -4,6 +4,7 @@ import { getCommonYtDlpArgs, getRefererForUrl, parseJsonLines, parseLastJsonObje
 import { createPlatformRegistry } from '../platforms/index.js';
 import type { BinaryResolver } from './binaryResolver.js';
 import { assertSafeHttpUrl, hostMatches } from '../security/urlGuard.js';
+import { applyXApiMode, isXUrl } from '../platforms/xStrategy.js';
 
 const registry = createPlatformRegistry();
 
@@ -74,12 +75,13 @@ export const getMediaInfo = async (url: string, binaries: BinaryResolver): Promi
       ...getCommonYtDlpArgs(safeUrl),
     ];
 
-    if (hostMatches(safeUrl, ['x.com', 'twitter.com']) && retryCount > 0) {
-      args.push('--extractor-args', 'twitter:api=graph');
-    }
-    args.push('--', safeUrl);
+    // graphql first, syndication as the second anonymous path; never `graph`/`legacy`.
+    const finalArgs = isXUrl(safeUrl)
+      ? applyXApiMode(args, retryCount === 0 ? 'graphql' : 'syndication')
+      : args;
+    finalArgs.push('--', safeUrl);
 
-    const result = await execa(binaries.ytDlpPath, args, { reject: false });
+    const result = await execa(binaries.ytDlpPath, finalArgs, { reject: false });
 
     if (result.failed && !result.stdout.trim()) {
       if (hostMatches(safeUrl, ['x.com', 'twitter.com']) && retryCount < 2) {
@@ -101,15 +103,18 @@ export const getMediaInfo = async (url: string, binaries: BinaryResolver): Promi
   };
 
   const info = await tryFetch();
-  return {
-    id: toStringValue(info.id) ?? '',
-    title: toStringValue(info.title) || toStringValue(info.description)?.slice(0, 50) || 'Untitled Media',
-    thumbnail: extractBestThumbnail(info) ?? '',
-    duration: toNumberValue(info.duration),
-    uploader: toStringValue(info.uploader) ?? toStringValue(info.uploader_id) ?? 'Unknown',
-    view_count: toNumberValue(info.view_count) || toNumberValue(info.like_count),
-  };
+  return metadataToVideoInfo(info);
 };
+
+/** Maps one yt-dlp JSON metadata object to the app's VideoInfo shape. */
+export const metadataToVideoInfo = (info: YtDlpMetadata): VideoInfo => ({
+  id: toStringValue(info.id) ?? '',
+  title: toStringValue(info.title) || toStringValue(info.description)?.slice(0, 50) || 'Untitled Media',
+  thumbnail: extractBestThumbnail(info) ?? '',
+  duration: toNumberValue(info.duration),
+  uploader: toStringValue(info.uploader) ?? toStringValue(info.uploader_id) ?? 'Unknown',
+  view_count: toNumberValue(info.view_count) || toNumberValue(info.like_count),
+});
 
 export interface ChannelListResult {
   channelTitle: string;

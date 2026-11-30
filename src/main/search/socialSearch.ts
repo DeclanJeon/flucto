@@ -23,7 +23,7 @@ const WAIT_TIMEOUT_MS = 15_000;
 const MAX_LIMIT = 50;
 
 const NATIVE_SEARCH_BOUNDARY: Record<Exclude<SocialSearchPlatform, 'threads'>, string> = {
-  twitter: 'X keyword search redirects anonymous sessions to the login onboarding page',
+  twitter: 'X keyword search redirects anonymous sessions to the login onboarding page; Flucto verifies public-index candidates instead',
   instagram: 'Instagram keyword search redirects anonymous sessions to /accounts/login/',
   tiktok: 'TikTok video search answers anonymous sessions with a server-error page that requires login',
 };

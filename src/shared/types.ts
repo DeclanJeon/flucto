@@ -41,6 +41,18 @@ export interface TranscriptNetworkSettings {
   impersonate: string | null;
 }
 
+/**
+ * Opt-in X/Twitter session. Only a cookies.txt path is stored; cookie values are
+ * read at use time and never persisted by Flucto.
+ */
+export interface XSessionSettings {
+  cookiesPath: string | null;
+  /** Use the session for X keyword search (native results). */
+  useForSearch: boolean;
+  /** Use the session for X media downloads when anonymous extraction fails. */
+  useForDownload: boolean;
+}
+
 export interface TranscriptSettings {
   language: string | null;
   includeTimestamps: boolean;
@@ -242,7 +254,22 @@ export type VideoSearchPlatform =
   | 'youtube' | 'twitter' | 'instagram' | 'reddit' | 'threads' | 'tiktok' | 'vimeo'
   | 'bilibili' | 'dailymotion' | 'nicovideo' | 'ok' | 'vkvideo';
 export type VideoSearchScope = VideoSearchPlatform | 'all';
-export type VideoSearchMethod = 'native' | 'web-index';
+export type VideoSearchMethod = 'native' | 'native-auth' | 'web-index' | 'api';
+
+/**
+ * Why an X/Twitter item failed. Kept coarse on purpose: the UI shows a hint and
+ * the retry ladder decides from it, without exposing raw yt-dlp output.
+ */
+export type XFailureReason =
+  | 'login-wall'
+  | 'sensitive-media'
+  | 'protected-account'
+  | 'rate-limited'
+  | 'deleted'
+  | 'geo-blocked'
+  | 'no-video'
+  | 'index-blocked'
+  | 'chrome-missing';
 
 export interface VideoSearchRequest {
   platform?: VideoSearchScope;
@@ -256,6 +283,8 @@ export interface VideoSearchProviderResult {
   method: VideoSearchMethod;
   searchUrl: string;
   nativeError?: string;
+  /** Which session produced these results, when the provider used one. */
+  session?: 'anonymous' | 'user-cookies' | 'api-token';
 }
 
 export interface VideoSearchSource {
@@ -265,6 +294,8 @@ export interface VideoSearchSource {
   count: number;
   error?: string;
   nativeError?: string;
+  /** Which session produced these results. Never implies credentials were reused silently. */
+  session?: 'anonymous' | 'user-cookies' | 'api-token';
 }
 
 export interface VideoSearchVideo extends VideoInfo {
@@ -460,6 +491,11 @@ export interface IElectronAPI {
   saveGitHubToken: (token: string) => Promise<void>;
   getTranscriptSettings: () => Promise<TranscriptSettings>;
   setTranscriptSettings: (settings: TranscriptSettings) => Promise<void>;
+  getXSession: () => Promise<XSessionSettings>;
+  setXSession: (settings: XSessionSettings) => Promise<XSessionSettings>;
+  pickXCookiesFile: () => Promise<string | null>;
+  getXApiStatus: () => Promise<{ configured: boolean; source: 'stored' | 'env' | null }>;
+  setXApiToken: (token: string) => Promise<{ configured: boolean }>;
   pickCookiesFile: () => Promise<string | null>;
   convertTranscriptToMarkdown: (request: TranscriptRequest) => Promise<TranscriptMarkdownResponse>;
   convertMultipleTranscriptsToMarkdown: (requests: TranscriptRequest[]) => Promise<TranscriptBatchSummary>;

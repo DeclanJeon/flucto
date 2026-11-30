@@ -79,10 +79,14 @@ const launchDefaultBrowser = (): Promise<Browser> => chromium.launch({
   timeout: LAUNCH_TIMEOUT_MS,
 });
 
-/** Runs `fn` with one isolated anonymous page on the shared temp browser. */
+/** Runs `fn` with one isolated page on the shared temp browser. */
 export async function withAnonymousPage<T>(
   fn: (page: Page) => Promise<T>,
-  options?: { launchBrowser?: () => Promise<Browser> },
+  options?: {
+    launchBrowser?: () => Promise<Browser>;
+    /** Optional user-session cookies, scoped to this context only. */
+    cookies?: Array<{ name: string; value: string; domain: string; path: string; expires: number; httpOnly: boolean; secure: boolean; sameSite: 'Strict' | 'Lax' | 'None' }>;
+  },
 ): Promise<T> {
   await acquirePageSlot();
   let context: BrowserContext | null = null;
@@ -113,6 +117,11 @@ export async function withAnonymousPage<T>(
       else route.continue().catch(() => {});
     });
     const page = await context.newPage();
+    if (options?.cookies?.length) {
+      // User-session cookies live only in this fresh context; they are never
+      // merged into the shared browser profile or another query's context.
+      await context.addCookies(options.cookies);
+    }
     return await fn(page);
   } finally {
     if (context) await context.close().catch(() => {});

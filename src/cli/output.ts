@@ -14,8 +14,9 @@ ${c.bold('Usage')}
   flucto channel-to-md <channel-url|@handle> [--limit N] [--out DIR] [--json]
       ${c.dim('(multi-file jobs create a dedicated subfolder under --out / cwd)')}
   flucto info <url> [--json]
-  flucto search "<keyword>" [--platform SITE|all] [--limit 20] [--json]
+  flucto search "<keyword>" [--platform SITE|all] [--limit 20] [--x-cookies PATH] [--json]
       ${c.dim('(default --platform all searches every supported site; --limit is the total result cap)')}
+      ${c.dim('(--x-cookies opts one search into a logged-in X session; without it X search stays anonymous)')}
   flucto discover ["query"] [--platform SITE|all] [--limit 20] [--status STATUS] [--sort relevance|popularity] [--json]
       ${c.dim('(optional query scopes general AI-video discovery; public-metadata only; never downloads candidates)')}
   flucto craft build [--skills DIR] [--book-extracts FILE] [-o DIR] [--json]
@@ -25,7 +26,7 @@ ${c.bold('Usage')}
       ${c.dim('(URL downloads require --allow-download; --history indexes recent successful mp4s; --dry-run estimates cost)')}
   flucto formats <url> [--json]
   flucto languages <url> [--json]
-  flucto doctor [--json]
+  flucto doctor [--x-cookies PATH] [--json]
   flucto skill install --agent pi|codex|claude|all [--skill searching-social-media|flucto-media-research] [--dry-run] [--if-missing|--force] [--json]
       ${c.dim('(research skill: natural-language search/download/caption Markdown; --if-missing preserves existing targets)')}
   flucto setup [--force] [--check-only] [--yt-dlp-only] [--bin-dir DIR] [--json]
@@ -81,6 +82,8 @@ ${c.bold('Global options')}
   --cookies PATH         Netscape cookies file for yt-dlp (or FLUCTO_COOKIES / YOUTUBE_COOKIES_PATH)
   --cookies-from-browser BROWSER[:PROFILE]
                          Extract cookies from a local browser via yt-dlp
+  --x-cookies PATH       Opt-in X (Twitter) session cookies.txt for native X search
+  --x-items LIST         X only: 1-based video positions in a multi-video post (e.g. 1,2)
   --proxy URL            Proxy for caption/media requests (or FLUCTO_PROXY / HTTPS_PROXY)
   --impersonate TARGET   Optional yt-dlp impersonation target (e.g. chrome)
   --skills DIR          Directory containing the contents-production-skills repo (references parsed)

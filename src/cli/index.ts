@@ -38,6 +38,7 @@ import { detectInstallMode } from '../main/services/platformAssets.js';
 import { execa } from '../main/spawn.js';
 import { resolveCaptionNetworkOptions } from '../main/net/captionNetwork.js';
 import { searchVideos } from '../main/services/videoSearch.js';
+import { readXSessionCookies, summarizeXSession, type XSessionSummary } from '../main/search/xSession.js';
 import { searchJson } from './searchJson.js';
 import { discoverAiVideos } from '../main/services/aiVideoDiscovery.js';
 import { buildCraftTaxonomy } from '../main/services/craftTaxonomy.js';
@@ -145,17 +146,43 @@ const ensureBinaries = async (options: CliOptions): Promise<void> => {
   }
 };
 
+type XSessionInspection = ({ path: string; readable: true } & XSessionSummary) | { path: string; readable: false; error: string };
+
+/** Validates an X cookies.txt for diagnostics without printing any cookie value. */
+const inspectXSession = (cookiesPath: string): XSessionInspection => {
+  try {
+    const cookies = readXSessionCookies(cookiesPath);
+    return { path: cookiesPath, readable: true, ...summarizeXSession(cookies) };
+  } catch (error: unknown) {
+    return { path: cookiesPath, readable: false, error: error instanceof Error ? error.message : String(error) };
+  }
+};
+
+const renderXSessionStatus = (session: XSessionInspection): void => {
+  if (!session.readable) {
+    writeError(`X session  unreadable (${session.error})`);
+    return;
+  }
+  if (session.authCookie) {
+    ok(`X session  ${session.cookieCount} cookies · auth_token present · ${session.expired} expired`);
+  } else {
+    writeError(`X session  ${session.cookieCount} cookies but no valid auth_token; export cookies.txt again while logged in`);
+  }
+};
+
 const runDoctor = async (options: CliOptions): Promise<number> => {
   const binaries = resolveBinaries(options);
   const health = checkBinaryHealth(binaries);
   const ffprobePath = resolveFfprobePath(binaries.ffmpegPath);
   const missing = [...health.missing, ...(!hasUsableFfprobe(binaries.ffmpegPath) ? ['ffprobe'] : [])];
   const valid = missing.length === 0;
+  const xSession = options.xCookies ? inspectXSession(options.xCookies) : null;
   const result = {
     valid,
     missing,
     paths: { ...health.paths, ffprobePath },
     fix: valid ? undefined : ffprobeSetupGuidance,
+    ...(xSession ? { xSession } : {}),
     versions: {
       ytDlp: health.missing.includes('yt-dlp') ? null : await binaryVersion(binaries.ytDlpPath, ['--version']),
       ffmpeg: health.missing.includes('ffmpeg') ? null : await binaryVersion(binaries.ffmpegPath, ['-version']),
@@ -170,10 +197,12 @@ const runDoctor = async (options: CliOptions): Promise<number> => {
     ok(`yt-dlp   ${c.white(result.versions.ytDlp ?? binaries.ytDlpPath)}`);
     ok(`ffmpeg   ${c.white((result.versions.ffmpeg ?? binaries.ffmpegPath).split(' ')[0] ?? '')}`);
     ok(`ffprobe  ${c.white((result.versions.ffprobe ?? ffprobePath).split(' ')[0] ?? '')}`);
+    if (xSession) renderXSessionStatus(xSession);
     writeStatus('');
   } else {
     banner('doctor  ·  binary health', readPackageVersion());
     writeError(`Missing binaries: ${result.missing.join(', ')}. ${result.fix}`);
+    if (xSession) renderXSessionStatus(xSession);
   }
 
   return result.valid ? 0 : 3;
@@ -321,6 +350,7 @@ const runDownload = async (options: CliOptions): Promise<number> => {
       format: options.format === 'mp3' ? 'mp3' : 'mp4',
       outputDir: outputDir(options),
       network: resolveNetwork(options),
+      xPlaylistItems: options.xItems,
       quality: {
         video: options.quality,
         audio: options.audioQuality,
@@ -457,6 +487,7 @@ const runBatch = async (options: CliOptions): Promise<number> => {
           url,
           format: options.format === 'mp3' ? 'mp3' : 'mp4',
           outputDir: jobDir,
+          xPlaylistItems: options.xItems,
           quality: {
             video: options.quality,
             audio: options.audioQuality,
@@ -716,7 +747,7 @@ const runDiscovery = async (options: CliOptions): Promise<number> => {
     limit: options.limit,
     status: options.status,
     sort: options.sort,
-  });
+  }, { binaries: resolveBinaries(options), xCookiesPath: options.xCookies, xApiToken: process.env.FLUCTO_X_API_TOKEN });
   if (options.json) {
     writeJson(result);
   } else {
@@ -943,19 +974,23 @@ const dispatch = async (options: CliOptions): Promise<number> => {
         platform: options.platform ?? 'all',
         query: options.positional[0],
         limit: options.limit,
-      });
+      }, { binaries: resolveBinaries(options), xCookiesPath: options.xCookies, xApiToken: process.env.FLUCTO_X_API_TOKEN });
       if (options.json) {
         writeJson(searchJson(result));
       } else {
         const sources = result.sources;
         for (const video of result.videos) {
           const siteName = VIDEO_SEARCH_SITES[video.platform].name;
-          const method = video.searchMethod === 'native' ? 'native' : 'index';
+          const method = video.searchMethod === 'native'
+            ? 'native'
+            : video.searchMethod === 'native-auth' ? 'session' : 'index';
           writeHuman(`[${siteName} · ${method}] ${video.title}\n${video.originalUrl}\n`);
         }
         for (const source of sources) {
           const siteName = VIDEO_SEARCH_SITES[source.platform].name;
-          const method = source.method === 'native' ? 'native' : 'index';
+          const method = source.method === 'native'
+            ? 'native'
+            : source.method === 'native-auth' ? 'session' : 'index';
           if (source.error) {
             writeError(`${siteName} (${method}): ${source.error} — ${source.searchUrl}`);
           } else {

@@ -30,7 +30,7 @@ import type { BinaryResolver } from './services/binaryResolver.js';
 import { searchVideos } from './services/videoSearch.js';
 import { discoverAiVideos } from "./services/aiVideoDiscovery.js";
 import { parseBatchFileContent, runWithConcurrency } from "./services/batch.js";
-import { assertSafeHttpUrl } from "./security/urlGuard.js";
+import { assertSafeHttpUrl, hostMatches } from "./security/urlGuard.js";
 import {
   assertValidDownloadDirectory,
   assertValidDownloadSettings,
@@ -42,6 +42,7 @@ import {
 } from "./security/ipcGuard.js";
 import './handlers.js';
 import './transcript/transcriptHandlers.js';
+import { getXDownloadCookiesPath, getXApiToken, getXSearchCookiesPath } from './search/xSessionHandlers.js';
 const registry = createPlatformRegistry();
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -87,6 +88,13 @@ const getDesktopBinaries = (): BinaryResolver => ({
   ytDlpPath: getBinaryPath("yt-dlp"),
   ffmpegPath: getBinaryPath("ffmpeg"),
 });
+
+/** Pass the opt-in X session to yt-dlp only for X URLs and only when enabled. */
+const xDownloadNetwork = (url: string): { cookiesPath: string } | undefined => {
+  if (!hostMatches(url, ['x.com', 'twitter.com'])) return undefined;
+  const cookiesPath = getXDownloadCookiesPath();
+  return cookiesPath ? { cookiesPath } : undefined;
+};
 
 // 가비지 컬렉션 방지를 위한 전역 변수
 let mainWindow: BrowserWindow | null = null;
@@ -420,8 +428,18 @@ handleTrustedIpc('download-images', async (_event, items: Array<{ url: string; t
   return { total: items.length, ...result };
 });
 
-handleTrustedIpc('search-videos', async (_event, request: VideoSearchRequest) => searchVideos(request));
-handleTrustedIpc('discover-ai-videos', async (_event, request: AiVideoDiscoveryRequest) => discoverAiVideos(request));
+handleTrustedIpc('search-videos', async (_event, request: VideoSearchRequest) =>
+  searchVideos(request, {
+    binaries: getDesktopBinaries(),
+    xCookiesPath: getXSearchCookiesPath(),
+    xApiToken: getXApiToken(),
+  }));
+handleTrustedIpc('discover-ai-videos', async (_event, request: AiVideoDiscoveryRequest) =>
+  discoverAiVideos(request, {
+    binaries: getDesktopBinaries(),
+    xCookiesPath: getXSearchCookiesPath(),
+    xApiToken: getXApiToken(),
+  }));
 
 // 2. Get Video Info Handler (delegated to shared mediaInfo service)
 handleTrustedIpc("get-video-info", async (_event, url: string) => {
@@ -519,6 +537,7 @@ handleTrustedIpc(
                 requestId,
                 title: mediaTitle,
                 signal: itemController.signal,
+                network: xDownloadNetwork(url),
               },
               {
                 binaries,
@@ -612,6 +631,7 @@ handleTrustedIpc("download-video", async (event, args: DownloadRequest) => {
         title: args.title,
         requestId,
         signal: controller.signal,
+        network: xDownloadNetwork(args.url),
       },
       { binaries: getDesktopBinaries(), onProgress: (progress) => { safeSend(event.sender, 'download-progress', progress); } },
     );
@@ -743,6 +763,7 @@ handleTrustedIpc("download-single", async (event, args: { url: string; format: '
         requestId,
         title,
         signal: controller.signal,
+        network: xDownloadNetwork(url),
       },
       {
         binaries: getDesktopBinaries(),

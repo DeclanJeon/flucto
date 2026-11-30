@@ -1,6 +1,7 @@
 import { execa } from '../spawn.js';
 import { assertSafeHttpUrl, hostMatches } from '../security/urlGuard.js';
 import { getYouTubeChallengeArgs } from './ytDlpJsRuntime.js';
+import { applyXApiMode, getXArgs, isXUrl } from '../platforms/xStrategy.js';
 
 export type YtDlpMetadata = Record<string, unknown>;
 
@@ -29,37 +30,8 @@ export const getRefererForUrl = (url: string): string | null => {
 export const getCommonYtDlpArgs = (url: string): string[] => {
   const args: string[] = [];
 
-  if (hostMatches(url, ['x.com', 'twitter.com'])) {
-    args.push(
-      '--user-agent',
-      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-      '--add-header',
-      'Accept-Language: en-US,en;q=0.9',
-      '--add-header',
-      'Accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
-      '--add-header',
-      'Accept-Encoding: gzip, deflate, br',
-      '--add-header',
-      'DNT: 1',
-      '--add-header',
-      'Connection: keep-alive',
-      '--add-header',
-      'Upgrade-Insecure-Requests: 1',
-      '--add-header',
-      'Sec-Fetch-Dest: document',
-      '--add-header',
-      'Sec-Fetch-Mode: navigate',
-      '--add-header',
-      'Sec-Fetch-Site: none',
-      '--add-header',
-      'Sec-Fetch-User: ?1',
-      '--add-header',
-      'Cache-Control: max-age=0',
-      '--extractor-args',
-      'twitter:api=legacy',
-      '--extractor-args',
-      'twitter:video=true',
-    );
+  if (isXUrl(url)) {
+    args.push(...getXArgs('graphql'));
   } else if (hostMatches(url, ['reddit.com'])) {
     args.push(
       '--user-agent',
@@ -145,17 +117,19 @@ export const runYtDlpJson = async (
 ): Promise<YtDlpMetadata> => {
   const safeUrl = assertSafeHttpUrl(url, 'Media URL');
   const referer = getRefererForUrl(safeUrl);
+  const baseArgs = [
+    '--dump-json',
+    '--no-warnings',
+    ...(referer ? ['--add-header', `referer:${referer}`] : []),
+    ...getCommonYtDlpArgs(safeUrl),
+    ...extraArgs,
+    '--',
+    safeUrl,
+  ];
+  const args = isXUrl(safeUrl) ? applyXApiMode(baseArgs, 'graphql') : baseArgs;
   const result = await execa(
     ytDlpPath,
-    [
-      '--dump-json',
-      '--no-warnings',
-      ...(referer ? ['--add-header', `referer:${referer}`] : []),
-      ...getCommonYtDlpArgs(safeUrl),
-      ...extraArgs,
-      '--',
-      safeUrl,
-    ],
+    args,
     {
       reject: false,
       ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),

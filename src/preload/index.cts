@@ -12,6 +12,7 @@ import type {
   IElectronAPI,
   NetworkStatusEvent,
   UpdateSettings,
+  XSessionSettings,
 } from '../shared/types.js';
 
 type EventListener<T> = (payload: T) => void;
@@ -86,6 +87,11 @@ const api: IElectronAPI = {
   getTranscriptSettings: () => ipcRenderer.invoke('get-transcript-settings'),
   setTranscriptSettings: (settings: TranscriptSettings) => ipcRenderer.invoke('set-transcript-settings', settings),
   pickCookiesFile: () => ipcRenderer.invoke('pick-cookies-file'),
+  getXSession: (): Promise<XSessionSettings> => ipcRenderer.invoke('get-x-session'),
+  setXSession: (settings: XSessionSettings): Promise<XSessionSettings> => ipcRenderer.invoke('set-x-session', settings),
+  pickXCookiesFile: (): Promise<string | null> => ipcRenderer.invoke('pick-x-cookies-file'),
+  getXApiStatus: (): Promise<{ configured: boolean; source: 'stored' | 'env' | null }> => ipcRenderer.invoke('get-x-api-status'),
+  setXApiToken: (token: string): Promise<{ configured: boolean }> => ipcRenderer.invoke('set-x-api-token', token),
   convertTranscriptToMarkdown: (request: TranscriptRequest) => ipcRenderer.invoke('convert-transcript-to-markdown', request),
   convertMultipleTranscriptsToMarkdown: (requests: TranscriptRequest[]) => ipcRenderer.invoke('convert-multiple-transcripts-to-markdown', requests),
   onTranscriptProgress: (callback) => transcriptProgressSub.on(callback),

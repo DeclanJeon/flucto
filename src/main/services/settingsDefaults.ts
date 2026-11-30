@@ -1,4 +1,4 @@
-import type { DownloadQualityPreferences, TranscriptNetworkSettings, TranscriptSettings, UpdateSettings } from '../../shared/types.js';
+import type { DownloadQualityPreferences, TranscriptNetworkSettings, TranscriptSettings, UpdateSettings, XSessionSettings } from '../../shared/types.js';
 
 export const defaultUpdateSettings: UpdateSettings = {
   autoUpdate: true,
@@ -64,6 +64,24 @@ export const isUpdateSettings = (value: unknown): value is UpdateSettings => {
     Number.isInteger(candidate.checkInterval) &&
     candidate.checkInterval > 0 &&
     typeof candidate.notifyOnUpdateReady === 'boolean'
+  );
+};
+
+export const defaultXSessionSettings: XSessionSettings = {
+  cookiesPath: null,
+  useForSearch: false,
+  useForDownload: false,
+};
+
+export const getXSessionSettingsDefaults = (): XSessionSettings => ({ ...defaultXSessionSettings });
+
+export const isXSessionSettings = (value: unknown): value is XSessionSettings => {
+  if (!value || typeof value !== 'object') return false;
+  const candidate = value as Record<string, unknown>;
+  return (
+    (candidate.cookiesPath === null || typeof candidate.cookiesPath === 'string') &&
+    typeof candidate.useForSearch === 'boolean' &&
+    typeof candidate.useForDownload === 'boolean'
   );
 };
 

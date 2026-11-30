@@ -9,11 +9,35 @@ import { searchYouTube } from '../search/youtube.js';
 import { searchReddit } from '../search/reddit.js';
 import { searchVimeo } from '../search/vimeo.js';
 import { searchSocialVideos } from '../search/socialSearch.js';
+import { searchX, xSearchFailureHint, type XProbeFn } from '../search/xSearch.js';
+import type { BinaryResolver } from './binaryResolver.js';
 import { WebIndexSearchError } from '../search/webIndexSearch.js';
 
-const providers: Record<VideoSearchPlatform, (query: string, limit: number) => Promise<VideoInfo[] | VideoSearchProviderResult>> = {
+export interface VideoSearchDeps {
+  /** Injectable X verification hook (tests). */
+  xProbe?: XProbeFn;
+  /** Binaries used to verify X index candidates with yt-dlp. */
+  binaries?: BinaryResolver;
+  /** Opt-in X session (Netscape cookies.txt) for native X keyword search. */
+  xCookiesPath?: string;
+  /** Optional X API v2 bearer token (user setting or env). */
+  xApiToken?: string | null;
+}
+
+type SearchProvider = (
+  query: string,
+  limit: number,
+  deps: VideoSearchDeps,
+) => Promise<VideoInfo[] | VideoSearchProviderResult>;
+
+const providers: Record<VideoSearchPlatform, SearchProvider> = {
   youtube: searchYouTube,
-  twitter: (query, limit) => searchSocialVideos('twitter', query, limit),
+  twitter: (query, limit, deps) => searchX(query, limit, {
+    probe: deps.xProbe,
+    binaries: deps.binaries,
+    xCookiesPath: deps.xCookiesPath,
+    xApiToken: deps.xApiToken,
+  }),
   instagram: (query, limit) => searchSocialVideos('instagram', query, limit),
   reddit: searchReddit,
   bilibili: searchBilibili,
@@ -31,17 +55,24 @@ export interface SearchSourceResult {
   videos: VideoInfo[];
 }
 
-async function searchSource(platform: VideoSearchPlatform, query: string, limit: number): Promise<SearchSourceResult> {
+async function searchSource(
+  platform: VideoSearchPlatform,
+  query: string,
+  limit: number,
+  deps: VideoSearchDeps,
+): Promise<SearchSourceResult> {
   const source: VideoSearchSource = {
     platform, method: 'native', searchUrl: VIDEO_SEARCH_SITES[platform].searchUrl(query), count: 0,
+    session: 'anonymous',
   };
   try {
-    const result = await providers[platform](query, limit);
+    const result = await providers[platform](query, limit, deps);
     const videos = Array.isArray(result) ? result : result.videos;
     if (!Array.isArray(result)) {
       source.method = result.method;
       source.searchUrl = result.searchUrl;
       source.nativeError = result.nativeError;
+      if (result.session) source.session = result.session;
     }
     source.count = Math.min(videos.length, limit);
     return { source, videos };
@@ -49,14 +80,18 @@ async function searchSource(platform: VideoSearchPlatform, query: string, limit:
     if (error instanceof WebIndexSearchError) {
       source.method = 'web-index';
       source.searchUrl = error.searchUrl;
-      source.nativeError = error.nativeError;
+      source.nativeError = error.nativeError
+        ?? (platform === 'twitter' ? xSearchFailureHint(error) ?? undefined : undefined);
     }
     source.error = error instanceof Error ? error.message : String(error);
     return { source, videos: [] };
   }
 }
 
-export async function searchVideos(request: VideoSearchRequest): Promise<VideoSearchResponse> {
+export async function searchVideos(
+  request: VideoSearchRequest,
+  deps: VideoSearchDeps = {},
+): Promise<VideoSearchResponse> {
   const platform = request?.platform ?? 'all';
   if (!request || (platform !== 'all' && !Object.hasOwn(providers, platform))) {
     throw new Error(`Choose all or one of: ${VIDEO_SEARCH_PLATFORM_IDS.join(', ')}.`);
@@ -77,7 +112,7 @@ export async function searchVideos(request: VideoSearchRequest): Promise<VideoSe
     workers.push((async () => {
       while (next < platforms.length) {
         const index = next++;
-        results[index] = await searchSource(platforms[index], query, limit);
+        results[index] = await searchSource(platforms[index], query, limit, deps);
       }
     })());
   }
