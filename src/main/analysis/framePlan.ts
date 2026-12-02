@@ -12,6 +12,9 @@ const MIN_FRAMES = 4;
 const MAX_FRAMES = 8;
 const EPSILON = 1e-9;
 
+/** Motion rows scoring below this are treated as quiet and left to uniform fill. */
+export const MOTION_SCORE_FLOOR = 0.02;
+
 const round3 = (value: number): number => Math.round(value * 1000) / 1000;
 
 /** duration < 0.5 s → 1 (mid); otherwise clamp(4 + floor((dur − 1) × 2), 4, 8). */
@@ -25,7 +28,7 @@ const respectsGap = (candidate: number, chosen: number[]): boolean =>
 
 /**
  * First (start+0.05) and last (end−0.05) always included; remaining slots go to
- * the highest-scoring motion rows (≥0.25 s apart), then to evenly spaced fill.
+ * the highest-scoring motion rows (score ≥ MOTION_SCORE_FLOOR, ≥0.25 s apart), then to evenly spaced fill.
  */
 export const selectMotionFrameTimes = (
   window: { startS: number; endS: number },
@@ -43,6 +46,7 @@ export const selectMotionFrameTimes = (
   const candidates = motionRows
     .filter((row) => row.ptsS > first && row.ptsS < last)
     .map((row) => ({ time: row.ptsS, score: row.metrics['lavfi.scene_score'] ?? 0 }))
+    .filter((candidate) => candidate.score >= MOTION_SCORE_FLOOR)
     .sort((a, b) => b.score - a.score || a.time - b.time);
   for (const candidate of candidates) {
     if (chosen.length >= budget) break;
@@ -79,6 +83,7 @@ const findGapRespectingTime = (target: number, lo: number, hi: number, chosen: n
 
 /** Evenly spaced times every 1/fps seconds from startS up to and including endS. */
 export const uniformFrameTimes = (startS: number, endS: number, fps: number): number[] => {
+  if (!(fps > 0) || endS <= startS) return [];
   const step = 1 / fps;
   const times: number[] = [];
   for (let index = 0; startS + index * step <= endS + EPSILON; index += 1) {

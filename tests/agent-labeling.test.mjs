@@ -78,12 +78,29 @@ test('selectMotionFrameTimes picks first, last and the motion peak', () => {
     frameIndex: 0, ptsS, metrics: { 'lavfi.scene_score': ptsS === 11.5 ? 0.9 : 0.01 },
   }));
   const times = selectMotionFrameTimes({ startS: 10, endS: 13 }, rows);
-  assert.equal(times.length, framesBudgetFor(3));
+  assert.equal(times.length, 8);
   assert.deepEqual([...times].sort((a, b) => a - b), times);
   assert.ok(near(times, 10.05), times.join(','));
   assert.ok(near(times, 12.95), times.join(','));
   assert.ok(near(times, 11.5), times.join(','));
   assert.ok(minGap(times) >= 0.25 - 1e-9, times.join(','));
+});
+
+test('selectMotionFrameTimes leaves quiet rows to evenly spread uniform fill', () => {
+  const rows = Array.from({ length: 11 }, (_, index) => ({
+    frameIndex: index, ptsS: 10.25 + index * 0.25, metrics: { 'lavfi.scene_score': 0.01 },
+  }));
+  const times = selectMotionFrameTimes({ startS: 10, endS: 13 }, rows);
+  assert.equal(times.length, 8);
+  assert.ok(minGap(times) >= 0.3, times.join(','));
+});
+
+test('selectMotionFrameTimes keeps only first and last for a 0.5 s shot', () => {
+  const times = selectMotionFrameTimes({ startS: 0, endS: 0.5 }, []);
+  assert.ok(near(times, 0.05), times.join(','));
+  assert.ok(near(times, 0.45), times.join(','));
+  assert.ok(minGap(times) >= 0.25 - 1e-9, times.join(','));
+  assert.ok(times.length <= framesBudgetFor(0.5));
 });
 
 test('selectMotionFrameTimes returns the midpoint for very short shots', () => {
@@ -103,6 +120,13 @@ test('uniformFrameTimes samples at the requested rate inside the window', () => 
   assert.ok(times.length >= 4);
   assert.ok(times.every((t) => t >= 10 && t <= 11));
   assert.ok(Math.abs(minGap(times) - 0.25) < 1e-6);
+});
+
+test('uniformFrameTimes returns nothing for a non-positive fps or an empty window', () => {
+  assert.deepEqual(uniformFrameTimes(10, 11, 0), []);
+  assert.deepEqual(uniformFrameTimes(10, 11, -2), []);
+  assert.deepEqual(uniformFrameTimes(11, 10, 4), []);
+  assert.deepEqual(uniformFrameTimes(10, 10, 4), []);
 });
 
 test('buildMotionProfileArgs samples at 4 fps without disk frame output', () => {
