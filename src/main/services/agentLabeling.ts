@@ -35,7 +35,7 @@ import type {
 } from '../../shared/analysisTypes.js';
 import { formatTimecode } from '../../shared/analysisTypes.js';
 import { validateAgentLabelBatch } from '../analysis/agentLabelValidation.js';
-import { hasVidstab, measureShotCameraMotion } from '../analysis/cameraMotion.js';
+import { measureShotCameraMotion, resolveVidstabFfmpeg } from '../analysis/cameraMotion.js';
 import { renderContactSheet, resolveSheetFont, tileSizeFor } from '../analysis/contactSheet.js';
 import { alignCuesToShots, segmentsToCues } from '../analysis/dialogueAlign.js';
 import {
@@ -90,6 +90,8 @@ export interface PrepareState {
   signals: Record<string, ShotSignals>;
   /** Filled by the optional vidstabdetect pass; null until then. */
   camera: Record<string, CameraMotionMeasure | null>;
+  /** The ffmpeg that ran the camera pass; null when no vidstab-capable ffmpeg was found. */
+  cameraMotionBinary: string | null;
   dialogue: Record<string, ShotDialogue[]>;
   dialogueSource: LabelingRequest['dialogueSource'];
   /** Replayed when a later run reuses this state. */
@@ -112,6 +114,8 @@ export interface PrepareAgentLabelingInput {
 
 export interface PrepareAgentLabelingDeps {
   ffmpegPath: string;
+  /** Preferred ffmpeg for the camera pass only; falls back like resolveVidstabFfmpeg. */
+  vidstabFfmpegPath?: string;
   ytDlpPath?: string;
   onProgress?: (progress: AnalysisProgress) => void;
 }
@@ -355,10 +359,11 @@ export const prepareAgentLabeling = async (
     windows.map((window) => ({ shotId: shotIdFor(window.index), startS: window.startS, endS: window.endS })),
   );
 
-  progress('detect', windows.length, 0, `Measuring camera motion for ${windows.length} shot(s)`);
   const camera: Record<string, CameraMotionMeasure | null> = {};
   for (const window of windows) camera[shotIdFor(window.index)] = null;
-  if (await hasVidstab(deps.ffmpegPath)) {
+  const cameraMotionBinary = await resolveVidstabFfmpeg(deps.vidstabFfmpegPath ?? deps.ffmpegPath);
+  if (cameraMotionBinary) {
+    progress('detect', windows.length, 0, `Measuring camera motion for ${windows.length} shot(s)`);
     let failedShots = 0;
     let firstFailure = '';
     let measuredShots = 0;
@@ -366,7 +371,7 @@ export const prepareAgentLabeling = async (
       const shotId = shotIdFor(window.index);
       try {
         camera[shotId] = await measureShotCameraMotion(
-          { ffmpegPath: deps.ffmpegPath, videoPath: input.videoPath, probe },
+          { ffmpegPath: cameraMotionBinary, videoPath: input.videoPath, probe },
           { startS: window.startS, durationS: Math.max(0, window.endS - window.startS) },
         );
       } catch (error) {
@@ -511,6 +516,7 @@ export const prepareAgentLabeling = async (
     windows,
     signals,
     camera,
+    cameraMotionBinary,
     dialogue: dialogueRecord,
     dialogueSource: dialogue.source,
     warnings,

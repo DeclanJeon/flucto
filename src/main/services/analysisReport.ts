@@ -153,7 +153,7 @@ const agentLabelKeys = [
   'threatInFrame', 'lineup', 'unseen',
 ] as const;
 const AGENT_CLAIM_REASON = 'Agent vision interpretation of the rendered contact sheet; uncalibrated and not a verified production fact.';
-const CAMERA_MEASURE_REASON = 'vidstabdetect measurement of global image motion at the 480 px analysis width (pan > 0: content moves left, camera pans right; tilt > 0: content moves up, camera tilts down; zoom > 0: zooming in). It cannot tell a camera move from large subject motion.';
+const CAMERA_MEASURE_REASON = 'vidstabdetect measurement of global image motion at the 480 px analysis width (pan > 0: content moves left, camera pans right; tilt > 0: content moves up, camera tilts down; zoom > 0: zooming in). It cannot tell a camera move from large subject motion, and a fast pan can leak into the zoom value (pan→zoom cross-talk).';
 const AGENT_NO_VALUE_REASON = 'The agent reported no value for this field.';
 /** The schema only requires a number, so an out-of-range or non-finite score carries no usable confidence. */
 const reportedConfidence = (value: unknown): number | null =>
@@ -269,12 +269,16 @@ export const writeStructuredAnalysisReport = async (input: {
   const taxonomyById = new Map(taxonomyRows.map((row) => [row.techniqueId, row]));
   const shots = observations.map((observation) => {
     const signalEvidenceId = evidenceId(observation.shotId, 'SIGNALS');
+    const measuredCamera = agent ? agent.camera[observation.shotId] ?? null : null;
+    const cameraSummary = measuredCamera
+      ? ` vidstab camera motion (method ${measuredCamera.method}): pan=${measuredCamera.panPxPerS} px/s, tilt=${measuredCamera.tiltPxPerS} px/s, zoom=${measuredCamera.zoomTrend ?? 'unknown'}.`
+      : '';
     evidence.push({
       id: signalEvidenceId,
       kind: 'metadata',
       range: secondsRange(observation.startS, observation.endS),
       evidenceLevel: 'OBSERVED',
-      summary: `ffmpeg-decoded luma and scene-score signals: motion_proxy=${observation.signals.motion}, scene_score=${observation.signals.cutScoreMax}, luma_mean=${observation.signals.lumaMean}, luma_stddev=${observation.signals.lumaStddev}, audio_rms_mean=${observation.signals.audioRmsMean ?? 'unknown'}, silence_ratio=${observation.signals.silenceRatio ?? 'unknown'}.`,
+      summary: `ffmpeg-decoded luma and scene-score signals: motion_proxy=${observation.signals.motion}, scene_score=${observation.signals.cutScoreMax}, luma_mean=${observation.signals.lumaMean}, luma_stddev=${observation.signals.lumaStddev}, audio_rms_mean=${observation.signals.audioRmsMean ?? 'unknown'}, silence_ratio=${observation.signals.silenceRatio ?? 'unknown'}.${cameraSummary}`,
       generator: 'Flucto ffmpeg signal pipeline',
       modelVersion: null,
       transmittedExternally: false,
@@ -283,7 +287,6 @@ export const writeStructuredAnalysisReport = async (input: {
     const agentLabel = agent ? agent.labels.get(observation.shotId) ?? null : null;
     const captionEvidenceId = evidenceId(observation.shotId, 'CAPTION');
     const dialogueCues = agent ? agent.dialogue[observation.shotId] ?? [] : [];
-    const measuredCamera = agent ? agent.camera[observation.shotId] ?? null : null;
     if (agent) {
       if (agentLabel) {
         evidence.push({

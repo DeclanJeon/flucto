@@ -95,8 +95,8 @@ export interface CameraMotionMeasure {
   panPxPerS: number;
   /** Vertical rate in px/s at the analysis width; > 0 means the image content moves up, i.e. the camera tilts down. */
   tiltPxPerS: number;
-  /** Dimensionless scale change per second; > 0 means zooming in. A fast pan leaks a little into this value. */
-  zoomTrend: number;
+  /** Dimensionless scale change per second; > 0 means zooming in. A fast pan leaks a little into this value. null when the video's frame size is unknown. */
+  zoomTrend: number | null;
   method: 'vidstabdetect';
 }
 

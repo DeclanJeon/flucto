@@ -144,7 +144,7 @@ const describeShotLines = (shot: TimelineShot): string[] => {
   }
   for (const cue of shot.dialogue) lines.push(`> ${cue.text}`);
   if (shot.camera) {
-    lines.push(`- 측정 카메라 움직임: pan ${shot.camera.panPxPerS} px/s, tilt ${shot.camera.tiltPxPerS} px/s, zoom ${shot.camera.zoomTrend}`);
+    lines.push(`- 측정 카메라 움직임: pan ${shot.camera.panPxPerS} px/s, tilt ${shot.camera.tiltPxPerS} px/s, zoom ${shot.camera.zoomTrend ?? 'n/a'}`);
   }
   return lines;
 };

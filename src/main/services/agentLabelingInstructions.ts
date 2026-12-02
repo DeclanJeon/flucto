@@ -24,6 +24,8 @@ export const AGENT_LABELING_INSTRUCTIONS = [
   '   화면에서 구분 가능한 지시어로만 적습니다.',
   '7) 대사: shots[].dialogue[]는 참고용 자료입니다. 표정·연출·비트 판단에만 쓰고,',
   '   창작 결과물에 대사 원문을 복제해 넣지 마세요.',
-  '8) 씬 제안: 모든 컷을 다 본 뒤 마지막 배치 파일에만 scenes[]로 씬 묶음을 제안하세요',
+  '8) 측정 카메라 움직임: shots[].cameraMotionMeasured는 영상 전체 이미지 움직임의 추정치입니다(px/s, 부호는 타입 설명 기준: pan>0 카메라 우측 팬, tilt>0 아래로 틸트, zoom>0 줌인).',
+  '   카메라 움직임과 화면을 채운 큰 피사체의 움직임을 구분하지 못하므로 시트를 본 판단의 힌트로만 쓰세요.',
+  '9) 씬 제안: 모든 컷을 다 본 뒤 마지막 배치 파일에만 scenes[]로 씬 묶음을 제안하세요',
   '   (sceneId, shotIds[], location, summary, rationale).',
 ].join('\n');

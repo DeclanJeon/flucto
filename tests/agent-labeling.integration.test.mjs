@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { renderContactSheet, resolveSheetFont, tileSizeFor } from '../dist-electron/main/analysis/contactSheet.js';
-import { hasVidstab, measureShotCameraMotion } from '../dist-electron/main/analysis/cameraMotion.js';
+import { hasVidstab, measureShotCameraMotion, resolveVidstabFfmpeg } from '../dist-electron/main/analysis/cameraMotion.js';
 import { prepareAgentLabeling } from '../dist-electron/main/services/agentLabeling.js';
 
 const ffmpegPath = process.env.FLUCTO_TEST_FFMPEG?.trim();
@@ -247,9 +247,12 @@ test('prepareAgentLabeling writes sheets, batches and shot dialogue for a 3-shot
     assert.equal(typeof state.videoSha256, 'string');
     assert.equal(state.windows.length, 3);
     assert.deepEqual(state.camera, { S001: null, S002: null, S003: null });
+    // The camera pass falls back to a vidstab-capable ffmpeg elsewhere (env / PATH) when the primary has none.
+    const cameraBinary = await resolveVidstabFfmpeg(ffmpegPath);
+    assert.equal(state.cameraMotionBinary, cameraBinary);
     assert.equal(
       result.warnings.includes('vidstabdetect unavailable: camera motion not measured'),
-      !ffmpegHasVidstab,
+      cameraBinary === null,
       result.warnings.join('\n'),
     );
     assert.equal(Object.keys(state.signals).length, 3);
@@ -495,6 +498,11 @@ test('measureShotCameraMotion signs a measured pan and tilt by the camera direct
       null,
       'shots under 0.5 s are not measured',
     );
+    assert.equal(
+      await measureShotCameraMotion({ ffmpegPath, videoPath: path.join(dir, 'still.mp4'), probe }, { startS: 30, durationS: 2 }),
+      null,
+      'a segment past the end decodes no frame and leaves no trf: unmeasured, not a failure',
+    );
     assert.deepEqual(
       fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith('flucto-vidstab-')),
       tmpDirsBefore,
@@ -502,6 +510,30 @@ test('measureShotCameraMotion signs a measured pan and tilt by the camera direct
     );
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('prepareAgentLabeling without any vidstab ffmpeg warns once and records no camera binary', {
+  skip: prepareSkip || (ffmpegHasVidstab ? 'The test ffmpeg has vidstabdetect itself.' : false),
+}, async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-prepare-novidstab-'));
+  const savedEnv = { override: process.env.FLUCTO_VIDSTAB_FFMPEG, path: process.env.PATH };
+  try {
+    const videoPath = writeColorVideo(path.join(root, 'two.mp4'), ['black', 'white']);
+    delete process.env.FLUCTO_VIDSTAB_FFMPEG;
+    process.env.PATH = root;
+    const stages = [];
+    const result = await prepareAgentLabeling(prepareInput(videoPath, path.join(root, 'job')), {
+      ffmpegPath,
+      onProgress: (progress) => stages.push(progress.message ?? ''),
+    });
+    assert.equal(result.warnings.filter((warning) => warning.includes('vidstabdetect unavailable')).length, 1);
+    assert.equal(readJson(path.join(root, 'job', 'prepare-state.json')).cameraMotionBinary, null);
+    assert.ok(!stages.some((message) => message.includes('Measuring camera motion')), 'no 0/N camera stage when nothing can measure');
+  } finally {
+    if (savedEnv.override === undefined) delete process.env.FLUCTO_VIDSTAB_FFMPEG; else process.env.FLUCTO_VIDSTAB_FFMPEG = savedEnv.override;
+    process.env.PATH = savedEnv.path;
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });
 
@@ -523,6 +555,7 @@ test('prepareAgentLabeling measures camera motion for a real pan', { skip: vidst
     const reused = await prepareAgentLabeling(prepareInput(videoPath, outputDir), { ffmpegPath });
     assert.ok(reused.warnings.some((warning) => warning.includes('Reused the existing prepare state')), reused.warnings.join('\n'));
     assert.deepEqual(readJson(path.join(outputDir, 'prepare-state.json')).camera, state.camera, 'reuse must not re-run vidstabdetect');
+    assert.equal(state.cameraMotionBinary, ffmpegPath);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

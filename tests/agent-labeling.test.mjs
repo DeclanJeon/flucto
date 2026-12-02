@@ -14,9 +14,12 @@ import { buildContactSheetArgs, escapeDrawtext, resolveSheetFont, tileSizeFor } 
 import {
   analysisFrameSize,
   buildVidstabArgs,
+  hasVidstab,
   parseTrf,
+  resolveVidstabFfmpeg,
   summarizeCameraMotion,
 } from '../dist-electron/main/analysis/cameraMotion.js';
+import { AGENT_LABELING_INSTRUCTIONS } from '../dist-electron/main/services/agentLabelingInstructions.js';
 import { labelingStatus, mergeAgentLabels } from '../dist-electron/main/services/agentLabeling.js';
 import { writeStructuredAnalysisReport } from '../dist-electron/main/services/analysisReport.js';
 import { buildPromptBlocks, writeTimelineExports } from '../dist-electron/main/services/timelineExports.js';
@@ -203,8 +206,9 @@ test('parseTrf and summarizeCameraMotion turn a constant field motion into px pe
   assert.equal(rows.length, 4, 'the first frame carries no local motion and is dropped');
   assert.deepEqual(rows.map((row) => row.t), [0.04, 0.08, 0.12, 0.16]);
   assert.ok(rows.every((row) => row.dx === 4 && row.dy === 0), JSON.stringify(rows));
-  const measure = summarizeCameraMotion(rows, rows.length / 25);
-  assert.equal(measure.panPxPerS, 4 * 25, 'a constant 4 px per frame pan is 4 × fps px/s');
+  // The segment is 1 s long: its first frame and any dropped frames must not dilute the rate.
+  const measure = summarizeCameraMotion(rows, 1, 25);
+  assert.equal(measure.panPxPerS, 4 * 25, 'a constant 4 px per matched frame is 4 × fps px/s whatever the segment duration');
   assert.equal(measure.tiltPxPerS, 0);
   assert.equal(measure.method, 'vidstabdetect');
 });
@@ -212,10 +216,10 @@ test('parseTrf and summarizeCameraMotion turn a constant field motion into px pe
 test('parseTrf signs a right pan positive and a down tilt positive', () => {
   const fields = (vx, vy) => [[vx, vy, 120, 180], [vx, vy, 360, 180], [vx, vy, 240, 90], [vx, vy, 240, 270]];
   // vid.stab vectors point the way the camera moved: +x = content moves left = camera pans right.
-  const panRight = summarizeCameraMotion(parseTrf(trfFile([trfFrame(2, fields(3, 0))]), 25, FRAME_480), 1 / 25);
-  const panLeft = summarizeCameraMotion(parseTrf(trfFile([trfFrame(2, fields(-3, 0))]), 25, FRAME_480), 1 / 25);
-  const tiltDown = summarizeCameraMotion(parseTrf(trfFile([trfFrame(2, fields(0, 3))]), 25, FRAME_480), 1 / 25);
-  const tiltUp = summarizeCameraMotion(parseTrf(trfFile([trfFrame(2, fields(0, -3))]), 25, FRAME_480), 1 / 25);
+  const panRight = summarizeCameraMotion(parseTrf(trfFile([trfFrame(2, fields(3, 0))]), 25, FRAME_480), 1 / 25, 25);
+  const panLeft = summarizeCameraMotion(parseTrf(trfFile([trfFrame(2, fields(-3, 0))]), 25, FRAME_480), 1 / 25, 25);
+  const tiltDown = summarizeCameraMotion(parseTrf(trfFile([trfFrame(2, fields(0, 3))]), 25, FRAME_480), 1 / 25, 25);
+  const tiltUp = summarizeCameraMotion(parseTrf(trfFile([trfFrame(2, fields(0, -3))]), 25, FRAME_480), 1 / 25, 25);
   assert.equal(panRight.panPxPerS, 75);
   assert.equal(panLeft.panPxPerS, -75);
   assert.equal(tiltDown.tiltPxPerS, 75);
@@ -228,8 +232,8 @@ test('parseTrf reads fields pulled toward the centre as a zoom in and pushed out
   // Fields 100 px from the centre moving 2 px inward: 2 % scale change per frame.
   const inward = [[2, 0, 140, 180], [-2, 0, 340, 180], [0, 2, 240, 80], [0, -2, 240, 280]];
   const outward = inward.map(([vx, vy, x, y]) => [-vx, -vy, x, y]);
-  const zoomIn = summarizeCameraMotion(parseTrf(trfFile([trfFrame(2, inward)]), 25, FRAME_480), 1 / 25);
-  const zoomOut = summarizeCameraMotion(parseTrf(trfFile([trfFrame(2, outward)]), 25, FRAME_480), 1 / 25);
+  const zoomIn = summarizeCameraMotion(parseTrf(trfFile([trfFrame(2, inward)]), 25, FRAME_480), 1 / 25, 25);
+  const zoomOut = summarizeCameraMotion(parseTrf(trfFile([trfFrame(2, outward)]), 25, FRAME_480), 1 / 25, 25);
   assert.equal(zoomIn.zoomTrend, 0.5, '0.02 per frame × 25 fps');
   assert.equal(zoomOut.zoomTrend, -0.5);
   assert.equal(zoomIn.panPxPerS, 0, 'a symmetric zoom must not read as a pan');
@@ -240,22 +244,88 @@ test('parseTrf reads a recorded vidstabdetect trf of a right pan', () => {
   const rows = parseTrf(content, 25, FRAME_480);
   assert.equal(rows.length, 6, 'the excerpt holds 7 frame lines, the first without local motions');
   assert.ok(rows.every((row) => row.dx > 0), JSON.stringify(rows));
-  const measure = summarizeCameraMotion(rows, rows.length / 25);
+  const measure = summarizeCameraMotion(rows, 7 / 25, 25);
   assert.ok(measure.panPxPerS > 20 && measure.panPxPerS < 45, `pan ${measure.panPxPerS}`);
   assert.ok(Math.abs(measure.tiltPxPerS) < 5, `tilt ${measure.tiltPxPerS}`);
   assert.ok(Math.abs(measure.zoomTrend) < 0.3, `zoom ${measure.zoomTrend}`);
 });
 
 test('summarizeCameraMotion leaves a shot unmeasured without rows or duration', () => {
-  assert.equal(summarizeCameraMotion([], 1.5), null);
-  assert.equal(summarizeCameraMotion(parseTrf(trfFile([trfFrame(1, []), trfFrame(2, [])]), 25, FRAME_480), 1.5), null);
-  assert.equal(summarizeCameraMotion([{ t: 0, dx: 1, dy: 0, zoom: 0 }], 0), null);
+  assert.equal(summarizeCameraMotion([], 1.5, 25), null);
+  assert.equal(summarizeCameraMotion(parseTrf(trfFile([trfFrame(1, []), trfFrame(2, [])]), 25, FRAME_480), 1.5, 25), null);
+  assert.equal(summarizeCameraMotion([{ t: 0, dx: 1, dy: 0, zoom: 0 }], 0, 25), null);
 });
 
 test('analysisFrameSize caps the width at the signal pass and keeps an even height', () => {
   assert.deepEqual(analysisFrameSize({ width: 1920, height: 1080 }), { width: 480, height: 270 });
   assert.deepEqual(analysisFrameSize({ width: 320, height: 240 }), { width: 320, height: 240 });
-  assert.deepEqual(analysisFrameSize({ width: 0, height: 0 }), { width: 480, height: 480 });
+});
+
+test('an unknown frame size leaves the zoom unmeasured instead of reporting a zero', () => {
+  assert.equal(analysisFrameSize({ width: 0, height: 0 }), null);
+  const moving = [[3, 0, 120, 180], [3, 0, 360, 180], [3, 0, 240, 90]];
+  const rows = parseTrf(trfFile([trfFrame(2, moving), trfFrame(3, moving)]), 25, null);
+  assert.ok(rows.every((row) => row.zoom === null), JSON.stringify(rows));
+  const measure = summarizeCameraMotion(rows, 0.08, 25);
+  assert.equal(measure.panPxPerS, 75, 'pan and tilt do not need the frame size');
+  assert.equal(measure.zoomTrend, null);
+});
+
+const findVidstabFfmpeg = async () => {
+  for (const dir of (process.env.PATH ?? '').split(path.delimiter)) {
+    const candidate = path.join(dir, 'ffmpeg');
+    if (dir && fs.existsSync(candidate) && await hasVidstab(candidate)) return candidate;
+  }
+  return null;
+};
+const vidstabFfmpeg = await findVidstabFfmpeg();
+const resolveSkip = vidstabFfmpeg && process.platform !== 'win32' ? false : 'No vidstab-capable ffmpeg on PATH (or Windows: symlinks).';
+
+/** Runs `body` with FLUCTO_VIDSTAB_FFMPEG and PATH replaced, then restores both. */
+const withResolveEnv = async (env, pathDir, body) => {
+  const saved = { override: process.env.FLUCTO_VIDSTAB_FFMPEG, path: process.env.PATH };
+  if (env === undefined) delete process.env.FLUCTO_VIDSTAB_FFMPEG; else process.env.FLUCTO_VIDSTAB_FFMPEG = env;
+  process.env.PATH = pathDir;
+  try {
+    return await body();
+  } finally {
+    if (saved.override === undefined) delete process.env.FLUCTO_VIDSTAB_FFMPEG; else process.env.FLUCTO_VIDSTAB_FFMPEG = saved.override;
+    process.env.PATH = saved.path;
+  }
+};
+
+test('resolveVidstabFfmpeg honours FLUCTO_VIDSTAB_FFMPEG, then the primary, then an ffmpeg on PATH', { skip: resolveSkip }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-resolve-vidstab-'));
+  const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-resolve-empty-'));
+  const missingPrimary = path.join(dir, 'no-such-ffmpeg');
+  try {
+    const onPath = path.join(dir, 'ffmpeg');
+    fs.symlinkSync(vidstabFfmpeg, onPath);
+    assert.equal(await withResolveEnv(vidstabFfmpeg, emptyDir, () => resolveVidstabFfmpeg(missingPrimary)), vidstabFfmpeg, 'env override');
+    assert.equal(
+      await withResolveEnv(vidstabFfmpeg, emptyDir, () => resolveVidstabFfmpeg(onPath)), vidstabFfmpeg,
+      'the override wins over a vidstab-capable primary',
+    );
+    assert.equal(await withResolveEnv(undefined, emptyDir, () => resolveVidstabFfmpeg(onPath)), onPath, 'the primary is used when it has vidstab');
+    assert.equal(await withResolveEnv(undefined, dir, () => resolveVidstabFfmpeg(missingPrimary)), onPath, 'falls back to ffmpeg on PATH');
+    assert.equal(await withResolveEnv(path.join(dir, 'nope'), dir, () => resolveVidstabFfmpeg(missingPrimary)), onPath, 'a broken override falls through');
+    assert.equal(await withResolveEnv(undefined, dir, () => resolveVidstabFfmpeg(onPath)), onPath, 'the primary is never searched twice');
+    assert.equal(await withResolveEnv(undefined, emptyDir, () => resolveVidstabFfmpeg(missingPrimary)), null, 'nothing capable anywhere');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(emptyDir, { recursive: true, force: true });
+  }
+});
+
+test('resolveVidstabFfmpeg skips a PATH ffmpeg that is the incapable primary itself', { skip: resolveSkip }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-resolve-self-'));
+  try {
+    const fake = path.join(dir, 'ffmpeg');
+    fs.writeFileSync(fake, '#!/bin/sh\necho nothing\n', { mode: 0o755 });
+    assert.equal(await withResolveEnv(undefined, dir, () => resolveVidstabFfmpeg(fake)), null);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 const sheetInput = (overrides = {}) => ({
@@ -521,6 +591,10 @@ test('writeStructuredAnalysisReport turns agent labels, beats, dialogue and scen
     assert.deepEqual(labeled.claims.cameraMotionMeasured.value, { panPxPerS: 32.5, tiltPxPerS: -1.2, zoomTrend: 0.08, method: 'vidstabdetect' });
     assert.deepEqual(labeled.claims.cameraMotionMeasured.evidenceIds, ['E-S001-SIGNALS']);
     assert.match(labeled.claims.cameraMotionMeasured.reason, /subject motion/);
+    assert.match(labeled.claims.cameraMotionMeasured.reason, /pan→zoom cross-talk/);
+    const signalEvidence = data.evidence.find((entry) => entry.id === 'E-S001-SIGNALS');
+    assert.match(signalEvidence.summary, /vidstab camera motion \(method vidstabdetect\): pan=32\.5 px\/s, tilt=-1\.2 px\/s, zoom=0\.08/);
+    assert.doesNotMatch(data.evidence.find((entry) => entry.id === 'E-S002-SIGNALS').summary, /vidstab/);
     assert.equal(labeled.claims.motion.evidenceLevel, 'UNKNOWN', 'the luma motion proxy stays UNKNOWN');
     assert.equal(data.shots.find((shot) => shot.id === 'S002').claims.cameraMotionMeasured, undefined, 'an unmeasured shot carries no measured-camera claim');
     const visionEvidence = data.evidence.find((entry) => entry.id === 'E-S001-VISION');
@@ -784,6 +858,26 @@ test('mergeAgentLabels carries the measured camera motion into the claims and th
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('mergeAgentLabels prints an unknown zoom as n/a and leaves the csv cell empty', async () => {
+  const dir = writeJobDir('flucto-merge-camera-nozoom-', {
+    batches: { B001: labelBatch('B001', [{ shotId: 'S001' }]) },
+    camera: { S001: { panPxPerS: 3, tiltPxPerS: 0, zoomTrend: null, method: 'vidstabdetect' } },
+  });
+  try {
+    const result = await mergeAgentLabels(dir, { keepFrames: true, exports: [] }, {});
+    validateAnalysisRun(readAnalysis(result));
+    assert.match(fs.readFileSync(path.join(dir, 'timeline.md'), 'utf8'), /측정 카메라 움직임: pan 3 px\/s, tilt 0 px\/s, zoom n\/a/);
+    assert.match(readAnalysis(result).evidence.find((entry) => entry.id === 'E-S001-SIGNALS').summary, /zoom=unknown/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('the labeling instructions explain the measured camera motion as a hint', () => {
+  assert.match(AGENT_LABELING_INSTRUCTIONS, /cameraMotionMeasured/);
+  assert.match(AGENT_LABELING_INSTRUCTIONS, /힌트/);
 });
 
 test('mergeAgentLabels deletes frames/ unless keepFrames and still succeeds on a second run', async () => {
