@@ -11,6 +11,12 @@ import { validateAgentLabelBatch } from '../dist-electron/main/analysis/agentLab
 import Ajv2020 from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
 import { buildContactSheetArgs, escapeDrawtext, resolveSheetFont, tileSizeFor } from '../dist-electron/main/analysis/contactSheet.js';
+import {
+  analysisFrameSize,
+  buildVidstabArgs,
+  parseTrf,
+  summarizeCameraMotion,
+} from '../dist-electron/main/analysis/cameraMotion.js';
 import { labelingStatus, mergeAgentLabels } from '../dist-electron/main/services/agentLabeling.js';
 import { writeStructuredAnalysisReport } from '../dist-electron/main/services/analysisReport.js';
 import { buildPromptBlocks, writeTimelineExports } from '../dist-electron/main/services/timelineExports.js';
@@ -162,6 +168,94 @@ test('readMotionProfile emits a row for every 4 fps sample with a real ffmpeg', 
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+const FRAME_480 = { width: 480, height: 360 };
+/** `Frame n (List k [...])` line in vid.stab's own `.trf` syntax. */
+const trfFrame = (index, motions) =>
+  `Frame ${index} (List ${motions.length} [${motions.map(([vx, vy, x, y]) => `(LM ${vx} ${vy} ${x} ${y} 48 0.500000 1.000000)`).join(',')}])`;
+const trfFile = (lines) => ['VID.STAB 1', '#      accuracy = 15', ...lines].join('\n');
+
+test('buildVidstabArgs runs vidstabdetect at the signal width and writes only the trf', () => {
+  const args = buildVidstabArgs({
+    ffmpegPath: 'ffmpeg', videoPath: '/tmp/v.mp4', startS: 1.25, durationS: 2, trfPath: '/tmp/x/motion.trf',
+  });
+  const filter = args[args.indexOf('-vf') + 1];
+  assert.ok(filter.includes("scale='min(480,iw)':-2"), filter);
+  assert.ok(filter.includes('vidstabdetect=shakiness=5:show=0:result=/tmp/x/motion.trf'), filter);
+  assert.deepEqual(args.slice(-3), ['-f', 'null', '-']);
+  assert.deepEqual([args[args.indexOf('-ss') + 1], args[args.indexOf('-t') + 1]], ['1.250', '2.000']);
+  assert.ok(args.indexOf('-t') < args.indexOf('-i'), 'the duration must bound the input, not the output');
+  assert.equal(containsDiskFrameOutput(args), false);
+  const windowsArgs = buildVidstabArgs({
+    ffmpegPath: 'ffmpeg', videoPath: 'C:\\v.mp4', startS: 0, durationS: 1, trfPath: 'C:\\tmp\\motion.trf',
+  });
+  const windowsFilter = windowsArgs[windowsArgs.indexOf('-vf') + 1];
+  assert.ok(windowsFilter.includes('result=C\\:\\\\tmp\\\\motion.trf'), windowsFilter);
+});
+
+test('parseTrf and summarizeCameraMotion turn a constant field motion into px per second', () => {
+  const content = trfFile([
+    trfFrame(1, []),
+    ...[2, 3, 4, 5].map((index) => trfFrame(index, [[4, 0, 120, 180], [4, 0, 360, 180], [4, 0, 240, 90]])),
+  ]);
+  const rows = parseTrf(content, 25, FRAME_480);
+  assert.equal(rows.length, 4, 'the first frame carries no local motion and is dropped');
+  assert.deepEqual(rows.map((row) => row.t), [0.04, 0.08, 0.12, 0.16]);
+  assert.ok(rows.every((row) => row.dx === 4 && row.dy === 0), JSON.stringify(rows));
+  const measure = summarizeCameraMotion(rows, rows.length / 25);
+  assert.equal(measure.panPxPerS, 4 * 25, 'a constant 4 px per frame pan is 4 × fps px/s');
+  assert.equal(measure.tiltPxPerS, 0);
+  assert.equal(measure.method, 'vidstabdetect');
+});
+
+test('parseTrf signs a right pan positive and a down tilt positive', () => {
+  const fields = (vx, vy) => [[vx, vy, 120, 180], [vx, vy, 360, 180], [vx, vy, 240, 90], [vx, vy, 240, 270]];
+  // vid.stab vectors point the way the camera moved: +x = content moves left = camera pans right.
+  const panRight = summarizeCameraMotion(parseTrf(trfFile([trfFrame(2, fields(3, 0))]), 25, FRAME_480), 1 / 25);
+  const panLeft = summarizeCameraMotion(parseTrf(trfFile([trfFrame(2, fields(-3, 0))]), 25, FRAME_480), 1 / 25);
+  const tiltDown = summarizeCameraMotion(parseTrf(trfFile([trfFrame(2, fields(0, 3))]), 25, FRAME_480), 1 / 25);
+  const tiltUp = summarizeCameraMotion(parseTrf(trfFile([trfFrame(2, fields(0, -3))]), 25, FRAME_480), 1 / 25);
+  assert.equal(panRight.panPxPerS, 75);
+  assert.equal(panLeft.panPxPerS, -75);
+  assert.equal(tiltDown.tiltPxPerS, 75);
+  assert.equal(tiltUp.tiltPxPerS, -75);
+  assert.equal(panRight.tiltPxPerS, 0);
+  assert.equal(tiltDown.panPxPerS, 0);
+});
+
+test('parseTrf reads fields pulled toward the centre as a zoom in and pushed out as a zoom out', () => {
+  // Fields 100 px from the centre moving 2 px inward: 2 % scale change per frame.
+  const inward = [[2, 0, 140, 180], [-2, 0, 340, 180], [0, 2, 240, 80], [0, -2, 240, 280]];
+  const outward = inward.map(([vx, vy, x, y]) => [-vx, -vy, x, y]);
+  const zoomIn = summarizeCameraMotion(parseTrf(trfFile([trfFrame(2, inward)]), 25, FRAME_480), 1 / 25);
+  const zoomOut = summarizeCameraMotion(parseTrf(trfFile([trfFrame(2, outward)]), 25, FRAME_480), 1 / 25);
+  assert.equal(zoomIn.zoomTrend, 0.5, '0.02 per frame × 25 fps');
+  assert.equal(zoomOut.zoomTrend, -0.5);
+  assert.equal(zoomIn.panPxPerS, 0, 'a symmetric zoom must not read as a pan');
+});
+
+test('parseTrf reads a recorded vidstabdetect trf of a right pan', () => {
+  const content = fs.readFileSync(new URL('./fixtures/vidstab-pan-right.trf', import.meta.url), 'utf8');
+  const rows = parseTrf(content, 25, FRAME_480);
+  assert.equal(rows.length, 6, 'the excerpt holds 7 frame lines, the first without local motions');
+  assert.ok(rows.every((row) => row.dx > 0), JSON.stringify(rows));
+  const measure = summarizeCameraMotion(rows, rows.length / 25);
+  assert.ok(measure.panPxPerS > 20 && measure.panPxPerS < 45, `pan ${measure.panPxPerS}`);
+  assert.ok(Math.abs(measure.tiltPxPerS) < 5, `tilt ${measure.tiltPxPerS}`);
+  assert.ok(Math.abs(measure.zoomTrend) < 0.3, `zoom ${measure.zoomTrend}`);
+});
+
+test('summarizeCameraMotion leaves a shot unmeasured without rows or duration', () => {
+  assert.equal(summarizeCameraMotion([], 1.5), null);
+  assert.equal(summarizeCameraMotion(parseTrf(trfFile([trfFrame(1, []), trfFrame(2, [])]), 25, FRAME_480), 1.5), null);
+  assert.equal(summarizeCameraMotion([{ t: 0, dx: 1, dy: 0, zoom: 0 }], 0), null);
+});
+
+test('analysisFrameSize caps the width at the signal pass and keeps an even height', () => {
+  assert.deepEqual(analysisFrameSize({ width: 1920, height: 1080 }), { width: 480, height: 270 });
+  assert.deepEqual(analysisFrameSize({ width: 320, height: 240 }), { width: 320, height: 240 });
+  assert.deepEqual(analysisFrameSize({ width: 0, height: 0 }), { width: 480, height: 480 });
 });
 
 const sheetInput = (overrides = {}) => ({
@@ -325,7 +419,7 @@ const MERGE_SHOT_IDS = ['S001', 'S002'];
 const mergeSignals = () => ({ motion: 0.2, cutScoreMax: 0.9, lumaMean: 100, lumaStddev: 5, brightnessTrend: 0.1, audioRmsMean: null, silenceRatio: null });
 
 /** A prepare job dir without running ffmpeg: merge only reads prepare-state.json and labels/. */
-const writeJobDir = (prefix, { batches = {}, dialogue = {} } = {}) => {
+const writeJobDir = (prefix, { batches = {}, dialogue = {}, camera = {} } = {}) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   const videoPath = path.join(dir, 'input.mp4');
   fs.writeFileSync(videoPath, 'test-video-placeholder');
@@ -340,7 +434,7 @@ const writeJobDir = (prefix, { batches = {}, dialogue = {} } = {}) => {
     segmentation,
     windows: MERGE_WINDOWS,
     signals: Object.fromEntries(MERGE_SHOT_IDS.map((shotId) => [shotId, mergeSignals()])),
-    camera: Object.fromEntries(MERGE_SHOT_IDS.map((shotId) => [shotId, null])),
+    camera: Object.fromEntries(MERGE_SHOT_IDS.map((shotId) => [shotId, camera[shotId] ?? null])),
     dialogue: Object.fromEntries(MERGE_SHOT_IDS.map((shotId) => [shotId, dialogue[shotId] ?? []])),
     dialogueSource,
     warnings: [],
@@ -402,6 +496,7 @@ test('writeStructuredAnalysisReport turns agent labels, beats, dialogue and scen
         }]]),
         scenes: [{ sceneId: 'SC-A001', shotIds: ['S001'], location: '골목', summary: '추격 시작', rationale: '같은 장소' }],
         dialogue: { S001: [{ startS: 0.2, endS: 1, text: '첫 대사', spansCut: false }], S002: [] },
+        camera: { S001: { panPxPerS: 32.5, tiltPxPerS: -1.2, zoomTrend: 0.08, method: 'vidstabdetect' }, S002: null },
         dialogueSource: { kind: 'subs-file', language: 'ko', automatic: null },
         labeledBy: [{ agent: 'pi', model: 'test-vision' }],
       },
@@ -422,6 +517,12 @@ test('writeStructuredAnalysisReport turns agent labels, beats, dialogue and scen
     assert.equal(labeled.claims.dialogue.evidenceLevel, 'SOURCE_CONFIRMED');
     assert.equal(labeled.claims.dialogue.value[0].text, '첫 대사');
     assert.equal(data.shots.find((shot) => shot.id === 'S002').claims.dialogue.evidenceLevel, 'UNKNOWN');
+    assert.equal(labeled.claims.cameraMotionMeasured.evidenceLevel, 'OBSERVED');
+    assert.deepEqual(labeled.claims.cameraMotionMeasured.value, { panPxPerS: 32.5, tiltPxPerS: -1.2, zoomTrend: 0.08, method: 'vidstabdetect' });
+    assert.deepEqual(labeled.claims.cameraMotionMeasured.evidenceIds, ['E-S001-SIGNALS']);
+    assert.match(labeled.claims.cameraMotionMeasured.reason, /subject motion/);
+    assert.equal(labeled.claims.motion.evidenceLevel, 'UNKNOWN', 'the luma motion proxy stays UNKNOWN');
+    assert.equal(data.shots.find((shot) => shot.id === 'S002').claims.cameraMotionMeasured, undefined, 'an unmeasured shot carries no measured-camera claim');
     const visionEvidence = data.evidence.find((entry) => entry.id === 'E-S001-VISION');
     assert.equal(visionEvidence.kind, 'frame');
     assert.equal(visionEvidence.requestDestination, null);
@@ -660,6 +761,26 @@ test('mergeAgentLabels assigns each shot to one agent scene and falls back to SC
     assert.deepEqual(data.scenes[0].shotIds, ['S001']);
     assert.deepEqual(data.scenes[1].shotIds, ['S002']);
     assert.ok(result.labelErrors.some((error) => error.includes('SC-A002')), result.labelErrors.join('\n'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('mergeAgentLabels carries the measured camera motion into the claims and the timeline', async () => {
+  const dir = writeJobDir('flucto-merge-camera-', {
+    batches: { B001: labelBatch('B001', [{ shotId: 'S001', cameraMotion: '팬' }]) },
+    camera: { S001: { panPxPerS: -18.4, tiltPxPerS: 0.5, zoomTrend: -0.12, method: 'vidstabdetect' } },
+  });
+  try {
+    const result = await mergeAgentLabels(dir, { keepFrames: true, exports: [] }, {});
+    const data = readAnalysis(result);
+    validateAnalysisRun(data);
+    const measured = data.shots.find((shot) => shot.id === 'S001').claims.cameraMotionMeasured;
+    assert.equal(measured.evidenceLevel, 'OBSERVED');
+    assert.equal(measured.value.panPxPerS, -18.4);
+    assert.equal(data.shots.find((shot) => shot.id === 'S002').claims.cameraMotionMeasured, undefined);
+    const timeline = fs.readFileSync(path.join(dir, 'timeline.md'), 'utf8');
+    assert.match(timeline, /측정 카메라 움직임: pan -18.4 px\/s, tilt 0.5 px\/s, zoom -0.12/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

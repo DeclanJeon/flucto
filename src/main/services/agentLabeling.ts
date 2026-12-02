@@ -35,6 +35,7 @@ import type {
 } from '../../shared/analysisTypes.js';
 import { formatTimecode } from '../../shared/analysisTypes.js';
 import { validateAgentLabelBatch } from '../analysis/agentLabelValidation.js';
+import { hasVidstab, measureShotCameraMotion } from '../analysis/cameraMotion.js';
 import { renderContactSheet, resolveSheetFont, tileSizeFor } from '../analysis/contactSheet.js';
 import { alignCuesToShots, segmentsToCues } from '../analysis/dialogueAlign.js';
 import {
@@ -65,6 +66,8 @@ export const LABELS_DIR = 'labels';
 const DETAIL_FPS = 4;
 const MAX_TILES_PER_SHEET = 12;
 const SHEET_CONCURRENCY = 4;
+/** One vidstabdetect pass decodes a whole shot; two at a time keep the CPU busy without thrashing it. */
+const CAMERA_MOTION_CONCURRENCY = 2;
 const SHOT_COUNT_WARN_THRESHOLD = 300;
 /** A beat read off a tile timecode may land a frame outside the measured cut. */
 const BEAT_RANGE_TOLERANCE_S = 0.05;
@@ -352,6 +355,35 @@ export const prepareAgentLabeling = async (
     windows.map((window) => ({ shotId: shotIdFor(window.index), startS: window.startS, endS: window.endS })),
   );
 
+  progress('detect', windows.length, 0, `Measuring camera motion for ${windows.length} shot(s)`);
+  const camera: Record<string, CameraMotionMeasure | null> = {};
+  for (const window of windows) camera[shotIdFor(window.index)] = null;
+  if (await hasVidstab(deps.ffmpegPath)) {
+    let failedShots = 0;
+    let firstFailure = '';
+    let measuredShots = 0;
+    await mapWithConcurrency(windows, CAMERA_MOTION_CONCURRENCY, async (window) => {
+      const shotId = shotIdFor(window.index);
+      try {
+        camera[shotId] = await measureShotCameraMotion(
+          { ffmpegPath: deps.ffmpegPath, videoPath: input.videoPath, probe },
+          { startS: window.startS, durationS: Math.max(0, window.endS - window.startS) },
+        );
+      } catch (error) {
+        failedShots += 1;
+        if (!firstFailure) firstFailure = messageOf(error);
+      }
+      measuredShots += 1;
+      progress('detect', windows.length, measuredShots, `Camera motion measured for ${measuredShots}/${windows.length} shot(s)`);
+    });
+    // A failed pass never fails prepare: those shots stay unmeasured.
+    if (failedShots > 0) {
+      warnings.push(`vidstabdetect failed for ${failedShots} of ${windows.length} shot(s) (first error: ${firstFailure}); their camera motion is not measured.`);
+    }
+  } else {
+    warnings.push('vidstabdetect unavailable: camera motion not measured');
+  }
+
   interface SheetPlan {
     shotId: string;
     shotIndex: number;
@@ -438,14 +470,12 @@ export const prepareAgentLabeling = async (
 
   progress('emit', windows.length, windows.length, 'Writing labeling request');
   const signals: Record<string, ShotSignals> = {};
-  const camera: Record<string, CameraMotionMeasure | null> = {};
   const dialogueRecord: Record<string, ShotDialogue[]> = {};
   const shots: LabelingRequestShot[] = windows.map((window) => {
     const shotId = shotIdFor(window.index);
     const shotSignals = computeShotSignals(window, sceneRows, lumaRows, silences, audioRmsRows, probe.hasAudio);
     const shotDialogue = dialogueByShot.get(shotId) ?? [];
     signals[shotId] = shotSignals;
-    camera[shotId] = null;
     dialogueRecord[shotId] = shotDialogue;
     return {
       shotId,
@@ -455,7 +485,7 @@ export const prepareAgentLabeling = async (
       endTimecode: formatTimecode(window.endS),
       sheets: sheetsByShot.get(shotId) ?? [],
       signals: shotSignals,
-      cameraMotionMeasured: null,
+      cameraMotionMeasured: camera[shotId],
       dialogue: shotDialogue,
     };
   });
@@ -766,6 +796,7 @@ export const mergeAgentLabels = async (
       labels,
       scenes,
       dialogue: state.dialogue ?? {},
+      camera: state.camera ?? {},
       dialogueSource: state.dialogueSource,
       labeledBy: Array.from(labeledBy.values()),
     },

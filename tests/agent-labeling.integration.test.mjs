@@ -5,10 +5,16 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { renderContactSheet, resolveSheetFont, tileSizeFor } from '../dist-electron/main/analysis/contactSheet.js';
+import { hasVidstab, measureShotCameraMotion } from '../dist-electron/main/analysis/cameraMotion.js';
 import { prepareAgentLabeling } from '../dist-electron/main/services/agentLabeling.js';
 
 const ffmpegPath = process.env.FLUCTO_TEST_FFMPEG?.trim();
 const prepareSkip = ffmpegPath ? false : 'Set FLUCTO_TEST_FFMPEG to run the real prepare pipeline.';
+/** vidstabdetect is an optional ffmpeg capability: builds without libvidstab measure nothing. */
+const ffmpegHasVidstab = ffmpegPath
+  ? / vidstabdetect /.test(execFileSync(ffmpegPath, ['-hide_banner', '-filters']).toString())
+  : false;
+const vidstabSkip = prepareSkip || (ffmpegHasVidstab ? false : 'The test ffmpeg was built without libvidstab (no vidstabdetect filter).');
 
 /**
  * Concat of 1.5 s flat-color sources: the scene detector must find a cut at every
@@ -223,6 +229,7 @@ test('prepareAgentLabeling writes sheets, batches and shot dialogue for a 3-shot
           assert.ok(tile.t >= shot.startS && tile.t <= shot.endS, `${shot.shotId} tile ${tile.t}`);
         }
       }
+      // Flat colour frames carry no contrast, so vidstabdetect matches no field even when it exists.
       assert.equal(shot.cameraMotionMeasured, null);
       assert.equal(typeof shot.signals.lumaMean, 'number');
     }
@@ -240,6 +247,11 @@ test('prepareAgentLabeling writes sheets, batches and shot dialogue for a 3-shot
     assert.equal(typeof state.videoSha256, 'string');
     assert.equal(state.windows.length, 3);
     assert.deepEqual(state.camera, { S001: null, S002: null, S003: null });
+    assert.equal(
+      result.warnings.includes('vidstabdetect unavailable: camera motion not measured'),
+      !ffmpegHasVidstab,
+      result.warnings.join('\n'),
+    );
     assert.equal(Object.keys(state.signals).length, 3);
     assert.equal(state.dialogueSource.kind, 'subs-file');
   } finally {
@@ -423,6 +435,94 @@ test('prepareAgentLabeling keeps the previous frames and state when a forced re-
     assert.equal(fs.readFileSync(statePath, 'utf8'), stateBefore);
     assert.deepEqual(fs.readFileSync(path.join(outputDir, 'frames', 'S001.jpg')), sheetBefore);
     assert.deepEqual(fs.readdirSync(outputDir).filter((name) => name.startsWith('frames.tmp-')), []);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('hasVidstab agrees with the filter list of the test ffmpeg', { skip: prepareSkip }, async () => {
+  assert.equal(await hasVidstab(ffmpegPath), ffmpegHasVidstab);
+  assert.equal(await hasVidstab(path.join(path.dirname(ffmpegPath), 'not-an-ffmpeg')), false);
+});
+
+/** A still frame moved by a travelling crop: the only motion is the "camera". */
+const writeCameraMoveVideo = (dir, name, cropExpr) => {
+  const stillPath = path.join(dir, 'still.png');
+  if (!fs.existsSync(stillPath)) {
+    execFileSync(ffmpegPath, [
+      '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'mandelbrot=s=1280x720:rate=1',
+      '-frames:v', '1', '-y', stillPath,
+    ]);
+  }
+  const outPath = path.join(dir, name);
+  execFileSync(ffmpegPath, [
+    '-hide_banner', '-loglevel', 'error', '-loop', '1', '-i', stillPath, '-t', '2',
+    '-vf', `crop=640:480:${cropExpr},fps=25`, '-pix_fmt', 'yuv420p', '-y', outPath,
+  ]);
+  return outPath;
+};
+
+test('measureShotCameraMotion signs a measured pan and tilt by the camera direction', {
+  skip: vidstabSkip,
+}, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-vidstab-real-'));
+  const tmpDirsBefore = fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith('flucto-vidstab-'));
+  try {
+    // 640x480 scaled to 480 px wide = 0.75, so 40 source px/s is 30 px/s measured.
+    const probe = { path: '', durationS: 2, width: 640, height: 480, fps: 25, hasAudio: false };
+    const measure = async (name, cropExpr) => measureShotCameraMotion(
+      { ffmpegPath, videoPath: writeCameraMoveVideo(dir, name, cropExpr), probe },
+      { startS: 0, durationS: 2 },
+    );
+
+    const panRight = await measure('pan-right.mp4', "x='100+40*t':y=100");
+    assert.equal(panRight.method, 'vidstabdetect');
+    assert.ok(panRight.panPxPerS > 15 && panRight.panPxPerS < 45, `pan right ${panRight.panPxPerS}`);
+    assert.ok(Math.abs(panRight.tiltPxPerS) < 10, `pan right tilt ${panRight.tiltPxPerS}`);
+
+    const panLeft = await measure('pan-left.mp4', "x='300-40*t':y=100");
+    assert.ok(panLeft.panPxPerS < -15 && panLeft.panPxPerS > -45, `pan left ${panLeft.panPxPerS}`);
+
+    const tiltDown = await measure('tilt-down.mp4', "x=300:y='50+40*t'");
+    assert.ok(tiltDown.tiltPxPerS > 15 && tiltDown.tiltPxPerS < 45, `tilt down ${tiltDown.tiltPxPerS}`);
+    assert.ok(Math.abs(tiltDown.panPxPerS) < 10, `tilt down pan ${tiltDown.panPxPerS}`);
+
+    const still = await measure('still.mp4', 'x=300:y=100');
+    assert.ok(Math.abs(still.panPxPerS) < 5 && Math.abs(still.tiltPxPerS) < 5, JSON.stringify(still));
+
+    assert.equal(
+      await measureShotCameraMotion({ ffmpegPath, videoPath: path.join(dir, 'still.mp4'), probe }, { startS: 0, durationS: 0.4 }),
+      null,
+      'shots under 0.5 s are not measured',
+    );
+    assert.deepEqual(
+      fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith('flucto-vidstab-')),
+      tmpDirsBefore,
+      'every .trf working dir must be removed',
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('prepareAgentLabeling measures camera motion for a real pan', { skip: vidstabSkip }, async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-prepare-camera-'));
+  try {
+    const videoPath = writeCameraMoveVideo(root, 'pan.mp4', "x='100+40*t':y=100");
+    const outputDir = path.join(root, 'job');
+    const result = await prepareAgentLabeling(prepareInput(videoPath, outputDir), { ffmpegPath });
+    // One uninterrupted pan has no cut, so the run is sampled; only vidstab warnings matter here.
+    assert.deepEqual(result.warnings.filter((warning) => warning.includes('vidstab')), []);
+    const request = readJson(result.requestPath);
+    const measured = request.shots[0].cameraMotionMeasured;
+    assert.equal(measured.method, 'vidstabdetect');
+    assert.ok(measured.panPxPerS > 15, `pan ${measured.panPxPerS}`);
+    const state = readJson(path.join(outputDir, 'prepare-state.json'));
+    assert.deepEqual(state.camera[request.shots[0].shotId], measured);
+
+    const reused = await prepareAgentLabeling(prepareInput(videoPath, outputDir), { ffmpegPath });
+    assert.ok(reused.warnings.some((warning) => warning.includes('Reused the existing prepare state')), reused.warnings.join('\n'));
+    assert.deepEqual(readJson(path.join(outputDir, 'prepare-state.json')).camera, state.camera, 'reuse must not re-run vidstabdetect');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

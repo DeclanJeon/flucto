@@ -82,9 +82,20 @@ export interface SheetRef {
   hasTimecodes: boolean;
 }
 
+/**
+ * Measured global image motion of one shot (ffmpeg vidstabdetect), in the
+ * 480 px-wide analysis frame the signal passes use.
+ *
+ * These are camera-motion ESTIMATES: vidstabdetect measures how the whole
+ * image moved, so a pan and a large subject crossing the frame look the same.
+ * Never report them as a confirmed camera move on their own.
+ */
 export interface CameraMotionMeasure {
+  /** Horizontal rate in px/s at the analysis width; > 0 means the image content moves left, i.e. the camera pans right. */
   panPxPerS: number;
+  /** Vertical rate in px/s at the analysis width; > 0 means the image content moves up, i.e. the camera tilts down. */
   tiltPxPerS: number;
+  /** Dimensionless scale change per second; > 0 means zooming in. A fast pan leaks a little into this value. */
   zoomTrend: number;
   method: 'vidstabdetect';
 }

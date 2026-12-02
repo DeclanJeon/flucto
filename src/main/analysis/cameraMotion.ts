@@ -1,0 +1,193 @@
+/**
+ * Measured camera motion per shot (ffmpeg `vidstabdetect`, optional capability).
+ *
+ * vidstabdetect writes one `.trf` line per frame holding the local motion
+ * vectors it matched between that frame and the previous one. The numbers here
+ * are estimates of GLOBAL IMAGE motion: a camera move and a large subject
+ * filling the frame produce the same vectors, so they can never be read as
+ * "the camera moved" on their own (see CameraMotionMeasure).
+ *
+ * The pass is optional: an ffmpeg built without libvidstab has no
+ * `vidstabdetect` filter, and prepare then leaves camera motion unmeasured.
+ */
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type { CameraMotionMeasure } from '../../shared/agentLabelTypes.js';
+import type { VideoProbe } from '../../shared/analysisTypes.js';
+import { SIGNAL_PASS_MAX_WIDTH_PX } from './avCommands.js';
+import { ensureBinaryOk, runBuffered } from './ffmpegSignals.js';
+
+/** Below this a shot holds too few frame pairs for a rate in px/s to mean anything. */
+export const MIN_MEASURABLE_SHOT_S = 0.5;
+/** Fields this close to the frame centre turn the radial ratio into noise. */
+const MIN_ZOOM_RADIUS_PX = 16;
+/** vid.stab serializes every matched field as `(LM vx vy fieldX fieldY size contrast match)`. */
+const LOCAL_MOTION_PATTERN = /\(LM (-?\d+) (-?\d+) (-?\d+) (-?\d+) (\d+) ([-\d.]+) ([-\d.]+)\)/g;
+const FRAME_LINE_PATTERN = /^Frame (\d+) \(List \d+ \[/;
+
+export interface LocalMotionRow {
+  /** Seconds from the start of the measured segment. */
+  t: number;
+  /** Median horizontal field motion in px per frame; > 0 means the content moved left (camera panned right). */
+  dx: number;
+  /** Median vertical field motion in px per frame; > 0 means the content moved up (camera tilted down). */
+  dy: number;
+  /** Median radial field motion per unit radius, per frame; > 0 means zooming in. */
+  zoom: number;
+}
+
+export interface VidstabArgsInput {
+  ffmpegPath: string;
+  videoPath: string;
+  startS: number;
+  durationS: number;
+  trfPath: string;
+}
+
+export interface CameraMotionSource {
+  ffmpegPath: string;
+  videoPath: string;
+  probe: VideoProbe;
+}
+
+export interface CameraMotionShot {
+  startS: number;
+  durationS: number;
+}
+
+const median = (values: number[]): number => {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((left, right) => left - right);
+  const middle = sorted.length >> 1;
+  return sorted.length % 2 === 1 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+};
+
+const round2 = (value: number): number => Math.round(value * 100) / 100;
+const round4 = (value: number): number => Math.round(value * 10000) / 10000;
+
+/** `result=<path>` sits inside the filtergraph, where `\`, `:` and `'` are separators (`C:\…` on Windows). */
+const escapeFilterValue = (value: string): string => value.replace(/[\\':]/g, (char) => `\\${char}`);
+
+/** The frame vidstabdetect actually sees: the signal passes' width cap with an even height. */
+export const analysisFrameSize = (probe: VideoProbe): { width: number; height: number } => {
+  if (!(probe.width > 0) || !(probe.height > 0)) return { width: SIGNAL_PASS_MAX_WIDTH_PX, height: SIGNAL_PASS_MAX_WIDTH_PX };
+  const width = Math.min(SIGNAL_PASS_MAX_WIDTH_PX, probe.width);
+  const height = Math.max(2, Math.round((width * probe.height) / probe.width / 2) * 2);
+  return { width, height };
+};
+
+/** True when this ffmpeg build lists the `vidstabdetect` filter; a broken binary counts as unavailable. */
+export const hasVidstab = async (ffmpegPath: string): Promise<boolean> => {
+  try {
+    const result = await runBuffered(ffmpegPath, ['-hide_banner', '-filters']);
+    if (result.code !== 0) return false;
+    return /^\s*\S+\s+vidstabdetect\s/m.test(result.stdout.toString('utf8'));
+  } catch {
+    return false;
+  }
+};
+
+/** One shot analysed at the signal-pass width; the `.trf` file is the only output. */
+export const buildVidstabArgs = ({ ffmpegPath, videoPath, startS, durationS, trfPath }: VidstabArgsInput): string[] => [
+  ffmpegPath,
+  '-hide_banner',
+  '-nostats',
+  '-loglevel', 'error',
+  '-ss', Math.max(0, startS).toFixed(3),
+  '-t', Math.max(MIN_MEASURABLE_SHOT_S, durationS).toFixed(3),
+  '-i', videoPath,
+  '-vf', `scale='min(${SIGNAL_PASS_MAX_WIDTH_PX},iw)':-2,vidstabdetect=shakiness=5:show=0:result=${escapeFilterValue(trfPath)}`,
+  '-an',
+  '-f', 'null',
+  '-',
+];
+
+/**
+ * `.trf` text → one row per frame that carries local motions. Frames vid.stab
+ * could not match (the first frame, or a frame without enough contrast) carry
+ * an empty list and are dropped instead of being counted as "no motion".
+ *
+ * The LM vector is vid.stab's compensation vector, the opposite of the content
+ * displacement, so it already points the way the camera moved in image space:
+ * right/down positive, and a zoom in pulls the vectors toward the centre.
+ */
+export const parseTrf = (content: string, fps: number, frame: { width: number; height: number }): LocalMotionRow[] => {
+  const centerX = frame.width / 2;
+  const centerY = frame.height / 2;
+  const frameRate = Number.isFinite(fps) && fps > 0 ? fps : 25;
+  const rows: LocalMotionRow[] = [];
+  for (const line of content.split(/\r?\n/)) {
+    const head = FRAME_LINE_PATTERN.exec(line);
+    if (!head) continue;
+    const motions = [...line.matchAll(LOCAL_MOTION_PATTERN)].map((match) => ({
+      vx: Number.parseInt(match[1], 10),
+      vy: Number.parseInt(match[2], 10),
+      x: Number.parseInt(match[3], 10),
+      y: Number.parseInt(match[4], 10),
+    }));
+    if (motions.length === 0) continue;
+    const dx = median(motions.map((motion) => motion.vx));
+    const dy = median(motions.map((motion) => motion.vy));
+    const radial: number[] = [];
+    for (const motion of motions) {
+      const rx = motion.x - centerX;
+      const ry = motion.y - centerY;
+      const radiusSquared = rx * rx + ry * ry;
+      if (radiusSquared < MIN_ZOOM_RADIUS_PX * MIN_ZOOM_RADIUS_PX) continue;
+      radial.push((motion.vx * rx + motion.vy * ry) / radiusSquared);
+    }
+    rows.push({
+      // Frame 1 is the first frame of the segment and never carries a motion.
+      t: (Number.parseInt(head[1], 10) - 1) / frameRate,
+      dx,
+      dy,
+      zoom: radial.length > 0 ? -median(radial) : 0,
+    });
+  }
+  return rows;
+};
+
+/**
+ * Per-frame rows → rates over the shot. Without a single matched frame the shot
+ * stays unmeasured (null) rather than reporting a measured zero.
+ */
+export const summarizeCameraMotion = (rows: LocalMotionRow[], durationS: number): CameraMotionMeasure | null => {
+  if (rows.length === 0 || !(durationS > 0)) return null;
+  const total = (pick: (row: LocalMotionRow) => number): number => rows.reduce((sum, row) => sum + pick(row), 0);
+  return {
+    panPxPerS: round2(total((row) => row.dx) / durationS),
+    tiltPxPerS: round2(total((row) => row.dy) / durationS),
+    zoomTrend: round4(total((row) => row.zoom) / durationS),
+    method: 'vidstabdetect',
+  };
+};
+
+/**
+ * Runs one vidstabdetect pass for a single shot. Shots shorter than
+ * MIN_MEASURABLE_SHOT_S are not measured; the `.trf` file never outlives the call.
+ */
+export const measureShotCameraMotion = async (
+  source: CameraMotionSource,
+  shot: CameraMotionShot,
+): Promise<CameraMotionMeasure | null> => {
+  if (!(shot.durationS >= MIN_MEASURABLE_SHOT_S)) return null;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-vidstab-'));
+  const trfPath = path.join(tmpDir, 'motion.trf');
+  try {
+    const [file, ...args] = buildVidstabArgs({
+      ffmpegPath: source.ffmpegPath,
+      videoPath: source.videoPath,
+      startS: shot.startS,
+      durationS: shot.durationS,
+      trfPath,
+    });
+    const result = await runBuffered(file, args);
+    ensureBinaryOk({ ...result, command: 'ffmpeg vidstabdetect pass' });
+    const rows = parseTrf(fs.readFileSync(trfPath, 'utf8'), source.probe.fps, analysisFrameSize(source.probe));
+    return summarizeCameraMotion(rows, shot.durationS);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+};

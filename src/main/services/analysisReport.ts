@@ -3,7 +3,7 @@ import path from 'path';
 import { createRequire } from 'node:module';
 import { createHash } from 'crypto';
 import { writeCsvFile } from '../analysis/csvWriter.js';
-import type { AgentSceneProposal, AgentShotLabel, LabelingRequest, ShotDialogue } from '../../shared/agentLabelTypes.js';
+import type { AgentSceneProposal, AgentShotLabel, CameraMotionMeasure, LabelingRequest, ShotDialogue } from '../../shared/agentLabelTypes.js';
 import type { AnalysisRequest, CraftTaxonomyRow, SegmentationMode, ShotObservation, VideoProbe } from '../../shared/analysisTypes.js';
 
 interface EvidenceRecord {
@@ -153,6 +153,7 @@ const agentLabelKeys = [
   'threatInFrame', 'lineup', 'unseen',
 ] as const;
 const AGENT_CLAIM_REASON = 'Agent vision interpretation of the rendered contact sheet; uncalibrated and not a verified production fact.';
+const CAMERA_MEASURE_REASON = 'vidstabdetect measurement of global image motion at the 480 px analysis width (pan > 0: content moves left, camera pans right; tilt > 0: content moves up, camera tilts down; zoom > 0: zooming in). It cannot tell a camera move from large subject motion.';
 const AGENT_NO_VALUE_REASON = 'The agent reported no value for this field.';
 /** The schema only requires a number, so an out-of-range or non-finite score carries no usable confidence. */
 const reportedConfidence = (value: unknown): number | null =>
@@ -173,6 +174,8 @@ export interface AgentReportInput {
   labels: Map<string, AgentShotLabel>;
   scenes: AgentSceneProposal[];
   dialogue: Record<string, ShotDialogue[]>;
+  /** vidstabdetect measurements from prepare; a shot missing here was not measured. */
+  camera: Record<string, CameraMotionMeasure | null>;
   dialogueSource: LabelingRequest['dialogueSource'];
   labeledBy: Array<{ agent: string; model: string }>;
 }
@@ -280,6 +283,7 @@ export const writeStructuredAnalysisReport = async (input: {
     const agentLabel = agent ? agent.labels.get(observation.shotId) ?? null : null;
     const captionEvidenceId = evidenceId(observation.shotId, 'CAPTION');
     const dialogueCues = agent ? agent.dialogue[observation.shotId] ?? [] : [];
+    const measuredCamera = agent ? agent.camera[observation.shotId] ?? null : null;
     if (agent) {
       if (agentLabel) {
         evidence.push({
@@ -357,6 +361,7 @@ export const writeStructuredAnalysisReport = async (input: {
       audioRmsMean: observation.signals.audioRmsMean === null ? claim(null, 'UNKNOWN', [signalEvidenceId], 'No usable audio RMS measurements.') : claim(observation.signals.audioRmsMean, 'OBSERVED', [signalEvidenceId]),
       silenceRatio: observation.signals.silenceRatio === null ? claim(null, 'UNKNOWN', [signalEvidenceId], 'No audio stream was detected.') : claim(observation.signals.silenceRatio, 'OBSERVED', [signalEvidenceId]),
       motion: claim(null, 'UNKNOWN', [signalEvidenceId], 'Current proxy is luma variation, not measured camera or subject motion.'),
+      ...(measuredCamera ? { cameraMotionMeasured: claim(measuredCamera, 'OBSERVED', [signalEvidenceId], CAMERA_MEASURE_REASON) } : {}),
       shotBoundary: claim(observation.cutType, observation.cutType === 'UNKNOWN' ? 'UNKNOWN' : 'INFERRED', [signalEvidenceId], 'Scene detector candidate; boundary has not been independently frame-verified.'),
       ...labelClaims,
     };
