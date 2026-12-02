@@ -66,7 +66,7 @@ interface RunBufferResult {
 /** stdout as raw Buffer — used ONLY for in-memory JPEG pipes. */
 const MAX_KEYFRAME_PIPE_BYTES = 24 * 1024 * 1024;
 
-const runBuffered = (file: string, args: string[]): Promise<RunBufferResult> => {
+export const runBuffered = (file: string, args: string[]): Promise<RunBufferResult> => {
   return new Promise((resolve, reject) => {
     const child = spawn(file, args, { shell: false, windowsHide: true });
     const stdoutChunks: Buffer[] = [];
@@ -97,7 +97,7 @@ const runBuffered = (file: string, args: string[]): Promise<RunBufferResult> => 
   });
 };
 
-const ensureBinaryOk = (result: { code: number; stderr: string; command: string }): void => {
+export const ensureBinaryOk = (result: { code: number; stderr: string; command: string }): void => {
   if (result.code !== 0) {
     throw new BinaryError(
       `${result.command} failed with exit code ${result.code}`,

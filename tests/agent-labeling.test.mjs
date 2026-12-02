@@ -8,6 +8,7 @@ import { buildMotionProfileArgs, containsDiskFrameOutput } from '../dist-electro
 import { framesBudgetFor, selectMotionFrameTimes, uniformFrameTimes } from '../dist-electron/main/analysis/framePlan.js';
 import { readMotionProfile } from '../dist-electron/main/analysis/ffmpegSignals.js';
 import { validateAgentLabelBatch } from '../dist-electron/main/analysis/agentLabelValidation.js';
+import { buildContactSheetArgs, escapeDrawtext, resolveSheetFont } from '../dist-electron/main/analysis/contactSheet.js';
 
 const baseBatch = () => ({ batchId: 'B001', labeledBy: { agent: 'pi', model: 'm' }, shots: [{ shotId: 'S001' }] });
 
@@ -155,5 +156,48 @@ test('readMotionProfile emits a row for every 4 fps sample with a real ffmpeg', 
     assert.ok(rows.every((row) => Number.isFinite(row.metrics['lavfi.scene_score'])));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+const sheetInput = (overrides = {}) => ({
+  ffmpegPath: 'ffmpeg', videoPath: '/tmp/v.mp4', shotId: 'S001', startS: 1, endS: 4,
+  times: [1, 1.5, 2, 3, 3.9], outPath: '/tmp/out/S001.jpg', fontPath: '/fonts/a.ttf', ...overrides,
+});
+
+test('buildContactSheetArgs builds one input per time, xstack grid, escaped tile timecodes', () => {
+  const args = buildContactSheetArgs(sheetInput());
+  assert.equal(args.filter((a) => a === '-i').length, 5);
+  assert.equal(args.filter((a) => a === '-ss').length, 5);
+  const graph = args[args.indexOf('-filter_complex') + 1];
+  assert.match(graph, /xstack=inputs=5:layout=0_0\|384_0\|768_0\|1152_0\|0_216:fill=black/);
+  assert.ok(graph.includes('00\\:00\\:01.500 (+0.50s)'));
+  assert.ok(graph.includes('scale=384:216:force_original_aspect_ratio=decrease,pad=384:216:(ow-iw)/2:(oh-ih)/2,setsar=1'));
+  assert.ok(graph.includes('pad=iw:ih+36:0:36:black'));
+  assert.ok(graph.includes('S001 · 00\\:00\\:01.000–00\\:00\\:04.000'));
+  assert.deepEqual(args.slice(-6, -1), ['-frames:v', '1', '-q:v', '3', '-y']);
+  assert.equal(args.at(-1), '/tmp/out/S001.jpg');
+  assert.equal(args.at(-2), '-y');
+});
+
+test('buildContactSheetArgs uses no xstack for a single tile and omits drawtext without a font', () => {
+  const single = buildContactSheetArgs(sheetInput({ times: [2] }));
+  assert.ok(!single.join(' ').includes('xstack'));
+  const noFont = buildContactSheetArgs(sheetInput({ fontPath: null }));
+  assert.ok(!noFont.join(' ').includes('drawtext'));
+  assert.ok(noFont.join(' ').includes('xstack=inputs=5'));
+});
+
+test('escapeDrawtext escapes backslash, colon, quote and percent', () => {
+  assert.equal(escapeDrawtext("a:b'c%"), "a\\:b\\'c\\%");
+  assert.equal(escapeDrawtext('C:\\x'), 'C\\:\\\\x');
+});
+
+test('resolveSheetFont honors FLUCTO_SHEET_FONT override when the file exists', () => {
+  const previous = process.env.FLUCTO_SHEET_FONT;
+  try {
+    process.env.FLUCTO_SHEET_FONT = process.execPath;
+    assert.equal(resolveSheetFont(), process.execPath);
+  } finally {
+    if (previous === undefined) delete process.env.FLUCTO_SHEET_FONT; else process.env.FLUCTO_SHEET_FONT = previous;
   }
 });
