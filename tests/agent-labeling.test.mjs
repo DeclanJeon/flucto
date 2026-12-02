@@ -274,3 +274,32 @@ test('parseCaptionFile parses SRT by extension and by content without leaking in
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('clampFrameTimes guards one frame period at 10 fps and 0.04 s at 30 fps', async () => {
+  const { clampFrameTimes, frameEofGuardS } = await import('../dist-electron/main/services/agentLabeling.js');
+  assert.equal(frameEofGuardS(10), 0.1);
+  assert.equal(frameEofGuardS(30), 0.04);
+  assert.equal(frameEofGuardS(0), 0.04);
+  // 10 fps: the frame at 2.95 only exists at 3.0, which already belongs to the next shot.
+  assert.deepEqual(clampFrameTimes([0.05, 1.5, 2.95], 0, 3, 4.5, 10), [0.05, 1.5, 2.9]);
+  assert.deepEqual(clampFrameTimes([3.05, 4.45], 3, 4.5, 4.5, 10), [3.05, 4.4]);
+  assert.deepEqual(clampFrameTimes([0.05, 2.95], 0, 3, 4.5, 30), [0.05, 2.95]);
+  assert.deepEqual(clampFrameTimes([3.05, 4.48], 3, 4.5, 4.5, 30), [3.05, 4.46]);
+});
+
+test('clampFrameTimes drops duplicates and keeps one time for a degenerate window', async () => {
+  const { clampFrameTimes } = await import('../dist-electron/main/services/agentLabeling.js');
+  assert.deepEqual(clampFrameTimes([2.95, 2.96, 3.2], 0, 3, 4.5, 10), [2.9]);
+  assert.deepEqual(clampFrameTimes([], 0, 0.02, 4.5, 25), [0]);
+});
+
+test('batchShotIds cuts consecutive shot ids into B001, B002, …', async () => {
+  const { batchShotIds } = await import('../dist-electron/main/services/agentLabeling.js');
+  const shotIds = Array.from({ length: 5 }, (_, index) => `S${String(index + 1).padStart(3, '0')}`);
+  assert.deepEqual(batchShotIds(shotIds, 2), [
+    { batchId: 'B001', shotIds: ['S001', 'S002'] },
+    { batchId: 'B002', shotIds: ['S003', 'S004'] },
+    { batchId: 'B003', shotIds: ['S005'] },
+  ]);
+  assert.deepEqual(batchShotIds([], 10), []);
+});

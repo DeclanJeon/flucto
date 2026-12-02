@@ -205,7 +205,8 @@ export const matchTechniques = (
   };
 };
 
-const shotIdFor = (index: number): string => `S${String(index + 1).padStart(3, '0')}`;
+/** Canonical shot id for a 0-based window index: S001, S002, … */
+export const shotIdFor = (index: number): string => `S${String(index + 1).padStart(3, '0')}`;
 
 export const groupShotsIntoScenes = (observations: ShotObservation[]): void => {
   const continuityKeys = ['subjectKind', 'palette', 'lightingType'] as const;

@@ -5,8 +5,53 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { renderContactSheet, resolveSheetFont, tileSizeFor } from '../dist-electron/main/analysis/contactSheet.js';
+import { prepareAgentLabeling } from '../dist-electron/main/services/agentLabeling.js';
 
 const ffmpegPath = process.env.FLUCTO_TEST_FFMPEG?.trim();
+const prepareSkip = ffmpegPath ? false : 'Set FLUCTO_TEST_FFMPEG to run the real prepare pipeline.';
+
+/**
+ * Concat of 1.5 s flat-color sources: the scene detector must find a cut at every
+ * color change. black/white/red scores 1.0 at both transitions (red/green/blue does not).
+ */
+const writeColorVideo = (outPath, colors) => {
+  const args = ['-hide_banner', '-loglevel', 'error'];
+  for (const color of colors) args.push('-f', 'lavfi', '-i', `color=c=${color}:s=320x240:r=10:d=1.5`);
+  args.push(
+    '-filter_complex', `${colors.map((_, index) => `[${index}:v]`).join('')}concat=n=${colors.length}:v=1:a=0[v]`,
+    '-map', '[v]', '-pix_fmt', 'yuv420p', '-y', outPath,
+  );
+  execFileSync(ffmpegPath, args);
+  return outPath;
+};
+
+const VTT = [
+  'WEBVTT',
+  '',
+  '00:00:00.200 --> 00:00:01.000',
+  '첫 번째 대사',
+  '',
+  '00:00:01.200 --> 00:00:02.000',
+  '컷을 넘어가는 대사',
+  '',
+].join('\n');
+
+const writeSubs = (dir) => {
+  const subsPath = path.join(dir, 'captions.vtt');
+  fs.writeFileSync(subsPath, VTT, 'utf8');
+  return subsPath;
+};
+
+const prepareInput = (videoPath, outputDir, overrides = {}) => ({
+  videoPath,
+  outputDir,
+  sceneThreshold: 0.3,
+  batchSize: 10,
+  force: false,
+  ...overrides,
+});
+
+const readJson = (filePath) => JSON.parse(fs.readFileSync(filePath, 'utf8'));
 
 const probeWidth = (imagePath) => {
   const ffprobePath = path.join(path.dirname(ffmpegPath), process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe');
@@ -133,5 +178,138 @@ test('renderContactSheet escapes a font path containing Korean, quote, colon and
     if (previousFont === undefined) delete process.env.FLUCTO_SHEET_FONT;
     else process.env.FLUCTO_SHEET_FONT = previousFont;
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('prepareAgentLabeling writes sheets, batches and shot dialogue for a 3-shot video', {
+  skip: prepareSkip,
+}, async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-prepare-'));
+  try {
+    const videoPath = writeColorVideo(path.join(root, 'three shots.mp4'), ['black', 'white', 'red']);
+    const outputDir = path.join(root, 'job');
+    const stages = [];
+    const result = await prepareAgentLabeling(
+      prepareInput(videoPath, outputDir, { subsPath: writeSubs(root) }),
+      { ffmpegPath, onProgress: (progress) => stages.push(progress.stage) },
+    );
+
+    assert.equal(result.shotCount, 3, 'the scene detector must find 2 cuts at threshold 0.3');
+    assert.equal(result.batchCount, 1);
+    assert.equal(result.sheetCount, 3);
+    assert.equal(result.dialogueCues, 2);
+    assert.equal(result.dir, outputDir);
+    assert.ok(stages.includes('probe') && stages.includes('detect') && stages.includes('label') && stages.includes('emit'), stages.join(','));
+
+    const request = readJson(result.requestPath);
+    assert.equal(request.version, 1);
+    assert.equal(request.batchSize, 10);
+    assert.deepEqual(request.batches, [{ batchId: 'B001', shotIds: ['S001', 'S002', 'S003'] }]);
+    assert.equal(request.labelsDir, path.join(outputDir, 'labels'));
+    assert.ok(fs.existsSync(request.labelsDir));
+    assert.ok(fs.existsSync(request.schemaPath), request.schemaPath);
+    assert.ok(request.instructions.includes('labels/<batchId>.json'), request.instructions);
+    assert.equal(request.dialogueSource.kind, 'subs-file');
+    assert.equal(request.dialogueSource.automatic, null);
+    assert.equal(request.segmentationMode.mode, 'full');
+
+    assert.equal(request.shots.length, 3);
+    for (const shot of request.shots) {
+      assert.ok(shot.sheets.length >= 1, shot.shotId);
+      for (const sheet of shot.sheets) {
+        assert.ok(fs.existsSync(sheet.path), sheet.path);
+        assert.ok(sheet.tiles.length >= 1);
+        for (const tile of sheet.tiles) {
+          assert.ok(tile.t >= shot.startS && tile.t <= shot.endS, `${shot.shotId} tile ${tile.t}`);
+        }
+      }
+      assert.equal(shot.cameraMotionMeasured, null);
+      assert.equal(typeof shot.signals.lumaMean, 'number');
+    }
+    assert.equal(request.shots[0].sheets[0].path, path.join(outputDir, 'frames', 'S001.jpg'));
+    assert.equal(request.shots[0].dialogue.length, 2);
+    assert.equal(request.shots[0].dialogue[0].text, '첫 번째 대사');
+    assert.equal(request.shots[0].dialogue[1].spansCut, true);
+    assert.equal(request.shots[1].dialogue.length, 1);
+    assert.equal(request.shots[1].dialogue[0].spansCut, true);
+    assert.deepEqual(request.shots[2].dialogue, []);
+
+    const state = readJson(path.join(outputDir, 'prepare-state.json'));
+    assert.equal(state.version, 1);
+    assert.equal(state.videoPath, videoPath);
+    assert.equal(typeof state.videoSha256, 'string');
+    assert.equal(state.windows.length, 3);
+    assert.deepEqual(state.camera, { S001: null, S002: null, S003: null });
+    assert.equal(Object.keys(state.signals).length, 3);
+    assert.equal(state.dialogueSource.kind, 'subs-file');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('prepareAgentLabeling reuses the same dir and never touches labels/', { skip: prepareSkip }, async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-prepare-reuse-'));
+  try {
+    const videoPath = writeColorVideo(path.join(root, 'same.mp4'), ['black', 'white', 'red']);
+    const outputDir = path.join(root, 'job');
+    const first = await prepareAgentLabeling(prepareInput(videoPath, outputDir), { ffmpegPath });
+
+    const labelPath = path.join(outputDir, 'labels', 'B001.json');
+    const labelBody = JSON.stringify({ batchId: 'B001', labeledBy: { agent: 'test', model: 'test' }, shots: [] });
+    fs.writeFileSync(labelPath, labelBody, 'utf8');
+    const labelStat = fs.statSync(labelPath);
+    const sheetStat = fs.statSync(path.join(outputDir, 'frames', 'S001.jpg'));
+
+    const second = await prepareAgentLabeling(prepareInput(videoPath, outputDir), { ffmpegPath });
+    assert.equal(second.dir, first.dir);
+    assert.equal(second.shotCount, first.shotCount);
+    assert.equal(second.sheetCount, first.sheetCount);
+    assert.equal(fs.readFileSync(labelPath, 'utf8'), labelBody);
+    assert.equal(fs.statSync(labelPath).mtimeMs, labelStat.mtimeMs);
+    assert.equal(fs.statSync(path.join(outputDir, 'frames', 'S001.jpg')).mtimeMs, sheetStat.mtimeMs, 'reuse must not re-render sheets');
+
+    const forced = await prepareAgentLabeling(prepareInput(videoPath, outputDir, { force: true }), { ffmpegPath });
+    assert.equal(forced.shotCount, first.shotCount);
+    assert.equal(fs.readFileSync(labelPath, 'utf8'), labelBody, 'force must keep labels/ untouched');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('prepareAgentLabeling refuses a different source video in the same dir', { skip: prepareSkip }, async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-prepare-other-'));
+  try {
+    const outputDir = path.join(root, 'job');
+    const first = writeColorVideo(path.join(root, 'first.mp4'), ['black', 'white', 'red']);
+    const other = writeColorVideo(path.join(root, 'other.mp4'), ['navy', 'yellow', 'white']);
+    await prepareAgentLabeling(prepareInput(first, outputDir), { ffmpegPath });
+    await assert.rejects(
+      () => prepareAgentLabeling(prepareInput(other, outputDir), { ffmpegPath }),
+      /different source/,
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('prepareAgentLabeling samples the detail range at 4 fps and leaves other shots motion-based', {
+  skip: prepareSkip,
+}, async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-prepare-detail-'));
+  try {
+    const videoPath = writeColorVideo(path.join(root, 'detail.mp4'), ['black', 'white', 'red']);
+    const outputDir = path.join(root, 'job');
+    const result = await prepareAgentLabeling(
+      prepareInput(videoPath, outputDir, { detail: { startS: 0.5, endS: 1.0 } }),
+      { ffmpegPath },
+    );
+    const request = readJson(result.requestPath);
+    const detailed = request.shots.find((shot) => shot.shotId === 'S001');
+    assert.deepEqual(detailed.sheets.flatMap((sheet) => sheet.tiles.map((tile) => tile.t)), [0.5, 0.75, 1]);
+    const untouched = request.shots.find((shot) => shot.shotId === 'S002');
+    assert.ok(untouched.sheets[0].tiles.length >= 4, 'shots outside --detail keep motion-based selection');
+    assert.ok(untouched.sheets[0].tiles.some((tile) => tile.t > 1.0));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });

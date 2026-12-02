@@ -1,0 +1,441 @@
+/**
+ * `analyze prepare`: measures shots with the existing ffmpeg signal passes,
+ * renders one timecoded contact sheet per shot and writes the labeling request
+ * that the calling agent's own vision model works from.
+ *
+ * Everything under `labels/` belongs to the agent: prepare creates the folder
+ * and never deletes or rewrites anything inside it, not even with `force`.
+ */
+
+import { createHash } from 'crypto';
+import fs from 'fs';
+import { createRequire } from 'module';
+import path from 'path';
+import { pipeline } from 'stream/promises';
+import type {
+  CameraMotionMeasure,
+  DialogueCue,
+  LabelingRequest,
+  LabelingRequestShot,
+  SheetRef,
+  ShotDialogue,
+} from '../../shared/agentLabelTypes.js';
+import type { AnalysisProgress, SegmentationMode, ShotSignals, VideoProbe } from '../../shared/analysisTypes.js';
+import { formatTimecode } from '../../shared/analysisTypes.js';
+import { renderContactSheet, resolveSheetFont, tileSizeFor } from '../analysis/contactSheet.js';
+import { alignCuesToShots, segmentsToCues } from '../analysis/dialogueAlign.js';
+import {
+  computeShotSignals,
+  probeVideo,
+  readAudioRmsRows,
+  readLumaRows,
+  readMotionProfile,
+  readSceneRows,
+  readSilences,
+  type MetadataRow,
+  type ShotWindow,
+  type SilenceInterval,
+} from '../analysis/ffmpegSignals.js';
+import { selectMotionFrameTimes, uniformFrameTimes } from '../analysis/framePlan.js';
+import { extractTranscript, parseCaptionFile } from '../transcript/captionExtractor.js';
+import { AGENT_LABELING_INSTRUCTIONS } from './agentLabelingInstructions.js';
+import { segmentFromProbeAndRows, shotIdFor } from './cinematicAnalysis.js';
+
+export const PREPARE_STATE_FILE = 'prepare-state.json';
+export const LABELING_REQUEST_FILE = 'labeling-request.json';
+export const FRAMES_DIR = 'frames';
+export const LABELS_DIR = 'labels';
+
+const DETAIL_FPS = 4;
+const MAX_TILES_PER_SHEET = 12;
+const SHEET_CONCURRENCY = 4;
+const SHOT_COUNT_WARN_THRESHOLD = 300;
+/** Minimum tail guard; one frame period wins when the source runs below 25 fps. */
+const FRAME_EOF_GUARD_S = 0.04;
+
+const require = createRequire(import.meta.url);
+const AGENT_LABEL_SCHEMA_PATH = require.resolve('../../../schemas/agent-labels.v1.schema.json');
+
+export interface PrepareState {
+  version: 1;
+  videoPath: string;
+  sourceUrl: string | null;
+  videoSha256: string;
+  probe: VideoProbe;
+  segmentation: SegmentationMode;
+  windows: ShotWindow[];
+  signals: Record<string, ShotSignals>;
+  /** Filled by the optional vidstabdetect pass; null until then. */
+  camera: Record<string, CameraMotionMeasure | null>;
+  dialogue: Record<string, ShotDialogue[]>;
+  dialogueSource: LabelingRequest['dialogueSource'];
+  createdAt: string;
+}
+
+export interface PrepareAgentLabelingInput {
+  videoPath: string;
+  sourceUrl?: string;
+  /** The job dir itself: prepare writes straight into it so re-runs can resume. */
+  outputDir: string;
+  sceneThreshold: number;
+  batchSize: number;
+  detail?: { startS: number; endS: number } | null;
+  subsPath?: string | null;
+  subLang?: string | null;
+  force: boolean;
+}
+
+export interface PrepareAgentLabelingDeps {
+  ffmpegPath: string;
+  ytDlpPath?: string;
+  onProgress?: (progress: AnalysisProgress) => void;
+}
+
+export interface PrepareAgentLabelingResult {
+  dir: string;
+  requestPath: string;
+  shotCount: number;
+  batchCount: number;
+  sheetCount: number;
+  dialogueCues: number;
+  warnings: string[];
+}
+
+const round3 = (value: number): number => Math.round(value * 1000) / 1000;
+
+const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+const writeJsonFile = (filePath: string, value: unknown): void => {
+  fs.writeFileSync(filePath, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
+};
+
+const readJsonFile = <T>(filePath: string): T | null => {
+  try {
+    return JSON.parse(fs.readFileSync(filePath, 'utf8')) as T;
+  } catch {
+    return null;
+  }
+};
+
+/** Streamed so multi-GB sources never land in memory. */
+export const sha256OfFile = async (filePath: string): Promise<string> => {
+  const hash = createHash('sha256');
+  await pipeline(fs.createReadStream(filePath), hash);
+  return hash.digest('hex');
+};
+
+/** B001, B002, … over consecutive shot ids. */
+export const batchShotIds = (shotIds: string[], batchSize: number): LabelingRequest['batches'] => {
+  const size = Math.max(1, Math.floor(batchSize));
+  const batches: LabelingRequest['batches'] = [];
+  for (let index = 0; index < shotIds.length; index += size) {
+    batches.push({
+      batchId: `B${String(batches.length + 1).padStart(3, '0')}`,
+      shotIds: shotIds.slice(index, index + size),
+    });
+  }
+  return batches;
+};
+
+const overlapRange = (
+  window: { startS: number; endS: number },
+  detail: { startS: number; endS: number },
+): { startS: number; endS: number } | null => {
+  const startS = Math.max(window.startS, detail.startS);
+  const endS = Math.min(window.endS, detail.endS);
+  return endS > startS ? { startS, endS } : null;
+};
+
+/**
+ * `-ss t` drops every frame starting before `t`, so a tail guard shorter than one
+ * frame period either overshoots the stream (no frame at all) or lands on the next
+ * shot's first frame.
+ */
+export const frameEofGuardS = (fps: number): number =>
+  Number.isFinite(fps) && fps > 0 ? Math.max(FRAME_EOF_GUARD_S, 1 / fps) : FRAME_EOF_GUARD_S;
+
+/** Clamp planned times into the decodable part of the shot and drop duplicates. */
+export const clampFrameTimes = (
+  times: number[],
+  startS: number,
+  endS: number,
+  durationS: number,
+  fps: number,
+): number[] => {
+  const upper = Math.max(0, Math.min(endS, durationS) - frameEofGuardS(fps));
+  const lower = Math.min(Math.max(0, startS), upper);
+  const clamped = new Set<number>();
+  for (const time of times) clamped.add(round3(Math.min(Math.max(time, lower), upper)));
+  const sorted = Array.from(clamped).sort((left, right) => left - right);
+  return sorted.length > 0 ? sorted : [round3(lower)];
+};
+
+/** Detail mode can plan more tiles than fit one sheet; clampFrameTimes guarantees at least one. */
+const chunkTimes = (times: number[], perSheet: number): number[][] => {
+  const chunks: number[][] = [];
+  for (let index = 0; index < times.length; index += perSheet) chunks.push(times.slice(index, index + perSheet));
+  return chunks;
+};
+
+const sheetPathFor = (framesDir: string, shotId: string, sheetIndex: number): string =>
+  path.join(framesDir, sheetIndex === 0 ? `${shotId}.jpg` : `${shotId}-${sheetIndex + 1}.jpg`);
+
+const mapWithConcurrency = async <T, R>(
+  items: T[],
+  limit: number,
+  run: (item: T, index: number) => Promise<R>,
+): Promise<R[]> => {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, async () => {
+    for (let index = next; index < items.length; index = next) {
+      next = index + 1;
+      results[index] = await run(items[index], index);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+};
+
+const countDialogueCues = (dialogue: Record<string, ShotDialogue[]>): number => {
+  const keys = new Set<string>();
+  for (const cues of Object.values(dialogue)) {
+    for (const cue of cues) keys.add(`${cue.startS}|${cue.endS}|${cue.text}`);
+  }
+  return keys.size;
+};
+
+interface DialogueOutcome {
+  cues: DialogueCue[];
+  source: LabelingRequest['dialogueSource'];
+  warnings: string[];
+}
+
+const NO_DIALOGUE: LabelingRequest['dialogueSource'] = { kind: 'none', language: null, automatic: null };
+
+/** --subs file → platform captions → none. Caption failures never fail prepare. */
+const resolveDialogue = async (
+  input: PrepareAgentLabelingInput,
+  deps: PrepareAgentLabelingDeps,
+): Promise<DialogueOutcome> => {
+  if (input.subsPath) {
+    try {
+      return {
+        cues: segmentsToCues(parseCaptionFile(input.subsPath)),
+        source: { kind: 'subs-file', language: input.subLang ?? null, automatic: null },
+        warnings: [],
+      };
+    } catch (error) {
+      return { cues: [], source: NO_DIALOGUE, warnings: [`Subtitle file ${input.subsPath} could not be read: ${messageOf(error)}`] };
+    }
+  }
+  if (input.sourceUrl) {
+    try {
+      const transcript = await extractTranscript(input.sourceUrl, {
+        language: input.subLang ?? null,
+        binaries: { ytDlpPath: deps.ytDlpPath },
+      });
+      const language = transcript.metadata.language || input.subLang || null;
+      const chosen = transcript.availableLanguages.find((candidate) => candidate.code === language) ?? null;
+      return {
+        cues: segmentsToCues(transcript.segments),
+        source: { kind: 'platform-captions', language, automatic: chosen ? chosen.isAuto : null },
+        warnings: [],
+      };
+    } catch (error) {
+      return { cues: [], source: NO_DIALOGUE, warnings: [`Captions for ${input.sourceUrl} are unavailable: ${messageOf(error)}`] };
+    }
+  }
+  return { cues: [], source: NO_DIALOGUE, warnings: [] };
+};
+
+const reuseSummary = (
+  dir: string,
+  requestPath: string,
+  state: PrepareState,
+  request: LabelingRequest,
+): PrepareAgentLabelingResult => ({
+  dir,
+  requestPath,
+  shotCount: request.shots.length,
+  batchCount: request.batches.length,
+  sheetCount: request.shots.reduce((total, shot) => total + shot.sheets.length, 0),
+  dialogueCues: countDialogueCues(state.dialogue),
+  warnings: ['Reused the existing prepare state for the same source video; pass force to regenerate.'],
+});
+
+export const prepareAgentLabeling = async (
+  input: PrepareAgentLabelingInput,
+  deps: PrepareAgentLabelingDeps,
+): Promise<PrepareAgentLabelingResult> => {
+  const dir = path.resolve(input.outputDir);
+  const framesDir = path.join(dir, FRAMES_DIR);
+  const labelsDir = path.join(dir, LABELS_DIR);
+  const statePath = path.join(dir, PREPARE_STATE_FILE);
+  const requestPath = path.join(dir, LABELING_REQUEST_FILE);
+  fs.mkdirSync(labelsDir, { recursive: true });
+
+  const progress = (stage: AnalysisProgress['stage'], shotsTotal: number, shotsDone: number, message?: string): void => {
+    deps.onProgress?.({ stage, shotsTotal, shotsDone, status: 'running', message });
+  };
+
+  progress('probe', 0, 0, `Hashing ${path.basename(input.videoPath)}`);
+  const videoSha256 = await sha256OfFile(input.videoPath);
+  const existingState = readJsonFile<PrepareState>(statePath);
+  if (existingState && !input.force) {
+    if (existingState.videoSha256 !== videoSha256) {
+      throw new Error(`${dir} was prepared from a different source video (sha256 mismatch); pass force to regenerate it.`);
+    }
+    const existingRequest = readJsonFile<LabelingRequest>(requestPath);
+    if (existingRequest) return reuseSummary(dir, requestPath, existingState, existingRequest);
+  }
+
+  const warnings: string[] = [];
+  const probe = await probeVideo(deps.ffmpegPath, input.videoPath);
+  progress('detect', 0, 0, `Scene, luma and motion passes (${probe.durationS.toFixed(0)}s video)`);
+  const [sceneRows, lumaRows, motionRows, silences, audioRmsRows] = await Promise.all([
+    readSceneRows(deps.ffmpegPath, input.videoPath, input.sceneThreshold),
+    readLumaRows(deps.ffmpegPath, input.videoPath),
+    readMotionProfile(deps.ffmpegPath, input.videoPath),
+    probe.hasAudio ? readSilences(deps.ffmpegPath, input.videoPath) : Promise.resolve([] as SilenceInterval[]),
+    probe.hasAudio ? readAudioRmsRows(deps.ffmpegPath, input.videoPath) : Promise.resolve([] as MetadataRow[]),
+  ]);
+
+  const segmented = segmentFromProbeAndRows(probe, sceneRows);
+  const windows = segmented.windows;
+  progress('detect', windows.length, 0, `${windows.length} shot(s) (${segmented.segmentation.mode})`);
+  if (segmented.segmentation.mode === 'sampled') {
+    warnings.push(`Segmentation fell back to uniform sampling (${segmented.segmentation.reason ?? 'no scene candidates'}); shot rows are time slices, not cuts.`);
+  }
+  if (windows.length > SHOT_COUNT_WARN_THRESHOLD) {
+    warnings.push(`${windows.length} shots exceed ${SHOT_COUNT_WARN_THRESHOLD}; label a range with --detail or analyze a shorter clip to keep the agent pass affordable.`);
+  }
+
+  const dialogue = await resolveDialogue(input, deps);
+  warnings.push(...dialogue.warnings);
+  const dialogueByShot = alignCuesToShots(
+    dialogue.cues,
+    windows.map((window) => ({ shotId: shotIdFor(window.index), startS: window.startS, endS: window.endS })),
+  );
+
+  interface SheetPlan {
+    shotId: string;
+    shotIndex: number;
+    sheetIndex: number;
+    startS: number;
+    endS: number;
+    times: number[];
+    outPath: string;
+  }
+  const sheetPlans: SheetPlan[] = [];
+  for (const window of windows) {
+    const shotId = shotIdFor(window.index);
+    const detailRange = input.detail ? overlapRange(window, input.detail) : null;
+    const detailTimes = detailRange ? uniformFrameTimes(detailRange.startS, detailRange.endS, DETAIL_FPS) : [];
+    const planned = detailTimes.length > 0 ? detailTimes : selectMotionFrameTimes(window, motionRows);
+    const times = clampFrameTimes(planned, window.startS, window.endS, probe.durationS, probe.fps);
+    chunkTimes(times, MAX_TILES_PER_SHEET).forEach((chunk, sheetIndex) => {
+      sheetPlans.push({
+        shotId,
+        shotIndex: window.index,
+        sheetIndex,
+        startS: window.startS,
+        endS: window.endS,
+        times: chunk,
+        outPath: sheetPathFor(framesDir, shotId, sheetIndex),
+      });
+    });
+  }
+
+  if (input.force) fs.rmSync(framesDir, { recursive: true, force: true });
+  fs.mkdirSync(framesDir, { recursive: true });
+  progress('label', sheetPlans.length, 0, `Rendering ${sheetPlans.length} contact sheet(s)`);
+  const fontPath = resolveSheetFont();
+  const tileSize = tileSizeFor(probe.width, probe.height);
+  let renderedSheets = 0;
+  const sheets = await mapWithConcurrency(sheetPlans, SHEET_CONCURRENCY, async (plan) => {
+    const sheet = await renderContactSheet({
+      ffmpegPath: deps.ffmpegPath,
+      videoPath: input.videoPath,
+      shotId: plan.shotId,
+      startS: plan.startS,
+      endS: plan.endS,
+      times: plan.times,
+      outPath: plan.outPath,
+      fontPath,
+      tileSize,
+    });
+    renderedSheets += 1;
+    progress('label', sheetPlans.length, renderedSheets);
+    return sheet;
+  });
+
+  const sheetsByShot = new Map<string, SheetRef[]>();
+  sheetPlans.forEach((plan, index) => {
+    const list = sheetsByShot.get(plan.shotId) ?? [];
+    list.push(sheets[index]);
+    sheetsByShot.set(plan.shotId, list);
+  });
+
+  progress('emit', windows.length, windows.length, 'Writing labeling request');
+  const signals: Record<string, ShotSignals> = {};
+  const camera: Record<string, CameraMotionMeasure | null> = {};
+  const dialogueRecord: Record<string, ShotDialogue[]> = {};
+  const shots: LabelingRequestShot[] = windows.map((window) => {
+    const shotId = shotIdFor(window.index);
+    const shotSignals = computeShotSignals(window, sceneRows, lumaRows, silences, audioRmsRows, probe.hasAudio);
+    const shotDialogue = dialogueByShot.get(shotId) ?? [];
+    signals[shotId] = shotSignals;
+    camera[shotId] = null;
+    dialogueRecord[shotId] = shotDialogue;
+    return {
+      shotId,
+      startS: round3(window.startS),
+      endS: round3(window.endS),
+      startTimecode: formatTimecode(window.startS),
+      endTimecode: formatTimecode(window.endS),
+      sheets: sheetsByShot.get(shotId) ?? [],
+      signals: shotSignals,
+      cameraMotionMeasured: null,
+      dialogue: shotDialogue,
+    };
+  });
+
+  const request: LabelingRequest = {
+    version: 1,
+    instructions: AGENT_LABELING_INSTRUCTIONS,
+    schemaPath: AGENT_LABEL_SCHEMA_PATH,
+    labelsDir,
+    batchSize: input.batchSize,
+    segmentationMode: segmented.segmentation,
+    dialogueSource: dialogue.source,
+    batches: batchShotIds(shots.map((shot) => shot.shotId), input.batchSize),
+    shots,
+  };
+  const state: PrepareState = {
+    version: 1,
+    videoPath: input.videoPath,
+    sourceUrl: input.sourceUrl ?? null,
+    videoSha256,
+    probe,
+    segmentation: segmented.segmentation,
+    windows,
+    signals,
+    camera,
+    dialogue: dialogueRecord,
+    dialogueSource: dialogue.source,
+    createdAt: new Date().toISOString(),
+  };
+  writeJsonFile(statePath, state);
+  writeJsonFile(requestPath, request);
+
+  return {
+    dir,
+    requestPath,
+    shotCount: shots.length,
+    batchCount: request.batches.length,
+    sheetCount: sheets.length,
+    dialogueCues: countDialogueCues(dialogueRecord),
+    warnings,
+  };
+};

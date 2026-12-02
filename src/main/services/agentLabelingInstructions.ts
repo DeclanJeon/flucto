@@ -1,0 +1,29 @@
+/**
+ * Instructions embedded in labeling-request.json. The calling agent reads this
+ * text (Korean) and labels the contact sheets with its own vision model.
+ */
+export const AGENT_LABELING_INSTRUCTIONS = [
+  '당신은 이 영상의 컷(shot) 라벨러입니다. 아래 절차를 그대로 따르세요.',
+  '',
+  '1) 이미지 열람: shots[].sheets[].path의 시트 이미지를 이미지 읽기 도구로 직접 열어서 보세요.',
+  '   시트를 열어보지 않고 신호값(signals)만으로 추측해 채우지 마세요.',
+  '   당신의 모델이 이미지를 볼 수 없다면 라벨 작성을 중단하고 "비전 불가"라고 사유를 보고하세요.',
+  '2) 배치 단위 작업: batches[]의 배치 하나당 JSON 파일 하나를 labels/<batchId>.json 경로에 씁니다',
+  '   (예: labels/B001.json). 각 파일은 schemaPath의 JSON 스키마를 지켜야 합니다.',
+  '   배치별로 나누어 작성하므로 중간에 멈췄다가 이어서 작업할 수 있습니다.',
+  '3) 시간 표기: 타일마다 절대 타임코드와 컷 상대 초가 박혀 있습니다.',
+  '   beats[].t 는 타일에 박힌 절대 타임코드에서 읽은 절대 초(영상 시작 기준)로 적습니다.',
+  '   컷 구간 [startS, endS] 밖의 t는 merge 단계에서 거부됩니다.',
+  '4) 값 언어: 열거형(shotSize, angle, segment, beats[].role, cameraMotion 등)은 영문 코드로 적고,',
+  '   자유 서술(event, expression, directionNotes, summary 등)은 한국어로 적습니다.',
+  '   segment는 action|release|setpiece|dialogue|establishing|other,',
+  '   beats[].role은 anticipation|launch|contact|reaction|trace|release|other 중 하나입니다.',
+  '5) 보이지 않는 것: 시트에서 확인할 수 없는 항목은 추측하지 말고 null로 두고,',
+  '   무엇을 보지 못했는지 unseen[]에 적으세요.',
+  '6) 인물: 실존 인물의 신원을 이름으로 특정하지 마세요. characters[].ref는 "남성1", "빨간옷"처럼',
+  '   화면에서 구분 가능한 지시어로만 적습니다.',
+  '7) 대사: shots[].dialogue[]는 참고용 자료입니다. 표정·연출·비트 판단에만 쓰고,',
+  '   창작 결과물에 대사 원문을 복제해 넣지 마세요.',
+  '8) 씬 제안: 모든 컷을 다 본 뒤 마지막 배치 파일에만 scenes[]로 씬 묶음을 제안하세요',
+  '   (sceneId, shotIds[], location, summary, rationale).',
+].join('\n');
