@@ -7,6 +7,10 @@ import {
   DEFAULT_SCENE_THRESHOLD,
 } from '../shared/analysisTypes.js';
 
+type OptionValue = string | boolean | string[] | undefined;
+
+const DEFAULT_LABEL_BATCH_SIZE = 10;
+
 export type CliCommand =
   | 'download'
   | 'batch'
@@ -26,6 +30,9 @@ export type CliCommand =
   | 'update'
   | 'help'
   | 'version';
+
+export type AnalyzeSubcommand = 'prepare' | 'merge' | 'status';
+export type AnalyzeExport = 'action-shots' | 'prompt-blocks';
 
 export type CliUpdateAction = 'check' | 'download' | 'apply';
 
@@ -75,6 +82,16 @@ export interface CliOptions {
   agent?: string;
   skillName?: string;
   ifMissing: boolean;
+  /** True only when -o/--output-dir/--out was passed (not the FLUCTO_OUTPUT_DIR fallback). */
+  outputDirExplicit: boolean;
+  /** `analyze prepare|merge|status`; undefined for the legacy `analyze <video> --craft` path. */
+  analyzeSubcommand?: AnalyzeSubcommand;
+  subs?: string;
+  subLang?: string;
+  detail?: { startS: number; endS: number };
+  batchSize: number;
+  keepFrames: boolean;
+  exports: AnalyzeExport[];
 }
 
 const videoQualities = new Set(['4k', '1440p', '1080p', '720p', '480p', '360p', 'worst']);
@@ -115,20 +132,29 @@ const commandAliases: Record<string, CliCommand | 'channel'> = {
 };
 const commands = new Set(Object.keys(commandAliases));
 
+const analyzeSubcommands = new Set<string>(['prepare', 'merge', 'status']);
+const analyzeExports = new Set<string>(['action-shots', 'prompt-blocks']);
+
+export const analyzeSubcommandOf = (options: Pick<CliOptions, 'command' | 'positional'>): AnalyzeSubcommand | undefined => {
+  if (options.command !== 'analyze') return undefined;
+  const first = options.positional[0];
+  return first !== undefined && analyzeSubcommands.has(first) ? first as AnalyzeSubcommand : undefined;
+};
+
 export class CliUsageError extends Error {
   readonly exitCode = 1;
 }
 
-const stringOption = (value: string | boolean | undefined): string | undefined => {
+const stringOption = (value: OptionValue): string | undefined => {
   return typeof value === 'string' && value.trim() ? value.trim() : undefined;
 };
 
-const booleanOption = (value: string | boolean | undefined): boolean => {
+const booleanOption = (value: OptionValue): boolean => {
   return value === true;
 };
 
 const parseConcurrency = (
-  value: string | boolean | undefined,
+  value: OptionValue,
   fallback = 2,
 ): number => {
   const raw = stringOption(value);
@@ -140,7 +166,7 @@ const parseConcurrency = (
   return parsed;
 };
 
-const parseLimit = (value: string | boolean | undefined, fallback: number): number => {
+const parseLimit = (value: OptionValue, fallback: number): number => {
   const raw = stringOption(value);
   if (!raw) return fallback;
   const parsed = Number.parseInt(raw, 10);
@@ -150,7 +176,7 @@ const parseLimit = (value: string | boolean | undefined, fallback: number): numb
   return parsed;
 };
 
-const parseFormat = (value: string | boolean | undefined, fallback: MediaOutputMode): MediaOutputMode => {
+const parseFormat = (value: OptionValue, fallback: MediaOutputMode): MediaOutputMode => {
   const raw = stringOption(value) ?? fallback;
   if (!mediaFormats.has(raw)) {
     throw new CliUsageError('--format must be one of mp4, mp3, md.');
@@ -158,7 +184,7 @@ const parseFormat = (value: string | boolean | undefined, fallback: MediaOutputM
   return raw as MediaOutputMode;
 };
 
-const parseVideoQuality = (value: string | boolean | undefined): VideoQualityPreset => {
+const parseVideoQuality = (value: OptionValue): VideoQualityPreset => {
   const raw = stringOption(value) ?? '1080p';
   if (!videoQualities.has(raw)) {
     throw new CliUsageError('--quality must be one of 4k, 1440p, 1080p, 720p, 480p, 360p, worst.');
@@ -166,7 +192,7 @@ const parseVideoQuality = (value: string | boolean | undefined): VideoQualityPre
   return raw as VideoQualityPreset;
 };
 
-const parseAudioQuality = (value: string | boolean | undefined): AudioQualityPreset => {
+const parseAudioQuality = (value: OptionValue): AudioQualityPreset => {
   const raw = stringOption(value) ?? '320kbps';
   if (!audioQualities.has(raw)) {
     throw new CliUsageError('--audio-quality must be one of 320kbps, 256kbps, 192kbps, 128kbps, 64kbps, worst.');
@@ -175,7 +201,7 @@ const parseAudioQuality = (value: string | boolean | undefined): AudioQualityPre
 };
 const searchScopes = new Set<string>([...VIDEO_SEARCH_PLATFORM_IDS, 'all']);
 
-const parseXItems = (value: string | boolean | undefined): number[] | undefined => {
+const parseXItems = (value: OptionValue): number[] | undefined => {
   const raw = stringOption(value);
   if (!raw) return undefined;
   const items = raw.split(',').map((part) => Number.parseInt(part.trim(), 10));
@@ -185,7 +211,7 @@ const parseXItems = (value: string | boolean | undefined): number[] | undefined 
   return [...new Set(items)];
 };
 
-const parseSearchScope = (value: string | boolean | undefined): VideoSearchScope | undefined => {  const raw = stringOption(value);
+const parseSearchScope = (value: OptionValue): VideoSearchScope | undefined => {  const raw = stringOption(value);
   if (!raw) return undefined;
   if (!searchScopes.has(raw)) {
     throw new CliUsageError(`--platform must be one of: all, ${VIDEO_SEARCH_PLATFORM_IDS.join(', ')}.`);
@@ -196,14 +222,14 @@ const aiMediaStatuses: Record<string, true> = {
   confirmed: true, likely: true, uncertain: true, not_ai: true, unavailable: true,
 };
 
-const parseDiscoveryStatus = (value: string | boolean | undefined): AiMediaStatus | undefined => {
+const parseDiscoveryStatus = (value: OptionValue): AiMediaStatus | undefined => {
   const raw = stringOption(value);
   if (!raw) return undefined;
   if (!aiMediaStatuses[raw]) throw new CliUsageError('--status must be one of confirmed, likely, uncertain, not_ai, unavailable.');
   return raw as AiMediaStatus;
 };
 
-const parseDiscoverySort = (value: string | boolean | undefined): AiVideoDiscoverySort | undefined => {
+const parseDiscoverySort = (value: OptionValue): AiVideoDiscoverySort | undefined => {
   const raw = stringOption(value);
   if (!raw) return undefined;
   if (raw !== 'relevance' && raw !== 'popularity') throw new CliUsageError('--sort must be relevance or popularity.');
@@ -211,7 +237,7 @@ const parseDiscoverySort = (value: string | boolean | undefined): AiVideoDiscove
 };
 
 const parseFloatOption = (
-  value: string | boolean | undefined,
+  value: OptionValue,
   fallback: number,
   min: number,
   max: number,
@@ -227,7 +253,7 @@ const parseFloatOption = (
 };
 
 const parseIntOption = (
-  value: string | boolean | undefined,
+  value: OptionValue,
   fallback: number,
   min: number,
   max: number,
@@ -242,6 +268,27 @@ const parseIntOption = (
   return parsed;
 };
 
+const parseDetailRange = (value: OptionValue): { startS: number; endS: number } | undefined => {
+  const raw = stringOption(value);
+  if (!raw) return undefined;
+  const match = /^(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)$/.exec(raw);
+  const startS = match ? Number.parseFloat(match[1]) : Number.NaN;
+  const endS = match ? Number.parseFloat(match[2]) : Number.NaN;
+  if (!match || !Number.isFinite(startS) || !Number.isFinite(endS) || startS >= endS) {
+    throw new CliUsageError('--detail must be <startSeconds>-<endSeconds> with start < end (e.g. --detail 12.5-20).');
+  }
+  return { startS, endS };
+};
+
+const parseExports = (value: OptionValue): AnalyzeExport[] => {
+  if (!Array.isArray(value)) return [];
+  const parts = value.flatMap((entry) => entry.split(',')).map((part) => part.trim()).filter(Boolean);
+  const invalid = parts.filter((part) => !analyzeExports.has(part));
+  if (invalid.length > 0) {
+    throw new CliUsageError(`--export must be action-shots and/or prompt-blocks (got: ${invalid.join(', ')}).`);
+  }
+  return [...new Set(parts)] as AnalyzeExport[];
+};
 
 export const parseCliArgs = (argv: string[]): CliOptions => {
   const parsed = parseArgs({
@@ -293,6 +340,12 @@ export const parseCliArgs = (argv: string[]): CliOptions => {
       'scene-threshold': { type: 'string' },
       'max-frames-per-shot': { type: 'string' },
       'max-api-calls': { type: 'string' },
+      subs: { type: 'string' },
+      'sub-lang': { type: 'string' },
+      detail: { type: 'string' },
+      'batch-size': { type: 'string' },
+      'keep-frames': { type: 'boolean' },
+      export: { type: 'string', multiple: true },
     },
   });
 
@@ -334,7 +387,7 @@ export const parseCliArgs = (argv: string[]): CliOptions => {
 const baseOptions = (
   command: CliCommand,
   positional: string[],
-  values: Record<string, string | boolean | undefined>,
+  values: Record<string, OptionValue>,
 ): CliOptions => {
   const format = parseFormat(values.format, command === 'batch' ? 'mp4' : 'mp4');
   const concurrencyFallback = (
@@ -351,6 +404,7 @@ const baseOptions = (
     quality: parseVideoQuality(values.quality),
     audioQuality: parseAudioQuality(values['audio-quality']),
     outputDir: stringOption(values['output-dir']) ?? stringOption(values.out) ?? process.env.FLUCTO_OUTPUT_DIR,
+    outputDirExplicit: stringOption(values['output-dir']) !== undefined || stringOption(values.out) !== undefined,
     binDir: stringOption(values['bin-dir']),
     ytDlpPath: stringOption(values['yt-dlp']),
     ffmpegPath: stringOption(values.ffmpeg),
@@ -386,6 +440,13 @@ const baseOptions = (
     sceneThreshold: parseFloatOption(values['scene-threshold'], DEFAULT_SCENE_THRESHOLD, 0, 1, '--scene-threshold'),
     maxFramesPerShot: parseIntOption(values['max-frames-per-shot'], DEFAULT_FRAMES_PER_SHOT, 1, 10, '--max-frames-per-shot'),
     maxApiCalls: parseIntOption(values['max-api-calls'], DEFAULT_MAX_API_CALLS, 0, 5000, '--max-api-calls'),
+    analyzeSubcommand: analyzeSubcommandOf({ command, positional }),
+    subs: stringOption(values.subs),
+    subLang: stringOption(values['sub-lang']),
+    detail: parseDetailRange(values.detail),
+    batchSize: parseIntOption(values['batch-size'], DEFAULT_LABEL_BATCH_SIZE, 1, 50, '--batch-size'),
+    keepFrames: booleanOption(values['keep-frames']),
+    exports: parseExports(values.export),
   };
 };
 const parseUpdateAction = (command: CliCommand, positional: string[]): CliUpdateAction => {
@@ -429,7 +490,9 @@ const validateCommand = (options: CliOptions): void => {
     }
   }
 
-  if (options.command === 'analyze') {
+  if (options.command === 'analyze' && options.analyzeSubcommand) {
+    validateAnalyzeSubcommand(options);
+  } else if (options.command === 'analyze') {
     const video = options.positional.length === 1 ? options.positional[0].trim() : '';
     if (options.positional.length > 1 || (!video && !options.history)) {
       throw new CliUsageError('analyze requires exactly one <videoPath> or --history <n>.');
@@ -486,5 +549,18 @@ const validateCommand = (options: CliOptions): void => {
 
   if (options.command === 'transcript' && options.format !== 'mp4') {
     throw new CliUsageError('transcript does not accept --format.');
+  }
+};
+
+const validateAnalyzeSubcommand = (options: CliOptions): void => {
+  const subcommand = options.analyzeSubcommand;
+  const target = options.positional[1]?.trim() ?? '';
+  if (options.positional.length !== 2 || !target) {
+    throw new CliUsageError(subcommand === 'prepare'
+      ? 'analyze prepare requires exactly one <videoPath|supported-HTTPS-URL>.'
+      : `analyze ${subcommand} requires exactly one <dir> (the prepared job directory).`);
+  }
+  if (subcommand === 'prepare' && /^https:\/\//i.test(target) && !options.allowDownload) {
+    throw new CliUsageError('analyze prepare URL input downloads media; pass --allow-download after confirming you have permission.');
   }
 };

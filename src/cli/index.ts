@@ -47,6 +47,12 @@ import {
   estimateAnalysisCost,
   runCraftAnalysis,
 } from '../main/services/cinematicAnalysis.js';
+import {
+  PREPARE_STATE_FILE,
+  labelingStatus,
+  mergeAgentLabels,
+  prepareAgentLabeling,
+} from '../main/services/agentLabeling.js';
 import { resolveVisionProviderConfig } from '../main/services/visionProvider.js';
 import type { AnalysisProgress, AnalysisRequest } from '../shared/analysisTypes.js';
 import type { TranscriptMarkdownResponse, TranscriptRequest } from '../shared/types.js';
@@ -815,9 +821,10 @@ const runCraftBuild = async (options: CliOptions): Promise<number> => {
   return 0;
 };
 
-const resolveAnalyzeVideoPath = async (options: CliOptions): Promise<string> => {
-  if (options.positional.length === 1 && options.positional[0].trim()) {
-    const target = options.positional[0].trim();
+const resolveAnalyzeVideoPath = async (options: CliOptions, explicitTarget?: string): Promise<string> => {
+  const positionalTarget = explicitTarget ?? (options.positional.length === 1 ? options.positional[0] : '');
+  if (positionalTarget.trim()) {
+    const target = positionalTarget.trim();
     return /^https:\/\//i.test(target) ? target : path.resolve(target);
   }
   const historyIndex = Number.parseInt(options.history ?? '', 10);
@@ -834,37 +841,63 @@ const resolveAnalyzeVideoPath = async (options: CliOptions): Promise<string> => 
   return path.resolve(entries[historyIndex].filePath as string);
 };
 
-const runAnalyze = async (options: CliOptions): Promise<number> => {
+interface AnalyzeSource {
+  videoPath: string;
+  sourceUrl?: string;
+  /** Job dir holding a downloaded source; null for local files (the caller picks one). */
+  jobDir: string | null;
+}
+
+/** URL of a previous `analyze prepare` run in `jobDir` whose downloaded video is still on disk. */
+const reusablePreparedDownload = (jobDir: string, sourceUrl: string): string | null => {
+  try {
+    const state = JSON.parse(fs.readFileSync(path.join(jobDir, PREPARE_STATE_FILE), 'utf8')) as { sourceUrl?: unknown; videoPath?: unknown };
+    if (state.sourceUrl === sourceUrl && typeof state.videoPath === 'string' && fs.existsSync(state.videoPath)) return state.videoPath;
+  } catch {
+    // No usable earlier state: download again.
+  }
+  return null;
+};
+
+/**
+ * Validates the analyze input, checks the binaries it needs and downloads URL inputs.
+ * `fixedJobDir` is used instead of a fresh job dir for URL downloads (`analyze prepare -o <dir>`);
+ * a previous download recorded there is reused unless `--force`.
+ */
+const resolveAnalyzeSource = async (
+  options: CliOptions,
+  settings: { target?: string; fixedJobDir?: string } = {},
+): Promise<AnalyzeSource> => {
   let videoPath = '';
   let sourceUrl: string | undefined;
-  try {
-    const target = await resolveAnalyzeVideoPath(options);
-    const isUrl = /^https:\/\//i.test(target);
-    if (isUrl) {
-      let parsed: URL;
-      try { parsed = new URL(target); } catch { throw new Error('Enter a valid HTTPS video URL.'); }
-      if (parsed.username || parsed.password) throw new Error('Video URLs must not contain embedded credentials.');
-      const adapter = createPlatformRegistry().resolve(target);
-      if (!adapter || adapter.id === 'generic') throw new Error('This platform is not supported for direct analyze-and-download.');
-      sourceUrl = target;
-    } else {
-      videoPath = target;
-      if (!fs.existsSync(videoPath)) throw new Error(`Video file not found: ${videoPath}`);
-    }
-    const binaries = resolveBinaries(options);
-    const health = checkBinaryHealth(binaries);
-    if (health.missing.includes('ffmpeg')) throw new Error('Missing ffmpeg binary. Run `flucto setup` or pass --ffmpeg/--bin-dir.');
-    if (sourceUrl && health.missing.includes('yt-dlp')) throw new Error('Missing yt-dlp binary required to download the video URL. Run `flucto setup` or pass --yt-dlp/--bin-dir.');
-    if (!fs.existsSync(resolveFfprobePath(binaries.ffmpegPath))) {
-      throw new Error(`ffprobe not found next to ffmpeg. ${ffprobeSetupGuidance}`);
-    }
+  const target = await resolveAnalyzeVideoPath(options, settings.target);
+  if (/^https:\/\//i.test(target)) {
+    let parsed: URL;
+    try { parsed = new URL(target); } catch { throw new Error('Enter a valid HTTPS video URL.'); }
+    if (parsed.username || parsed.password) throw new Error('Video URLs must not contain embedded credentials.');
+    const adapter = createPlatformRegistry().resolve(target);
+    if (!adapter || adapter.id === 'generic') throw new Error('This platform is not supported for direct analyze-and-download.');
+    sourceUrl = target;
+  } else {
+    videoPath = target;
+    if (!fs.existsSync(videoPath)) throw new Error(`Video file not found: ${videoPath}`);
+  }
+  const binaries = resolveBinaries(options);
+  const health = checkBinaryHealth(binaries);
+  if (health.missing.includes('ffmpeg')) throw new Error('Missing ffmpeg binary. Run `flucto setup` or pass --ffmpeg/--bin-dir.');
+  if (sourceUrl && health.missing.includes('yt-dlp')) throw new Error('Missing yt-dlp binary required to download the video URL. Run `flucto setup` or pass --yt-dlp/--bin-dir.');
+  if (!fs.existsSync(resolveFfprobePath(binaries.ffmpegPath))) {
+    throw new Error(`ffprobe not found next to ffmpeg. ${ffprobeSetupGuidance}`);
+  }
 
-    const deps = { ffmpegPath: binaries.ffmpegPath, onProgress: (progress: AnalysisProgress) => writeAnalysisProgress(options, progress) };
-    const sceneThreshold = options.sceneThreshold;
-    const jobDir = sourceUrl
-      ? createMultiJobOutputDir(analysisOutputBaseDir(options), 'craft', new URL(sourceUrl).hostname)
-      : null;
-    if (sourceUrl && jobDir) {
+  const jobDir = sourceUrl
+    ? settings.fixedJobDir ?? createMultiJobOutputDir(analysisOutputBaseDir(options), 'craft', new URL(sourceUrl).hostname)
+    : null;
+  if (sourceUrl && jobDir) {
+    const reused = settings.fixedJobDir && !options.force ? reusablePreparedDownload(jobDir, sourceUrl) : null;
+    if (reused) {
+      videoPath = reused;
+    } else {
       const downloaded = await runMediaDownload({
         url: sourceUrl,
         format: 'mp4',
@@ -880,6 +913,16 @@ const runAnalyze = async (options: CliOptions): Promise<number> => {
       if (!downloaded.success || !downloaded.filePath) throw new Error(`Video download failed: ${downloaded.message}`);
       videoPath = downloaded.filePath;
     }
+  }
+  return { videoPath, ...(sourceUrl ? { sourceUrl } : {}), jobDir };
+};
+
+const runAnalyze = async (options: CliOptions): Promise<number> => {
+  try {
+    const { videoPath, sourceUrl, jobDir } = await resolveAnalyzeSource(options);
+    const binaries = resolveBinaries(options);
+    const deps = { ffmpegPath: binaries.ffmpegPath, onProgress: (progress: AnalysisProgress) => writeAnalysisProgress(options, progress) };
+    const sceneThreshold = options.sceneThreshold;
 
     if (options.dryRun) {
       const estimate = await estimateAnalysisCost({ videoPath, sceneThreshold }, deps);
@@ -945,6 +988,130 @@ const runAnalyze = async (options: CliOptions): Promise<number> => {
       writeError(`analyze failed: ${message}`);
     }
     return 5;
+  }
+};
+
+const reportAnalyzeFailure = (options: CliOptions, label: string, error: unknown): number => {
+  const message = error instanceof Error ? error.message : String(error);
+  if (options.json) {
+    writeJson({ success: false, error: message, exit_code: 5 });
+  } else {
+    writeError(`${label} failed: ${message}`);
+  }
+  return 5;
+};
+
+/** merge/status operate on an existing prepared job dir. */
+const requirePreparedDir = (options: CliOptions): string => {
+  const dir = path.resolve(options.positional[1]);
+  if (!fs.existsSync(path.join(dir, PREPARE_STATE_FILE))) {
+    throw new Error(`${dir} has no ${PREPARE_STATE_FILE}; run \`flucto analyze prepare <video> -o ${dir}\` first.`);
+  }
+  return dir;
+};
+
+const runAnalyzePrepare = async (options: CliOptions): Promise<number> => {
+  try {
+    const target = options.positional[1].trim();
+    const explicitDir = options.outputDirExplicit && options.outputDir ? path.resolve(options.outputDir) : undefined;
+    const source = await resolveAnalyzeSource(options, { target, ...(explicitDir ? { fixedJobDir: explicitDir } : {}) });
+    const outputDir = source.jobDir
+      ?? explicitDir
+      ?? createMultiJobOutputDir(
+        analysisOutputBaseDir(options),
+        'craft',
+        source.sourceUrl ? new URL(source.sourceUrl).hostname : path.parse(source.videoPath).name,
+      );
+    fs.mkdirSync(outputDir, { recursive: true });
+    const binaries = resolveBinaries(options);
+    const result = await prepareAgentLabeling({
+      videoPath: source.videoPath,
+      ...(source.sourceUrl ? { sourceUrl: source.sourceUrl } : {}),
+      outputDir,
+      sceneThreshold: options.sceneThreshold,
+      batchSize: options.batchSize,
+      detail: options.detail ?? null,
+      subsPath: options.subs ?? null,
+      subLang: options.subLang ?? null,
+      force: options.force,
+    }, {
+      ffmpegPath: binaries.ffmpegPath,
+      ...(binaries.ytDlpPath ? { ytDlpPath: binaries.ytDlpPath } : {}),
+      onProgress: (progress) => writeAnalysisProgress(options, progress),
+    });
+    if (options.json) {
+      writeJson({
+        success: true,
+        dir: result.dir,
+        requestPath: result.requestPath,
+        shotCount: result.shotCount,
+        batchCount: result.batchCount,
+        sheetCount: result.sheetCount,
+        dialogueCues: result.dialogueCues,
+        warnings: result.warnings,
+      });
+    } else {
+      banner('analyze  ·  prepare', readPackageVersion());
+      kv('shots', String(result.shotCount));
+      kv('label batches', String(result.batchCount));
+      kv('contact sheets', String(result.sheetCount));
+      kv('dialogue cues', String(result.dialogueCues));
+      for (const warning of result.warnings) info(warning);
+      ok(`job dir: ${result.dir}`);
+      ok(`labeling request: ${result.requestPath}`);
+      info(`Next: label each batch from ${result.requestPath}, write labels/<batchId>.json, then run \`flucto analyze merge ${result.dir}\`.`);
+    }
+    return 0;
+  } catch (error: unknown) {
+    return reportAnalyzeFailure(options, 'analyze prepare', error);
+  }
+};
+
+const runAnalyzeMerge = async (options: CliOptions): Promise<number> => {
+  try {
+    const dir = requirePreparedDir(options);
+    const result = await mergeAgentLabels(dir, {
+      craftDir: options.craftDir ? path.resolve(options.craftDir) : null,
+      keepFrames: options.keepFrames,
+      exports: options.exports,
+    }, { onProgress: (progress) => writeAnalysisProgress(options, progress) });
+    if (options.json) {
+      writeJson(result);
+    } else {
+      banner('analyze  ·  merge', readPackageVersion());
+      kv('shots', String(result.shotCount));
+      kv('labeled / signal-only', `${result.labeledShots} / ${result.signalOnlyShots}`);
+      for (const message of result.labelErrors) writeError(message);
+      for (const message of result.labelWarnings) info(message);
+      if (result.analysisJsonPath) ok(`structured report: ${result.analysisJsonPath}`);
+      for (const timelinePath of result.timelinePaths) ok(`timeline: ${timelinePath}`);
+      const timelineMd = result.timelinePaths.find((timelinePath) => path.basename(timelinePath) === 'timeline.md');
+      if (timelineMd) writeHuman(`\n${c.bold('Timeline:')} ${timelineMd}`);
+    }
+    return 0;
+  } catch (error: unknown) {
+    return reportAnalyzeFailure(options, 'analyze merge', error);
+  }
+};
+
+const runAnalyzeStatus = async (options: CliOptions): Promise<number> => {
+  try {
+    const dir = requirePreparedDir(options);
+    const status = labelingStatus(dir);
+    if (options.json) {
+      writeJson({ success: true, dir, ...status });
+    } else {
+      banner('analyze  ·  status', readPackageVersion());
+      writeHuman(`labeled ${status.labeledShots}/${status.shotCount} shots`);
+      if (status.pendingBatches.length > 0) writeHuman(`pending batches: ${status.pendingBatches.join(', ')}`);
+      for (const invalid of status.invalidBatches) {
+        writeError(`invalid batch ${invalid.batchId}:`);
+        for (const message of invalid.errors) writeHuman(`  - ${message}`);
+      }
+    }
+    return 0;
+  } catch (error: unknown) {
+    return reportAnalyzeFailure(options, 'analyze status', error);
   }
 };
 
@@ -1014,6 +1181,9 @@ const dispatch = async (options: CliOptions): Promise<number> => {
     case 'craft':
       return runCraftBuild(options);
     case 'analyze':
+      if (options.analyzeSubcommand === 'prepare') return runAnalyzePrepare(options);
+      if (options.analyzeSubcommand === 'merge') return runAnalyzeMerge(options);
+      if (options.analyzeSubcommand === 'status') return runAnalyzeStatus(options);
       return runAnalyze(options);
     case 'download':
       return runDownload(options);

@@ -25,6 +25,12 @@ ${c.bold('Usage')}
   flucto analyze [<videoPath|supported-HTTPS-URL>|--history N] --craft DIR [-o DIR] [--dry-run] [--allow-download] [--allow-vision-api] [--json]
       ${c.dim('(shot/craft analysis; writes CSV set + evidence-linked analysis.json and manifest.json)')}
       ${c.dim('(URL downloads require --allow-download; --history indexes recent successful mp4s; --dry-run estimates cost)')}
+  flucto analyze prepare <videoPath|supported-HTTPS-URL> [-o DIR] [--allow-download] [--subs FILE|--sub-lang LANG] [--detail A-B] [--batch-size N] [--force] [--json]
+      ${c.dim('(measures shots/timecodes/motion and renders timecoded contact sheets for the calling agent to label; -o is the job dir itself, re-run to resume)')}
+  flucto analyze merge <dir> [--craft DIR] [--keep-frames] [--export action-shots,prompt-blocks] [--json]
+      ${c.dim('(merges labels/<batchId>.json into analysis.json + timeline.md; frames/ is deleted unless --keep-frames)')}
+  flucto analyze status <dir> [--json]
+      ${c.dim('(labeled X/Y shots, pending batches, invalid batches)')}
   flucto formats <url> [--json]
   flucto languages <url> [--json]
   flucto doctor [--x-cookies PATH] [--json]
@@ -98,6 +104,12 @@ ${c.bold('Global options')}
   --scene-threshold N   ffmpeg scene-detect threshold 0..1 (default 0.3)
   --max-frames-per-shot N  Frames sampled per shot for vision labeling (default 3, max 10)
   --max-api-calls N     Vision API call budget for the run (default 400)
+  --subs FILE           analyze prepare: caption file (VTT/SRT) supplying dialogue cues
+  --sub-lang LANG       analyze prepare: caption language to fetch for URL input
+  --detail A-B          analyze prepare: uniform 4 fps detail sheets for seconds A to B
+  --batch-size N        analyze prepare: shots per label batch (1-50, default 10)
+  --keep-frames         analyze merge: keep frames/ after a successful merge
+  --export LIST         analyze merge: action-shots and/or prompt-blocks (repeatable or comma list)
 
 ${c.dim('Tip: set NO_COLOR=1 to disable ANSI colors.')}
 `;

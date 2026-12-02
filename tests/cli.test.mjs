@@ -541,3 +541,49 @@ test('npm-mode update refuses to report success while the npm registry lags the 
   assert.match(result.next, /update download/);
   assert.ok(!calls.some((c) => c.startsWith('install')), 'must not reinstall the same stale version');
 });
+
+test('CLI analyze prepare/merge/status parse subcommands, flags and usage errors', () => {
+  const prepare = parseCliArgs(['analyze', 'prepare', './ref.mp4', '--subs', 'a.vtt', '--sub-lang', 'ko', '--detail', '12.5-20', '--batch-size', '5', '-o', '/tmp/job']);
+  assert.equal(prepare.analyzeSubcommand, 'prepare');
+  assert.equal(prepare.craftDir, undefined);
+  assert.equal(prepare.subs, 'a.vtt');
+  assert.equal(prepare.subLang, 'ko');
+  assert.deepEqual(prepare.detail, { startS: 12.5, endS: 20 });
+  assert.equal(prepare.batchSize, 5);
+  assert.equal(prepare.outputDirExplicit, true);
+
+  const merge = parseCliArgs(['analyze', 'merge', '/tmp/job', '--keep-frames', '--export', 'action-shots', '--export', 'prompt-blocks,action-shots']);
+  assert.equal(merge.analyzeSubcommand, 'merge');
+  assert.equal(merge.keepFrames, true);
+  assert.deepEqual(merge.exports, ['action-shots', 'prompt-blocks']);
+  const status = parseCliArgs(['analyze', 'status', '/tmp/job']);
+  assert.equal(status.analyzeSubcommand, 'status');
+  assert.equal(status.batchSize, 10);
+  assert.equal(status.keepFrames, false);
+  assert.deepEqual(status.exports, []);
+
+  assert.throws(() => parseCliArgs(['analyze', 'prepare']), CliUsageError);
+  assert.throws(() => parseCliArgs(['analyze', 'merge']), CliUsageError);
+  assert.throws(() => parseCliArgs(['analyze', 'prepare', 'https://www.youtube.com/watch?v=abc']), /--allow-download/);
+  assert.equal(parseCliArgs(['analyze', 'prepare', 'https://www.youtube.com/watch?v=abc', '--allow-download']).allowDownload, true);
+  assert.throws(() => parseCliArgs(['analyze', 'prepare', 'a.mp4', '--detail', '5-2']), /--detail/);
+  assert.throws(() => parseCliArgs(['analyze', 'prepare', 'a.mp4', '--detail', 'abc']), /--detail/);
+  assert.throws(() => parseCliArgs(['analyze', 'prepare', 'a.mp4', '--batch-size', '0']), /--batch-size/);
+  assert.throws(() => parseCliArgs(['analyze', 'prepare', 'a.mp4', '--batch-size', '51']), /--batch-size/);
+  assert.throws(() => parseCliArgs(['analyze', 'merge', 'dir', '--export', 'bogus']), /--export/);
+  assert.throws(() => parseCliArgs(['analyze', './x.mp4']), /--craft/);
+});
+
+test('CLI analyze merge and status exit 5 naming prepare-state.json when the dir is not prepared', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const cli = path.resolve('dist-electron/cli/index.js');
+  const dir = makeTempDir();
+  for (const subcommand of ['merge', 'status']) {
+    const run = spawnSync(process.execPath, ['--import', './tests/electron-stub-loader.mjs', cli, 'analyze', subcommand, dir], { encoding: 'utf8' });
+    assert.equal(run.status, 5, run.stderr);
+    assert.match(run.stderr, /prepare-state\.json/);
+  }
+  const json = spawnSync(process.execPath, ['--import', './tests/electron-stub-loader.mjs', cli, 'analyze', 'status', dir, '--json'], { encoding: 'utf8' });
+  assert.equal(json.status, 5);
+  assert.match(JSON.parse(json.stdout).error, /prepare-state\.json/);
+});
