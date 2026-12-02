@@ -12,6 +12,7 @@ import {
   buildAudioRmsArgs,
   buildKeyframeArgs,
   buildLumaArgs,
+  buildMotionProfileArgs,
   buildProbeArgs,
   buildSceneDetectArgs,
   buildSilenceArgs,
@@ -185,6 +186,18 @@ export const readSceneRows = (ffmpegPath: string, videoPath: string, threshold: 
   return runText(file, args).then((result) => {
     ensureBinaryOk({ ...result, command: 'ffmpeg scene pass' });
     return parseMetadataPrint(result.stdout).filter((row) => row.metrics['lavfi.scene_score'] !== undefined);
+  });
+};
+
+/** 4 fps motion rows; frames without a scene_score metric (first frame) count as 0. */
+export const readMotionProfile = (ffmpegPath: string, videoPath: string): Promise<MetadataRow[]> => {
+  const [file, ...args] = buildMotionProfileArgs({ ffmpegPath, videoPath });
+  return runText(file, args).then((result) => {
+    ensureBinaryOk({ ...result, command: 'ffmpeg motion profile pass' });
+    return parseMetadataPrint(result.stdout).map((row) => ({
+      ...row,
+      metrics: { ...row.metrics, 'lavfi.scene_score': row.metrics['lavfi.scene_score'] ?? 0 },
+    }));
   });
 };
 

@@ -64,6 +64,31 @@ export const buildSceneDetectArgs = ({ ffmpegPath, videoPath, threshold }: Scene
   ];
 };
 
+export interface MotionProfileInput {
+  ffmpegPath: string;
+  videoPath: string;
+}
+
+/**
+ * 4 fps motion profile: select 'gte(scene,0)' passes every sampled frame so
+ * metadata=print emits a lavfi.scene_score row for each one. Output stays on
+ * stdout/null (no disk frames).
+ */
+export const buildMotionProfileArgs = ({ ffmpegPath, videoPath }: MotionProfileInput): string[] => {
+  return [
+    ffmpegPath,
+    '-hide_banner',
+    '-nostats',
+    '-loglevel', 'info',
+    '-i', videoPath,
+    '-filter_complex',
+    `fps=4,${SIGNAL_SCALE},select='gte(scene,0)',metadata=print:file=-`,
+    '-an',
+    '-f', 'null',
+    '-',
+  ];
+};
+
 export interface LumaPassInput {
   ffmpegPath: string;
   videoPath: string;

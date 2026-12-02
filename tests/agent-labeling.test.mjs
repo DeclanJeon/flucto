@@ -1,5 +1,12 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
+import { buildMotionProfileArgs, containsDiskFrameOutput } from '../dist-electron/main/analysis/avCommands.js';
+import { framesBudgetFor, selectMotionFrameTimes, uniformFrameTimes } from '../dist-electron/main/analysis/framePlan.js';
+import { readMotionProfile } from '../dist-electron/main/analysis/ffmpegSignals.js';
 import { validateAgentLabelBatch } from '../dist-electron/main/analysis/agentLabelValidation.js';
 
 const baseBatch = () => ({ batchId: 'B001', labeledBy: { agent: 'pi', model: 'm' }, shots: [{ shotId: 'S001' }] });
@@ -53,4 +60,76 @@ test('validateAgentLabelBatch rejects extra top-level fields and non-numeric bea
 test('validateAgentLabelBatch rejects non-object input', () => {
   assert.equal(validateAgentLabelBatch(null).ok, false);
   assert.equal(validateAgentLabelBatch([]).ok, false);
+});
+
+const minGap = (times) => times.slice(1).reduce((min, t, i) => Math.min(min, t - times[i]), Infinity);
+const near = (times, target) => times.some((t) => Math.abs(t - target) <= 0.001);
+
+test('framesBudgetFor follows the per-shot frame budget', () => {
+  assert.equal(framesBudgetFor(0.3), 1);
+  assert.equal(framesBudgetFor(1), 4);
+  assert.equal(framesBudgetFor(1.6), 5);
+  assert.equal(framesBudgetFor(2.5), 7);
+  assert.equal(framesBudgetFor(10), 8);
+});
+
+test('selectMotionFrameTimes picks first, last and the motion peak', () => {
+  const rows = [10.25, 10.5, 10.75, 11, 11.25, 11.5, 11.75, 12, 12.25, 12.5, 12.75].map((ptsS) => ({
+    frameIndex: 0, ptsS, metrics: { 'lavfi.scene_score': ptsS === 11.5 ? 0.9 : 0.01 },
+  }));
+  const times = selectMotionFrameTimes({ startS: 10, endS: 13 }, rows);
+  assert.equal(times.length, framesBudgetFor(3));
+  assert.deepEqual([...times].sort((a, b) => a - b), times);
+  assert.ok(near(times, 10.05), times.join(','));
+  assert.ok(near(times, 12.95), times.join(','));
+  assert.ok(near(times, 11.5), times.join(','));
+  assert.ok(minGap(times) >= 0.25 - 1e-9, times.join(','));
+});
+
+test('selectMotionFrameTimes returns the midpoint for very short shots', () => {
+  assert.deepEqual(selectMotionFrameTimes({ startS: 10, endS: 10.3 }, []), [10.15]);
+});
+
+test('selectMotionFrameTimes falls back to uniform fill without motion rows', () => {
+  const times = selectMotionFrameTimes({ startS: 10, endS: 13 }, []);
+  assert.equal(times.length, framesBudgetFor(3));
+  assert.ok(near(times, 10.05));
+  assert.ok(near(times, 12.95));
+  assert.ok(minGap(times) >= 0.25 - 1e-9, times.join(','));
+});
+
+test('uniformFrameTimes samples at the requested rate inside the window', () => {
+  const times = uniformFrameTimes(10, 11, 4);
+  assert.ok(times.length >= 4);
+  assert.ok(times.every((t) => t >= 10 && t <= 11));
+  assert.ok(Math.abs(minGap(times) - 0.25) < 1e-6);
+});
+
+test('buildMotionProfileArgs samples at 4 fps without disk frame output', () => {
+  const args = buildMotionProfileArgs({ ffmpegPath: 'ffmpeg', videoPath: '/tmp/in.mp4' });
+  assert.ok(args.join(' ').includes('fps=4'));
+  assert.equal(containsDiskFrameOutput(args), false);
+});
+
+test('readMotionProfile emits a row for every 4 fps sample with a real ffmpeg', {
+  skip: process.env.FLUCTO_TEST_FFMPEG?.trim() ? false : 'FLUCTO_TEST_FFMPEG not set',
+}, async () => {
+  const ffmpegPath = process.env.FLUCTO_TEST_FFMPEG.trim();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-motion-'));
+  try {
+    const videoPath = path.join(dir, 'in.mp4');
+    execFileSync(ffmpegPath, [
+      '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc=size=320x240:rate=25:duration=3',
+      '-pix_fmt', 'yuv420p', '-y', videoPath,
+    ]);
+    const rows = await readMotionProfile(ffmpegPath, videoPath);
+    assert.equal(rows.length, 12);
+    assert.ok(Math.abs(rows[0].ptsS) < 0.01);
+    for (let i = 1; i < rows.length; i += 1) {
+      assert.ok(Math.abs(rows[i].ptsS - rows[i - 1].ptsS - 0.25) < 0.01, `row ${i}: ${rows[i].ptsS}`);
+    }
+    assert.ok(rows.every((row) => Number.isFinite(row.metrics['lavfi.scene_score'])));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
