@@ -11,7 +11,7 @@ const cli = path.join(root, 'dist-electron/cli/index.js');
 const hook = path.join(root, 'scripts/install-agent-skills.mjs');
 const name = 'flucto-media-research';
 const source = path.join(root, 'skills', name);
-const skillFiles = ['SKILL.md', 'references/commands.md', 'references/install.md'];
+const skillFiles = ['SKILL.md', 'references/commands.md', 'references/install.md', 'references/shot-analysis.md'];
 const sandbox = (t) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-research-skill-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));

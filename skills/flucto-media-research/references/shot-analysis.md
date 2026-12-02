@@ -1,0 +1,85 @@
+# 컷·씬 타임라인 분석 (agent-vision)
+
+Flucto는 컷 경계·타임코드·카메라 움직임 측정값·타임코드가 박힌 컨택트 시트를 만들고, **라벨은 지금 이 대화의 에이전트(당신)가 시트를 직접 보고** 쓴다. Flucto는 라벨을 병합해 `analysis.json`과 타임라인 파일을 만든다. 외부 비전 API나 Codex는 쓰지 않는다.
+
+## 사용 시점
+
+- “이 레퍼런스 영상의 컷·씬 분석해줘”, “타임라인 뽑아줘”, “연출을 컷 단위로 분석해줘”처럼 영상의 컷별 연출·카메라·비트·대사 타임라인을 요청할 때.
+- 입력은 로컬 영상 파일 또는 지원 URL. URL은 사용자가 다운로드를 요청했거나 허용한 경우에만 `--allow-download`를 붙인다.
+- 영상 내용 요약만 필요하면 `flucto md`(자막 Markdown)를 쓴다. 이 절차는 이미지 열람이 필요하다.
+
+## 시작 전 확인
+
+1. `flucto --help`에 `analyze prepare|status|merge`가 있는지 확인한다. 없으면 만들어 쓰지 말고 CLI 버전이 낮다고 보고한다.
+2. **당신의 모델이 이미지를 읽을 수 없으면 즉시 중단**하고 “비전 불가”와 사유를 보고한다. 신호값만 보고 라벨을 추측해 채우지 않는다.
+3. 시트 이미지는 다른 서비스·API·원격 도구로 보내지 않는다. 이미지 읽기 도구(예: Pi `read`)로 로컬에서만 연다.
+4. 카메라 움직임 측정(`cameraMotionMeasured`)은 `vidstabdetect`가 있는 ffmpeg가 필요하다. 번들 ffmpeg에는 없을 수 있으며 `FLUCTO_VIDSTAB_FFMPEG` 또는 PATH의 ffmpeg를 쓴다. 없으면 측정값이 비고 컷·시트·라벨은 계속 동작한다. 측정값이 없는 이유를 보고서에 적는다.
+
+## 절차
+
+### 1. prepare
+
+```bash
+flucto analyze prepare ./reference.mp4 -o ./job --json
+flucto analyze prepare ./reference.mp4 -o ./job --subs ./reference.ko.vtt --json   # 자막 파일이 있을 때
+flucto analyze prepare 'https://…' --allow-download --sub-lang ko -o ./job --json   # URL (다운로드 허용 시)
+```
+
+- `-o`는 작업 폴더 자체다. 같은 영상으로 같은 폴더에 다시 실행하면 기존 준비 상태를 재사용하며, 다른 영상이거나 상태 파일이 손상돼 다시 만들어야 할 때만 `--force`.
+- 특정 구간을 촘촘히 보려면 `--detail 12.0-20.0`(초, 4fps 균등 시트). 배치 크기는 기본 10컷(`--batch-size 1-50`).
+- JSON의 `shotCount`, `batchCount`, `sheetCount`, `warnings`를 확인한다. 컷이 300개를 넘으면 경고가 나오며, 사용자에게 구간을 좁힐지 확인한다.
+
+### 2. 요청서 읽기
+
+`<job>/labeling-request.json`을 읽는다.
+
+- `instructions`: 라벨링 규칙(이 문서와 같은 내용). 요청서의 지시를 따른다.
+- `schemaPath`: 라벨 JSON 스키마. `labelsDir`: 라벨 파일을 쓸 폴더.
+- `batches[]`: `batchId`와 `shotIds`. `shots[]`: `startS/endS`, `sheets[].path`(시트 이미지), `dialogue`(자막 큐, 참고용), `cameraMotionMeasured`(측정 힌트).
+- 값 어휘: `segment`는 `action|release|setpiece|dialogue|establishing|other`, `beats[].role`은 `anticipation|launch|contact|reaction|trace|release|other`. `shotSize`, `angle`, `cameraMotion` 등은 짧은 영문 코드(`wide`, `close-up`, `eye-level`, `static`, `pan-right`, `zoom-in` 등)를, 자유 서술(`event`, `directionNotes`, `summary` 등)은 한국어를 쓴다.
+
+### 3. 배치별 라벨링 (한 번에 한 배치)
+
+각 배치에 대해:
+
+1. 그 배치 `shotIds`의 `sheets[].path` 이미지를 **하나씩 실제로 연다**. 타일마다 박힌 절대 타임코드와 `(+상대초)`를 읽는다.
+2. `labels/<batchId>.json`을 스키마대로 쓴다(`batchId`, `labeledBy{agent,model}`, `shots[]`). 가능한 한 다음 규칙을 지킨다.
+   - `beats[].t`는 시트 타일의 **절대 초**(영상 시작 기준). 컷 구간 밖의 `t`는 merge에서 버려진다.
+   - 시트에서 확인할 수 없는 항목은 추측하지 말고 `null`로 두고 `unseen[]`에 무엇을 못 봤는지 적는다.
+   - 인물은 `ref`를 “남성1”, “빨간 옷”처럼 화면 지시어로만 적는다. **실존 인물의 이름을 특정하지 않는다.**
+   - `cameraMotionMeasured`는 화면 전체 이미지 이동 추정이다. 큰 피사체의 움직임과 구분되지 않으므로 시트를 본 판단의 힌트로만 쓴다. 부호: pan>0 카메라 우측 팬, tilt>0 아래로 틸트, zoom>0 줌인.
+   - `dialogue`는 표정·연출·비트 판단용 참고 자료다. 라벨·보고·창작 결과물에 대사 원문을 그대로 복제하지 않는다.
+3. 파일을 쓴 뒤 바로 상태를 확인한다.
+
+```bash
+flucto analyze status ./job --json
+```
+
+`labeledShots`, `pendingBatches`, `invalidBatches`를 본다. `invalidBatches`가 있으면 그 배치 파일을 고쳐 다시 쓰고 `status`를 다시 실행한다. 다음 배치로 넘어가기 전에 이 확인을 거친다. 모든 배치를 한꺼번에 쓰고 마지막에 한 번만 확인하지 않는다.
+
+**이어하기:** 대화가 끊기거나 새 세션이면 `status`를 실행하고 `pendingBatches`에 남은 배치만 처리한다. 이미 유효한 배치를 다시 쓰지 않는다.
+
+### 4. 씬 묶음 (마지막 배치)
+
+모든 컷을 본 뒤 **마지막 배치 파일에만** `scenes[]`(`sceneId`, `shotIds[]`, `location`, `summary`, `rationale`)를 쓴다. `sceneId`는 `SC001`처럼 영숫자·`._:-`로 이루어진 id를 쓴다. 한 컷은 한 씬에만 넣는다. 근거가 약하면 씬 묶음을 생략한다.
+
+### 5. merge
+
+```bash
+flucto analyze merge ./job --export action-shots,prompt-blocks --json
+```
+
+- `--craft <taxonomy dir>`가 있으면 기법 매칭을 하고, 없으면 건너뛴다.
+- 성공하면 작업 폴더의 `frames/`는 삭제된다. 시트를 남기려면 `--keep-frames`.
+- 산출물: `analysis.json`(정본), `timeline.csv`, `beats.csv`, `dialogue.csv`, `timeline.md`, `--export`에 따라 `action_shots.csv`, `prompt_blocks.md`(초안).
+
+## 근거 수준과 한계
+
+- 에이전트 라벨 = **추정(INFERRED)**, 자막 큐 = 출처 확인(SOURCE_CONFIRMED), ffmpeg 측정(컷 경계·카메라 움직임 등) = 관측(OBSERVED). 라벨을 측정값처럼 표현하지 않는다.
+- 카메라 움직임 측정은 추정치다. 팬과 큰 피사체 이동을 구분하지 못한다.
+- `action_shots.csv`/`prompt_blocks.md`는 초안이다. 자동으로 판정하지 못한 열은 `UNKNOWN`이며 검수가 필요하다.
+- 자동 생성 자막은 오인식이 있을 수 있다. 대사는 참고용이며 복제하지 않는다.
+
+## 보고
+
+merge JSON의 `labelErrors`와 `labelWarnings`를 **그대로 정직하게** 보고한다(거부된 배치·컷·비트, 덮어쓴 라벨). 비어 있지 않은데 “문제 없음”이라고 하지 않는다. 최종 보고에는 `timeline.md`의 경로(그리고 만든 다른 파일 경로), 컷 수와 라벨링된 컷 수, `rowsIncomplete`/`signalOnlyShots`, 자막 사용 여부, 카메라 움직임 측정 가능 여부, 못 본 항목(`unseen`)의 요약을 포함한다. 파일을 채팅으로 전달할 때는 호스트의 첨부 기능을 쓰고, 로컬 경로만 적고 전달했다고 하지 않는다.

@@ -27,6 +27,7 @@
 - 🎵 **Format Choice**: Save video (MP4), audio extraction (MP3), or Markdown transcript output
 - **Typed core:** Desktop and CLI share TypeScript media services.
 - **Reference-video craft analysis (experimental):** Break a reference video into shot/scene observations, optionally use your authenticated Codex CLI account for consented frame labeling, and export evidence-linked JSON/CSV reports. This creates a reviewable production-planning aid; it does not generate video or establish the original creator's intent.
+- **Agent-vision shot timeline (experimental):** `flucto analyze prepare|status|merge` measures shots, timecodes and camera motion and renders timecoded contact sheets; your own AI agent labels them with its vision model, and Flucto merges the labels into `analysis.json`, `timeline.md` and CSV exports (no frames are sent by Flucto). See [the guide](docs/cinematic-craft-analysis-user-guide.md#agent-vision-mode-prepare--label--merge).
 
 <p align="center">
   <img src="assets/demo/features/03-search-and-queue.gif" width="100%" alt="Actual Flucto 1.18 search, source attribution and reference queue demo" />

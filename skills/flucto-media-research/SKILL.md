@@ -1,6 +1,6 @@
 ---
 name: flucto-media-research
-description: Find public YouTube and SNS video references with Flucto CLI, then download selected media or save caption-based Markdown when requested. Use for 유튜브/SNS 자료 찾아줘, 영상 다운로드, 자막·내용을 md로 저장, or a supplied media URL. Handles missing-CLI installation via the official Flucto repository. Not a private-post/comment crawler, publisher, or silent speech-to-text service.
+description: Find public YouTube and SNS video references with Flucto CLI, then download selected media or save caption-based Markdown when requested. Use for 유튜브/SNS 자료 찾아줘, 영상 다운로드, 자막·내용을 md로 저장, 컷·씬 분석/타임라인/레퍼런스 영상 연출 분석, or a supplied media URL. Handles missing-CLI installation via the official Flucto repository. Not a private-post/comment crawler, publisher, or silent speech-to-text service.
 ---
 
 # Flucto 자료 검색·다운로드·Markdown
@@ -16,6 +16,7 @@ description: Find public YouTube and SNS video references with Flucto CLI, then 
 | “위 결과 중 이 두 영상을 내려받아줘” | 지정한 실제 URL만 MP4/MP3 다운로드 |
 | “이 영상 내용을 md로 저장해줘” | 제공되는 자막을 `flucto md`로 저장. 자막 없으면 불가 사유와 대안 보고 |
 | “이 채널의 최근 영상 10개를 md로” | 명시적 수량 상한으로 `channel to-md`. 전체 채널 무제한 수집 없음 |
+| “이 레퍼런스 영상 컷·씬 분석/타임라인 뽑아줘” | [컷·씬 타임라인 분석](references/shot-analysis.md): `analyze prepare` → 시트를 직접 보고 라벨 → `merge`. 이미지를 못 읽는 모델이면 중단 |
 
 검색만 요청했으면 다운로드·자막 추출로 확대하지 않는다. 다운로드/변환 요청이 명확하면 같은 요청을 재승인받느라 멈추지 않되, 선택할 URL이 모호하거나 권한·로그인·비용이 달라지는 경우만 확인한다.
 
@@ -23,7 +24,7 @@ description: Find public YouTube and SNS video references with Flucto CLI, then 
 
 1. PATH의 `flucto --version`, `flucto --help`를 확인한다. 현재 도움말에 필요한 `search`, `download`, `md` 명령/옵션이 있는지 확인한다. 기존 설치를 임의 업데이트하지 않는다.
 2. CLI가 없고 이 작업에 설치 권한이 주어졌으면 [공식 설치 절차](references/install.md)를 수행한다. 설치 권한이 없거나 호스트가 설치를 제한하면 구체적 이유를 보고하고 설치 승인을 요청한다. 이 스킬 등록 자체는 무관한 패키지·브라우저·계정 설치 승인이 아니다.
-3. 실제 명령·출력 계약은 [CLI 작업 안내](references/commands.md)를 읽는다. 버전별 도움말이 다른 경우 확인한 기능만 사용한다. 없는 옵션·도구·API를 만들지 않는다.
+3. 실제 명령·출력 계약은 [CLI 작업 안내](references/commands.md)를 읽는다. 컷·씬 분석 요청이면 [컷·씬 타임라인 분석](references/shot-analysis.md)을 읽는다. 버전별 도움말이 다른 경우 확인한 기능만 사용한다. 없는 옵션·도구·API를 만들지 않는다.
 
 ## 검색 → 선택 → 요청한 저장
 

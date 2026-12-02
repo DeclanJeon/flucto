@@ -41,6 +41,39 @@ FLUCTO_VISION_PROVIDER=codex-cli FLUCTO_VISION_MODEL=gpt-6-luna \
 
 The example model may not be available on every account. `--allow-vision-api` still requires explicit consent to send sampled frames.
 
+## Agent-vision mode (prepare → label → merge)
+
+In this mode Flucto does not call any vision model. It measures shots, timecodes and camera motion, renders timecoded contact sheets, and **your own AI agent (for example one using the `flucto-media-research` skill) opens the sheets with its image-reading tool and writes the labels**. Flucto then merges labels, beats and caption dialogue into `analysis.json` and timeline exports. Flucto never sends the sheets anywhere; whether the agent's model provider sees them is governed by that agent. A model that cannot read images cannot be used for this mode.
+
+```sh
+# 1. Measure and render sheets. -o is the job directory itself; re-running the same command resumes.
+flucto analyze prepare ./reference.mp4 -o ./job --subs ./reference.ko.vtt --json
+flucto analyze prepare 'https://www.youtube.com/watch?v=VIDEO_ID' --allow-download --sub-lang ko -o ./job --json
+
+# 2. The agent reads ./job/labeling-request.json, opens each shot's sheets[].path, and writes
+#    ./job/labels/<batchId>.json (one file per batch, per schemas/agent-labels.v1.schema.json).
+flucto analyze status ./job --json   # labeled X/Y shots, pending and invalid batches
+
+# 3. Merge and optionally export.
+flucto analyze merge ./job --export action-shots,prompt-blocks --json
+```
+
+Options: `--subs FILE` (VTT/SRT) or `--sub-lang LANG` (URL captions) supply dialogue cues; `--detail A-B` adds uniform 4 fps sheets for seconds A to B; `--batch-size N` sets shots per batch (1–50, default 10); `--force` regenerates a job directory prepared from another source or with a damaged state file; `merge --craft DIR` adds taxonomy technique matching; `merge --keep-frames` keeps the sheets.
+
+Outputs:
+
+- `prepare`: `labeling-request.json` (instructions, `schemaPath`, `labelsDir`, `batches`, and per shot the time range, `sheets[].path`, `dialogue`, `cameraMotionMeasured`), `prepare-state.json`, and `frames/` (contact sheets).
+- The agent writes `labels/<batchId>.json`.
+- `merge`: `analysis.json` (canonical), `timeline.csv`, `beats.csv`, `dialogue.csv`, `timeline.md`, plus the existing `scenes.csv`/`shots.csv`/`manifest.json` set. `--export action-shots` adds `action_shots.csv` (video-skills DES-12 columns) and `--export prompt-blocks` adds `prompt_blocks.md` (drafts of at most 3 s: camera, one or two event verbs, result state). Columns that cannot be judged are `UNKNOWN`; review them before use. The merge JSON reports `labelErrors` (rejected batches/shots/beats) and `labelWarnings` (for example a later batch overriding an earlier label); a merge can succeed with non-empty errors.
+
+Evidence levels in `analysis.json`: agent labels are `INFERRED` (the agent's reading of sampled frames, not a verified fact), caption dialogue is `SOURCE_CONFIRMED` (evidence kind `caption`; automatic captions are marked), and ffmpeg measurements such as shot boundaries and camera motion are `OBSERVED`. Missing data stays `UNKNOWN`.
+
+`frames/` lifecycle: sheets are written by `prepare` and deleted after a successful `merge` unless `--keep-frames`. Do not delete `frames/` before the labels are written; resume a job by running `status` and labeling only the pending batches.
+
+Camera-motion measurement uses ffmpeg `vidstabdetect`. The bundled FFmpeg lacks it; Flucto uses `FLUCTO_VIDSTAB_FFMPEG` or an ffmpeg on `PATH` that lists the filter. Without one, `cameraMotionMeasured` is empty and everything else still works. The measurement is the whole image's motion, so a pan and a large subject crossing the frame look alike.
+
+Limits: label quality depends on the agent's model and is not benchmarked; sheets show a handful of sampled frames per shot, so fast events can be missed (use `--detail`). Prompt blocks are drafts. Dialogue is reference material, not text to copy. Prepare warns when a video has more than 300 shots. Dialogue cues come only from captions you supply or the platform provides; Flucto does no speech-to-text here.
+
 ## Data contract and current limits
 
 - **Not release-ready yet:** `ffprobe` must be available beside the selected `ffmpeg`. Pinned sources cover Windows x64, Linux x64/arm64, and macOS x64/arm64. Cross-platform package validation passed on Windows, Linux, and macOS (macOS package smoke on Intel), while real-video FFmpeg/FFprobe analysis was exercised on Linux x64 only. GPL redistribution/source review remains open. Run `flucto doctor --json`; a successful build does not prove the analysis prerequisites are installed.
