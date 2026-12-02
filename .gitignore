@@ -110,3 +110,7 @@ flucto-cli-output/
 
 # ─── Demo capture intermediates ───────────────────────────────────
 scripts/demo/captures/
+
+# local agent worktrees and scratch
+.worktrees/
+.superpowers/
