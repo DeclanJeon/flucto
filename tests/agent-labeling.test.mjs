@@ -991,6 +991,38 @@ test('mergeAgentLabels fails with a message naming prepare-state.json when the d
   }
 });
 
+test('labelingStatus reports a batch file that leaves its own shots unlabeled and files merge ignores', () => {
+  const dir = writeJobDir('flucto-status-partial-', {
+    batches: { B001: labelBatch('B001', [{ shotId: 'S001', shotSize: 'ms' }]), B002: labelBatch('B002', []) },
+  });
+  try {
+    fs.writeFileSync(path.join(dir, 'labels', 'B002-fixed.json'), JSON.stringify(labelBatch('B002', [{ shotId: 'S002', shotSize: 'ws' }])), 'utf8');
+    const status = labelingStatus(dir);
+    assert.deepEqual(status.pendingBatches, [], 'both batch files exist');
+    assert.deepEqual(status.invalidBatches, []);
+    assert.deepEqual(status.incompleteBatches, [{ batchId: 'B002', missingShotIds: ['S002'] }]);
+    assert.deepEqual(status.unexpectedFiles, ['B002-fixed.json']);
+    assert.equal(status.labeledShots, 1, 'a file merge ignores does not count as labeled');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('mergeAgentLabels reads only the request batch files and reports the others as ignored', async () => {
+  const dir = writeJobDir('flucto-merge-stray-', {
+    batches: { B001: labelBatch('B001', [{ shotId: 'S001', shotSize: 'ms' }]) },
+  });
+  try {
+    fs.writeFileSync(path.join(dir, 'labels', 'B001-fixed.json'), JSON.stringify(labelBatch('B001', [{ shotId: 'S002', shotSize: 'ws' }])), 'utf8');
+    const result = await mergeAgentLabels(dir, { keepFrames: true, exports: [] }, {});
+    assert.equal(result.labeledShots, 1, 'the stray file must not label S002');
+    assert.ok(result.labelWarnings.some((warning) => warning.includes('B001-fixed.json') && /ignored/.test(warning)), result.labelWarnings.join('\n'));
+    assert.equal(readAnalysis(result).shots.find((shot) => shot.id === 'S002').claims.shotSize.evidenceLevel, 'UNKNOWN');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('labelingStatus lists the batch without a label file and the invalid ones', () => {
   const dir = writeJobDir('flucto-status-', { batches: { B001: labelBatch('B001', [{ shotId: 'S001', shotSize: 'ms' }]) } });
   try {
@@ -999,6 +1031,8 @@ test('labelingStatus lists the batch without a label file and the invalid ones',
     assert.equal(status.labeledShots, 1);
     assert.deepEqual(status.pendingBatches, ['B002']);
     assert.deepEqual(status.invalidBatches, []);
+    assert.deepEqual(status.incompleteBatches, []);
+    assert.deepEqual(status.unexpectedFiles, []);
 
     fs.writeFileSync(path.join(dir, 'labels', 'B002.json'), '{"batchId":"B002","shots":[{"shotId":"S002"}]}', 'utf8');
     const invalid = labelingStatus(dir);

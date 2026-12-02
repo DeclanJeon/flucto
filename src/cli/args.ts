@@ -560,6 +560,9 @@ const validateAnalyzeSubcommand = (options: CliOptions): void => {
       ? 'analyze prepare requires exactly one <videoPath|supported-HTTPS-URL>.'
       : `analyze ${subcommand} requires exactly one <dir> (the prepared job directory).`);
   }
+  if (options.dryRun) {
+    throw new CliUsageError(`analyze ${subcommand} does not support --dry-run; only the legacy \`analyze <video> --craft <dir>\` cost estimate does.`);
+  }
   if (subcommand === 'prepare' && /^https:\/\//i.test(target) && !options.allowDownload) {
     throw new CliUsageError('analyze prepare URL input downloads media; pass --allow-download after confirming you have permission.');
   }

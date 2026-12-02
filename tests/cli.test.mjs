@@ -574,6 +574,62 @@ test('CLI analyze prepare/merge/status parse subcommands, flags and usage errors
   assert.throws(() => parseCliArgs(['analyze', './x.mp4']), /--craft/);
 });
 
+test('CLI analyze subcommands refuse --dry-run while the legacy estimate keeps it', () => {
+  for (const argv of [['analyze', 'prepare', 'a.mp4'], ['analyze', 'merge', '/tmp/job'], ['analyze', 'status', '/tmp/job']]) {
+    assert.throws(() => parseCliArgs([...argv, '--dry-run']), /--dry-run/, argv.join(' '));
+  }
+  assert.equal(parseCliArgs(['analyze', './ref.mp4', '--craft', './craft', '--dry-run']).dryRun, true);
+});
+
+test('CLI analyze status reports pending, incomplete, invalid batches and ignored label files', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const cli = path.resolve('dist-electron/cli/index.js');
+  const dir = makeTempDir();
+  const shotIds = ['S001', 'S002', 'S003'];
+  const signals = { motion: 0.2, cutScoreMax: 0.9, lumaMean: 100, lumaStddev: 5, brightnessTrend: 0.1, audioRmsMean: null, silenceRatio: null };
+  const segmentation = { mode: 'full', reason: null };
+  const videoPath = path.join(dir, 'input.mp4');
+  fs.writeFileSync(videoPath, 'test-video-placeholder');
+  fs.writeFileSync(path.join(dir, 'prepare-state.json'), JSON.stringify({
+    version: 1, videoPath, sourceUrl: null, videoSha256: 'a'.repeat(64),
+    probe: { path: videoPath, durationS: 3, width: 320, height: 240, fps: 10, hasAudio: false },
+    segmentation,
+    windows: shotIds.map((_, index) => ({ index, startS: index, endS: index + 1, cutType: 'HARD-CUT', outgoingBoundaryCandidate: null })),
+    signals: Object.fromEntries(shotIds.map((shotId) => [shotId, signals])),
+    camera: {}, dialogue: {}, dialogueSource: { kind: 'none', language: null, automatic: null },
+    warnings: [], createdAt: new Date(0).toISOString(),
+  }), 'utf8');
+  fs.writeFileSync(path.join(dir, 'labeling-request.json'), JSON.stringify({
+    version: 1, instructions: 'test', schemaPath: 'schema.json', labelsDir: path.join(dir, 'labels'), batchSize: 2,
+    segmentationMode: segmentation, dialogueSource: { kind: 'none', language: null, automatic: null },
+    batches: [{ batchId: 'B001', shotIds: ['S001', 'S002'] }, { batchId: 'B002', shotIds: ['S003'] }],
+    shots: shotIds.map((shotId, index) => ({
+      shotId, startS: index, endS: index + 1, startTimecode: '00:00:00.000', endTimecode: '00:00:01.000',
+      sheets: [], signals, cameraMotionMeasured: null, dialogue: [],
+    })),
+  }), 'utf8');
+  fs.mkdirSync(path.join(dir, 'labels'));
+  // B001 covers only the first of its two shots; the "fixed" copy is not a request batch file.
+  fs.writeFileSync(path.join(dir, 'labels', 'B001.json'), JSON.stringify({
+    batchId: 'B001', labeledBy: { agent: 'pi', model: 'test-vision' }, shots: [{ shotId: 'S001', shotSize: 'ms' }],
+  }), 'utf8');
+  fs.writeFileSync(path.join(dir, 'labels', 'B001-fixed.json'), '{"batchId":"B001"}', 'utf8');
+
+  const json = spawnSync(process.execPath, ['--import', './tests/electron-stub-loader.mjs', cli, 'analyze', 'status', dir, '--json'], { encoding: 'utf8' });
+  assert.equal(json.status, 0, json.stderr);
+  const report = JSON.parse(json.stdout);
+  assert.equal(report.labeledShots, 1);
+  assert.deepEqual(report.pendingBatches, ['B002']);
+  assert.deepEqual(report.incompleteBatches, [{ batchId: 'B001', missingShotIds: ['S002'] }]);
+  assert.deepEqual(report.unexpectedFiles, ['B001-fixed.json']);
+
+  const text = spawnSync(process.execPath, ['--import', './tests/electron-stub-loader.mjs', cli, 'analyze', 'status', dir], { encoding: 'utf8' });
+  assert.equal(text.status, 0, text.stderr);
+  assert.match(text.stdout, /incomplete batch B001: S002/);
+  assert.match(text.stdout, /pending batches: B002/);
+  assert.match(text.stderr, /B001-fixed\.json/, 'notices go to stderr like the other info lines');
+});
+
 test('CLI analyze merge and status exit 5 naming prepare-state.json when the dir is not prepared', async () => {
   const { spawnSync } = await import('node:child_process');
   const cli = path.resolve('dist-electron/cli/index.js');

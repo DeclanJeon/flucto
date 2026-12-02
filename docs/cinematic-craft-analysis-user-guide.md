@@ -53,7 +53,7 @@ flucto analyze prepare 'https://www.youtube.com/watch?v=VIDEO_ID' --allow-downlo
 
 # 2. The agent reads ./job/labeling-request.json, opens each shot's sheets[].path, and writes
 #    ./job/labels/<batchId>.json (one file per batch, per schemas/agent-labels.v1.schema.json).
-flucto analyze status ./job --json   # labeled X/Y shots, pending and invalid batches
+flucto analyze status ./job --json   # labeled X/Y shots; pending, incomplete and invalid batches
 
 # 3. Merge and optionally export.
 flucto analyze merge ./job --export action-shots,prompt-blocks --json
@@ -73,7 +73,9 @@ Label vocabulary (enforced by `schemas/agent-labels.v1.schema.json`, lowercase):
 
 Evidence levels in `analysis.json`: agent labels are `INFERRED` (the agent's reading of sampled frames, not a verified fact), caption dialogue is `SOURCE_CONFIRMED` (evidence kind `caption`; automatic captions are marked), and ffmpeg measurements such as shot boundaries and camera motion are `OBSERVED`. Missing data stays `UNKNOWN`.
 
-`frames/` lifecycle: sheets are written by `prepare` and deleted after a successful `merge` unless `--keep-frames`. Do not delete `frames/` before the labels are written; resume a job by running `status` and labeling only the pending batches.
+`frames/` lifecycle: sheets are written by `prepare` and deleted after a successful `merge` unless `--keep-frames`. Do not delete `frames/` before the labels are written; resume a job by running `status` and labeling only the pending and incomplete batches. A reuse run of `prepare` re-renders sheets that a merge already removed.
+
+`status` reports `pendingBatches` (no file yet), `incompleteBatches` (a valid file that leaves some of its shots unlabeled), `invalidBatches` (file present but rejected) and `unexpectedFiles`. Label files must be named `labels/<batchId>.json`; `merge` reads only those and lists any other JSON file in `labelWarnings` as ignored.
 
 Camera-motion measurement uses ffmpeg `vidstabdetect`. The bundled FFmpeg lacks it; Flucto uses `FLUCTO_VIDSTAB_FFMPEG` or an ffmpeg on `PATH` that lists the filter. Without one, `cameraMotionMeasured` is empty and everything else still works. The measurement is the whole image's motion, so a pan and a large subject crossing the frame look alike.
 

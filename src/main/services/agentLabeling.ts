@@ -695,10 +695,16 @@ export interface LabelingStatus {
   shotCount: number;
   labeledShots: number;
   pendingBatches: string[];
+  /** Batches whose file is valid but leaves some of their shots unlabeled; they still need work. */
+  incompleteBatches: Array<{ batchId: string; missingShotIds: string[] }>;
   invalidBatches: Array<{ batchId: string; errors: string[] }>;
+  /** JSON files in labels/ that are not labels/<batchId>.json; merge ignores them. */
+  unexpectedFiles: string[];
 }
 
 type LabelBatchRead = { ok: true; batch: AgentLabelBatch } | { ok: false; errors: string[] };
+
+const labelFileNameFor = (batchId: string): string => `${batchId}.json`;
 
 const statMtimeMs = (filePath: string): number | null => {
   try {
@@ -817,6 +823,8 @@ export const mergeAgentLabels = async (
   const resolved = path.resolve(dir);
   const state = readJsonFile<PrepareState>(path.join(resolved, PREPARE_STATE_FILE));
   if (!state) throw new Error(`${resolved} has no ${PREPARE_STATE_FILE}; run analyze prepare on the source video first.`);
+  const request = readJsonFile<LabelingRequest>(path.join(resolved, LABELING_REQUEST_FILE));
+  if (!request) throw new Error(`${resolved} has no ${LABELING_REQUEST_FILE}; run analyze prepare on the source video first.`);
   const labelsDir = path.join(resolved, LABELS_DIR);
   const windowByShotId = new Map(state.windows.map((window) => [shotIdFor(window.index), window]));
 
@@ -828,10 +836,13 @@ export const mergeAgentLabels = async (
   const sceneIdByShotId = new Map<string, string>();
   const labeledBy = new Map<string, { agent: string; model: string }>();
 
-  // Batch files sorted by name: B001 before B002, so a later batch wins a repeated shot.
-  const batchFiles = fs.existsSync(labelsDir)
-    ? fs.readdirSync(labelsDir).filter((name) => name.toLowerCase().endsWith('.json')).sort()
-    : [];
+  // Only the request's own batch files, sorted by name: B001 before B002, so a later batch wins a repeated shot.
+  const presentFiles = fs.existsSync(labelsDir) ? fs.readdirSync(labelsDir).filter((name) => name.toLowerCase().endsWith('.json')) : [];
+  const requestedFiles = new Set(request.batches.map((batch) => labelFileNameFor(batch.batchId)));
+  const batchFiles = presentFiles.filter((name) => requestedFiles.has(name)).sort();
+  for (const name of presentFiles.filter((file) => !requestedFiles.has(file)).sort()) {
+    labelWarnings.push(`${LABELS_DIR}/${name} is not a batch file of this prepare run (expected ${LABELS_DIR}/<batchId>.json); it was ignored.`);
+  }
   const progress = (stage: AnalysisProgress['stage'], shotsDone: number, message: string): void => {
     deps.onProgress?.({ stage, shotsTotal: state.windows.length, shotsDone, status: 'running', message });
   };
@@ -1016,17 +1027,19 @@ export const mergeAgentLabels = async (
   };
 };
 
-/** Labeling progress of a prepared dir: which batches the agent still has to write. */
+/** Labeling progress of a prepared dir: which batches the agent still has to write or finish. */
 export const labelingStatus = (dir: string): LabelingStatus => {
   const resolved = path.resolve(dir);
+  const labelsDir = path.join(resolved, LABELS_DIR);
   const request = readJsonFile<LabelingRequest>(path.join(resolved, LABELING_REQUEST_FILE));
   if (!request) throw new Error(`${resolved} has no ${LABELING_REQUEST_FILE}; run analyze prepare on the source video first.`);
   const shotIds = new Set(request.shots.map((shot) => shot.shotId));
   const labeledShotIds = new Set<string>();
   const pendingBatches: string[] = [];
   const invalidBatches: LabelingStatus['invalidBatches'] = [];
+  const validBatches: Array<{ batchId: string; shotIds: string[] }> = [];
   for (const batch of request.batches) {
-    const read = readLabelBatchFile(path.join(resolved, LABELS_DIR, `${batch.batchId}.json`));
+    const read = readLabelBatchFile(path.join(labelsDir, labelFileNameFor(batch.batchId)));
     if (!read) {
       pendingBatches.push(batch.batchId);
       continue;
@@ -1035,7 +1048,23 @@ export const labelingStatus = (dir: string): LabelingStatus => {
       invalidBatches.push({ batchId: batch.batchId, errors: read.errors });
       continue;
     }
+    validBatches.push(batch);
     for (const label of read.batch.shots) if (shotIds.has(label.shotId)) labeledShotIds.add(label.shotId);
   }
-  return { shotCount: request.shots.length, labeledShots: labeledShotIds.size, pendingBatches, invalidBatches };
+  // A shot another valid batch file labeled still counts as done, as it does in merge.
+  const incompleteBatches = validBatches
+    .map((batch) => ({ batchId: batch.batchId, missingShotIds: batch.shotIds.filter((shotId) => !labeledShotIds.has(shotId)) }))
+    .filter((batch) => batch.missingShotIds.length > 0);
+  const requestedFiles = new Set(request.batches.map((batch) => labelFileNameFor(batch.batchId)));
+  const unexpectedFiles = (fs.existsSync(labelsDir) ? fs.readdirSync(labelsDir) : [])
+    .filter((name) => name.toLowerCase().endsWith('.json') && !requestedFiles.has(name))
+    .sort();
+  return {
+    shotCount: request.shots.length,
+    labeledShots: labeledShotIds.size,
+    pendingBatches,
+    incompleteBatches,
+    invalidBatches,
+    unexpectedFiles,
+  };
 };

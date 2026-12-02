@@ -64,9 +64,11 @@ flucto analyze prepare 'https://…' --allow-download --sub-lang ko -o ./job --j
 flucto analyze status ./job --json
 ```
 
-`labeledShots`, `pendingBatches`, `invalidBatches`를 본다. `invalidBatches`가 있으면 그 배치 파일을 고쳐 다시 쓰고 `status`를 다시 실행한다. 다음 배치로 넘어가기 전에 이 확인을 거친다. 모든 배치를 한꺼번에 쓰고 마지막에 한 번만 확인하지 않는다.
+`labeledShots`, `pendingBatches`, `incompleteBatches`, `invalidBatches`, `unexpectedFiles`를 본다. `invalidBatches`가 있으면 그 배치 파일을 고쳐 다시 쓰고, `incompleteBatches`가 있으면 `missingShotIds`의 컷을 채워 그 배치 파일을 다시 쓴 뒤 `status`를 다시 실행한다. 다음 배치로 넘어가기 전에 이 확인을 거친다. 모든 배치를 한꺼번에 쓰고 마지막에 한 번만 확인하지 않는다.
 
-**이어하기:** 대화가 끊기거나 새 세션이면 `status`를 실행하고 `pendingBatches`에 남은 배치만 처리한다. 이미 유효한 배치를 다시 쓰지 않는다.
+라벨 파일 이름은 반드시 `labels/<batchId>.json`이다. 다른 이름으로 쓴 파일은 `unexpectedFiles`로 보고되고 merge가 무시한다.
+
+**이어하기:** 대화가 끊기거나 새 세션이면 `status`를 실행하고 `pendingBatches`와 `incompleteBatches`에 남은 배치만 처리한다. 이미 완성된 유효한 배치는 다시 쓰지 않는다.
 
 ### 4. 씬 묶음 (마지막 배치)
 

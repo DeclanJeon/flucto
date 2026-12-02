@@ -1105,6 +1105,10 @@ const runAnalyzeStatus = async (options: CliOptions): Promise<number> => {
       banner('analyze  ·  status', readPackageVersion());
       writeHuman(`labeled ${status.labeledShots}/${status.shotCount} shots`);
       if (status.pendingBatches.length > 0) writeHuman(`pending batches: ${status.pendingBatches.join(', ')}`);
+      for (const incomplete of status.incompleteBatches) {
+        writeHuman(`incomplete batch ${incomplete.batchId}: ${incomplete.missingShotIds.join(', ')} still unlabeled`);
+      }
+      for (const name of status.unexpectedFiles) info(`labels/${name} is not a batch file of this run; merge ignores it.`);
       for (const invalid of status.invalidBatches) {
         writeError(`invalid batch ${invalid.batchId}:`);
         for (const message of invalid.errors) writeHuman(`  - ${message}`);
