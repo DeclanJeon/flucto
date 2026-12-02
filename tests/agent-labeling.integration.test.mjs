@@ -483,14 +483,16 @@ test('prepare → agent labels → merge writes an agent-labelled analysis.json 
     assert.equal(labeled.sceneId, 'SC-A001');
     assert.equal(data.shots.find((shot) => shot.id === 'S003').claims.shotSize.evidenceLevel, 'UNKNOWN');
     assert.deepEqual(data.scenes.map((scene) => scene.id), ['SC-A001', 'SC-U001']);
-    assert.equal(data.source.sha256.length, 64);
+    assert.equal(data.source.sha256, readJson(path.join(outputDir, 'prepare-state.json')).videoSha256);
 
     const manifest = readJson(merged.manifestPath);
     for (const name of manifest.artifactFiles) assert.ok(fs.existsSync(path.join(outputDir, name)), name);
 
+    fs.rmSync(videoPath);
     const second = await mergeAgentLabels(outputDir, { keepFrames: false, exports: [] }, {});
-    assert.equal(second.success, true, 'a second merge with frames already gone must still succeed');
+    assert.equal(second.success, true, 'a second merge with frames and the source video gone must still succeed');
     assert.equal(second.labeledShots, 2);
+    assert.equal(readJson(second.analysisJsonPath).source.sha256, data.source.sha256);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

@@ -513,6 +513,8 @@ export interface MergeAgentLabelsDeps {
 export interface AgentMergeResult extends AnalysisResult {
   /** Rejected batches, shots and beats; merge still succeeds and reports them. */
   labelErrors: string[];
+  /** Non-fatal notes (a later batch overriding an earlier label); they do not make the run partial. */
+  labelWarnings: string[];
   timelinePaths: string[];
 }
 
@@ -583,6 +585,7 @@ export const mergeAgentLabels = async (
   const windowByShotId = new Map(state.windows.map((window) => [shotIdFor(window.index), window]));
 
   const labelErrors: string[] = [];
+  const labelWarnings: string[] = [];
   const labels = new Map<string, AgentShotLabel>();
   const batchByShotId = new Map<string, string>();
   const scenes: AgentSceneProposal[] = [];
@@ -613,7 +616,7 @@ export const mergeAgentLabels = async (
         continue;
       }
       const previousBatch = batchByShotId.get(label.shotId);
-      if (previousBatch) labelErrors.push(`${batchName}: ${label.shotId} was already labeled in ${previousBatch}; the later label wins.`);
+      if (previousBatch) labelWarnings.push(`${batchName}: ${label.shotId} was already labeled in ${previousBatch}; the later label wins.`);
       const beats = (label.beats ?? []).filter((beat) => {
         const inRange = beat.t >= window.startS - BEAT_RANGE_TOLERANCE_S && beat.t <= window.endS + BEAT_RANGE_TOLERANCE_S;
         if (!inRange) labelErrors.push(`${batchName}: ${label.shotId} beat t=${beat.t} is outside ${round3(window.startS)}–${round3(window.endS)} s; the beat was dropped.`);
@@ -728,6 +731,8 @@ export const mergeAgentLabels = async (
     segmentationMode: state.segmentation,
     startedAt,
     visionSummary,
+    // The hash recorded by prepare: the source may have moved or changed since, and rehashing a multi-GB file is wasted work.
+    sourceSha256: state.videoSha256,
     agent: {
       labels,
       scenes,
@@ -759,6 +764,7 @@ export const mergeAgentLabels = async (
     visionSummary,
     matchedTechniqueCount: new Set(observations.flatMap((observation) => observation.matchedTechniqueIds)).size,
     labelErrors,
+    labelWarnings,
     // The timeline export writer is not wired into merge yet; opts.exports selects its files once it is.
     timelinePaths: [],
   };

@@ -523,7 +523,120 @@ test('mergeAgentLabels lets the later batch win for a repeated shot and keeps a 
   try {
     const result = await mergeAgentLabels(dir, { keepFrames: true, exports: [] }, {});
     assert.equal(readAnalysis(result).shots.find((shot) => shot.id === 'S001').claims.shotSize.value, 'CU');
-    assert.ok(result.labelErrors.some((error) => error.includes('B002') && error.includes('S001')), result.labelErrors.join('\n'));
+    assert.ok(result.labelWarnings.some((warning) => warning.includes('B002') && warning.includes('S001')), result.labelWarnings.join('\n'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('mergeAgentLabels keeps the duplicate-label warning out of labelErrors, rowsIncomplete and partialReasons', async () => {
+  const dir = writeJobDir('flucto-merge-warning-', {
+    batches: {
+      B001: labelBatch('B001', [{ shotId: 'S001', shotSize: 'WS' }, { shotId: 'S002', shotSize: 'MS' }]),
+      B002: labelBatch('B002', [{ shotId: 'S001', shotSize: 'CU' }]),
+    },
+  });
+  try {
+    const result = await mergeAgentLabels(dir, { keepFrames: true, exports: [] }, {});
+    assert.equal(result.labelWarnings.length, 1, result.labelWarnings.join('\n'));
+    assert.deepEqual(result.labelErrors, []);
+    assert.equal(result.rowsIncomplete, false);
+    assert.deepEqual(result.visionSummary.partialReasons, []);
+    assert.equal(readAnalysis(result).status, 'completed');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('mergeAgentLabels treats an empty array label as UNKNOWN and a non-empty one as INFERRED', async () => {
+  const dir = writeJobDir('flucto-merge-empty-array-', {
+    batches: { B001: labelBatch('B001', [{ shotId: 'S001', props: [], technique: ['추적'] }]) },
+  });
+  try {
+    const result = await mergeAgentLabels(dir, { keepFrames: true, exports: [] }, {});
+    const claims = readAnalysis(result).shots.find((shot) => shot.id === 'S001').claims;
+    assert.equal(claims.props.evidenceLevel, 'UNKNOWN');
+    assert.equal(claims.technique.evidenceLevel, 'INFERRED');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('mergeAgentLabels ignores a scene proposal with an unusable id and reports it in labelErrors', async () => {
+  const dir = writeJobDir('flucto-merge-bad-scene-', {
+    batches: {
+      B001: labelBatch('B001', [{ shotId: 'S001', shotSize: 'MS' }], [
+        { sceneId: 'bad id!', shotIds: ['S001'], location: '골목', summary: '추격', rationale: '같은 장소' },
+      ]),
+    },
+  });
+  try {
+    const result = await mergeAgentLabels(dir, { keepFrames: true, exports: [] }, {});
+    assert.ok(result.labelErrors.some((error) => error.includes('bad id!')), result.labelErrors.join('\n'));
+    const data = readAnalysis(result);
+    validateAnalysisRun(data);
+    assert.ok(!data.scenes.some((scene) => scene.id === 'bad id!'));
+    assert.equal(data.shots.find((shot) => shot.id === 'S001').sceneId, 'SC-U001');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('mergeAgentLabels never reuses an agent-chosen SC-U001 for a fallback scene', async () => {
+  const dir = writeJobDir('flucto-merge-scene-collision-', {
+    batches: {
+      B001: labelBatch('B001', [{ shotId: 'S001', shotSize: 'MS' }], [
+        { sceneId: 'SC-U001', shotIds: ['S001'], location: '골목', summary: '추격', rationale: '같은 장소' },
+      ]),
+    },
+  });
+  try {
+    const result = await mergeAgentLabels(dir, { keepFrames: true, exports: [] }, {});
+    const data = readAnalysis(result);
+    validateAnalysisRun(data);
+    assert.deepEqual(data.scenes.map((scene) => scene.id), ['SC-U001', 'SC-U002']);
+    assert.deepEqual(data.scenes.find((scene) => scene.id === 'SC-U001').shotIds, ['S001']);
+    assert.deepEqual(data.scenes.find((scene) => scene.id === 'SC-U002').shotIds, ['S002']);
+    assert.equal(new Set(data.scenes.map((scene) => scene.id)).size, data.scenes.length);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('mergeAgentLabels succeeds after the source video is deleted and stamps the prepare-time hash', async () => {
+  const dir = writeJobDir('flucto-merge-moved-source-', { batches: { B001: labelBatch('B001', [{ shotId: 'S001', shotSize: 'MS' }]) } });
+  try {
+    const state = JSON.parse(fs.readFileSync(path.join(dir, 'prepare-state.json'), 'utf8'));
+    fs.rmSync(state.videoPath);
+    const result = await mergeAgentLabels(dir, { keepFrames: false, exports: [] }, {});
+    assert.equal(result.success, true);
+    assert.equal(readAnalysis(result).source.sha256, state.videoSha256);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('mergeAgentLabels stamps the prepare-time hash even when the source file was replaced', async () => {
+  const dir = writeJobDir('flucto-merge-replaced-source-', { batches: { B001: labelBatch('B001', [{ shotId: 'S001', shotSize: 'MS' }]) } });
+  try {
+    const state = JSON.parse(fs.readFileSync(path.join(dir, 'prepare-state.json'), 'utf8'));
+    fs.writeFileSync(state.videoPath, 'a different video');
+    const result = await mergeAgentLabels(dir, { keepFrames: false, exports: [] }, {});
+    assert.equal(readAnalysis(result).source.sha256, state.videoSha256);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('mergeAgentLabels does not list stale legacy CSVs as artifacts', async () => {
+  const dir = writeJobDir('flucto-merge-stale-csv-', { batches: { B001: labelBatch('B001', [{ shotId: 'S001', shotSize: 'MS' }]) } });
+  try {
+    fs.writeFileSync(path.join(dir, 'shotlog.csv'), 'stale', 'utf8');
+    fs.writeFileSync(path.join(dir, 'techniques.csv'), 'stale', 'utf8');
+    const result = await mergeAgentLabels(dir, { keepFrames: false, exports: [] }, {});
+    const manifest = JSON.parse(fs.readFileSync(result.manifestPath, 'utf8'));
+    assert.ok(!manifest.artifactFiles.includes('shotlog.csv'));
+    assert.ok(!manifest.artifactFiles.includes('techniques.csv'));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

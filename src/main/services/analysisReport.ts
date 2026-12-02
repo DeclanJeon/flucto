@@ -245,6 +245,8 @@ export const writeStructuredAnalysisReport = async (input: {
   };
   /** Agent-vision mode: labels the calling agent wrote from the contact sheets, plus caption cues. */
   agent?: AgentReportInput;
+  /** Hash recorded when the source was measured; skips re-reading a source that may have moved or changed. */
+  sourceSha256?: string;
 }): Promise<StructuredReportResult> => {
   const { request, probe, observations, taxonomyRows, segmentationMode, startedAt, visionSummary, agent } = input;
   fs.mkdirSync(request.outputDir, { recursive: true });
@@ -525,7 +527,7 @@ export const writeStructuredAnalysisReport = async (input: {
     }
   }
 
-  const sourceSha256 = await fileSha256(request.videoPath);
+  const sourceSha256 = input.sourceSha256 ?? await fileSha256(request.videoPath);
   const analysis = {
     schemaVersion: '1.0.0',
     runId: `RUN-${Date.now()}`,
@@ -585,7 +587,7 @@ export const writeStructuredAnalysisReport = async (input: {
   const analysisJsonPath = path.join(output, 'analysis.json');
   fs.writeFileSync(analysisJsonPath, `${JSON.stringify(analysis, null, 2)}\n`, 'utf8');
   // Agent mode writes no shotlog/techniques CSV, so only files that exist are listed as artifacts.
-  const artifactPaths = [analysisJsonPath, ...[path.join(output, 'shotlog.csv'), path.join(output, 'techniques.csv')].filter((file) => fs.existsSync(file))];
+  const artifactPaths = [analysisJsonPath, ...(agent ? [] : [path.join(output, 'shotlog.csv'), path.join(output, 'techniques.csv')])];
   const emitCsv = (name: string, rows: Array<Record<string, unknown>>, emptyColumns: string[]) => {
     const target = path.join(output, name);
     const columns = rows.length ? csvColumnsFor(rows) : emptyColumns;
