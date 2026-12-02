@@ -25,6 +25,17 @@ const runHook = (home, extra) => spawnSync(process.execPath, [hook], {
   cwd: root, env: env(home, extra), encoding: 'utf8', timeout: 20_000,
 });
 
+test('the shot-analysis reference teaches exactly the vocabulary the label schema enforces', () => {
+  const schema = JSON.parse(fs.readFileSync(path.join(root, 'schemas/agent-labels.v1.schema.json'), 'utf8'));
+  const doc = fs.readFileSync(path.join(source, 'references/shot-analysis.md'), 'utf8');
+  for (const field of ['shotSize', 'angle', 'cameraMotion', 'segment']) {
+    const values = schema.$defs.shot.properties[field].enum.filter((value) => value !== null).join('|');
+    assert.ok(doc.includes(values), `${field} must be documented as ${values}`);
+  }
+  assert.ok(!/close-up|eye-level|pan-right|zoom-in/.test(doc), 'free-form label examples would not pass the schema');
+  assert.ok(doc.includes('[]'), 'unknown list fields are documented as empty arrays');
+});
+
 test('named research install writes the complete bundle to shared agent locations', (t) => {
   // Given an isolated home with no installed skills.
   const home = sandbox(t);

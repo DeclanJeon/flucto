@@ -14,6 +14,7 @@ import type {
   LabelingRequest,
   ShotDialogue,
 } from '../../shared/agentLabelTypes.js';
+import { CAMERA_MOTIONS, SHOT_ANGLES, SHOT_SIZES } from '../../shared/agentLabelTypes.js';
 import type { SegmentationMode } from '../../shared/analysisTypes.js';
 import { formatTimecode } from '../../shared/analysisTypes.js';
 import { writeCsvFile } from '../analysis/csvWriter.js';
@@ -53,11 +54,23 @@ export const MAX_PROMPT_BLOCK_S = 3;
 const UNKNOWN = 'UNKNOWN';
 const EPSILON = 1e-6;
 const ACTION_SHOT_COLUMNS = ['cut', 't_start', 't_end', 'segment', 'zone', 'screen_dir', 'shot_size', 'angle', 'camera_move', 'threat_in_frame', 'beat_role', 'cause_chain', 'lineup'];
+/**
+ * DES-12 `action_lint` accepts a narrower vocabulary than the label schema: it has no
+ * `other` for sizes and angles and no `other`/`zoom` for moves. Those labels become
+ * UNKNOWN in action_shots.csv only; timeline.csv keeps the value the agent wrote.
+ */
+const DES12_SHOT_SIZES = new Set<string>(SHOT_SIZES.filter((value) => value !== 'other'));
+const DES12_ANGLES = new Set<string>(SHOT_ANGLES.filter((value) => value !== 'other'));
+const DES12_CAMERA_MOVES = new Set<string>(CAMERA_MOTIONS.filter((value) => value !== 'other' && value !== 'zoom'));
 
 const round3 = (value: number): number => Math.round(value * 1000) / 1000;
 const sortedBeats = (label: AgentShotLabel | null): AgentBeat[] => [...(label?.beats ?? [])].sort((a, b) => a.t - b.t);
 const textOrUnknown = (value: string | null | undefined): string => (value && value.trim() ? value : UNKNOWN);
 const booleanOrUnknown = (value: boolean | null | undefined): string => (typeof value === 'boolean' ? String(value) : UNKNOWN);
+const des12OrUnknown = (value: string | null | undefined, vocabulary: Set<string>): string => (value && vocabulary.has(value) ? value : UNKNOWN);
+/** The schema bounds confidence to 0–1; an older batch file outside that range carries no usable score. */
+const confidenceCell = (value: number | null | undefined): number | '' =>
+  typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1 ? value : '';
 const joinPresent = (values: Array<string | null | undefined>, separator: string): string => values.filter((value): value is string => Boolean(value && value.trim())).join(separator);
 
 const describeCharacter = (character: NonNullable<AgentShotLabel['characters']>[number]): string => {
@@ -86,7 +99,7 @@ const writeTimelineCsv = (filePath: string, shots: TimelineShot[]): void => {
       (label?.characters ?? []).map(describeCharacter).join(' | '), label?.location, label?.environment,
       label?.timeOfDay, label?.background, (label?.props ?? []).join(' | '), label?.directionNotes, label?.narrativeFunction, label?.screenDirection, label?.zone,
       typeof label?.threatInFrame === 'boolean' ? String(label.threatInFrame) : '', typeof label?.lineup === 'boolean' ? String(label.lineup) : '',
-      label?.confidence, label ? (label.beats ?? []).length : '',
+      confidenceCell(label?.confidence), label ? (label.beats ?? []).length : '',
       shot.camera?.panPxPerS, shot.camera?.tiltPxPerS, shot.camera?.zoomTrend,
       shot.dialogue.map((cue) => cue.text).join(' / '),
     ];
@@ -110,7 +123,7 @@ const writeActionShotsCsv = (filePath: string, shots: TimelineShot[]): void => {
     const beats = sortedBeats(label);
     return [
       shot.shotId, round3(shot.startS), round3(shot.endS), textOrUnknown(label?.segment), textOrUnknown(label?.zone), textOrUnknown(label?.screenDirection),
-      textOrUnknown(label?.shotSize), textOrUnknown(label?.angle), textOrUnknown(label?.cameraMotion), booleanOrUnknown(label?.threatInFrame),
+      des12OrUnknown(label?.shotSize, DES12_SHOT_SIZES), des12OrUnknown(label?.angle, DES12_ANGLES), des12OrUnknown(label?.cameraMotion, DES12_CAMERA_MOVES), booleanOrUnknown(label?.threatInFrame),
       beats.length > 0 ? beats.map((beat) => beat.role).join('>') : UNKNOWN,
       beats.length > 0 ? beats.map((beat) => beat.event).join(' > ') : UNKNOWN,
       booleanOrUnknown(label?.lineup),

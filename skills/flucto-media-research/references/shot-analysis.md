@@ -38,7 +38,13 @@ flucto analyze prepare 'https://…' --allow-download --sub-lang ko -o ./job --j
 - `instructions`: 라벨링 규칙(이 문서와 같은 내용). 요청서의 지시를 따른다.
 - `schemaPath`: 라벨 JSON 스키마. `labelsDir`: 라벨 파일을 쓸 폴더.
 - `batches[]`: `batchId`와 `shotIds`. `shots[]`: `startS/endS`, `sheets[].path`(시트 이미지), `dialogue`(자막 큐, 참고용), `cameraMotionMeasured`(측정 힌트).
-- 값 어휘: `segment`는 `action|release|setpiece|dialogue|establishing|other`, `beats[].role`은 `anticipation|launch|contact|reaction|trace|release|other`. `shotSize`, `angle`, `cameraMotion` 등은 짧은 영문 코드(`wide`, `close-up`, `eye-level`, `static`, `pan-right`, `zoom-in` 등)를, 자유 서술(`event`, `directionNotes`, `summary` 등)은 한국어를 쓴다.
+- 값 어휘(스키마가 강제하는 열거형, 소문자 고정):
+  - `shotSize`: `macro|ecu|cu|mcu|ms|fs|ws|ews|topdown|other`
+  - `angle`: `low|eye|high|top|pov|ots|dutch|other`
+  - `cameraMotion`: `static|track|handheld|whip|push|pull|orbit|crane|tilt|pan|zoom|other`
+  - `segment`: `action|release|setpiece|dialogue|establishing|other`, `beats[].role`: `anticipation|launch|contact|reaction|trace|release|other`
+  - 목록에 없는 값은 `other`로 적고 설명은 `directionNotes`에 한국어로 쓴다. 자유 서술(`event`, `directionNotes`, `summary` 등)은 한국어를 쓴다.
+  - `action_shots.csv`는 DES-12 어휘만 받으므로 `other`와 `zoom`은 그 파일에서 `UNKNOWN`으로 나간다(`timeline.csv`에는 원래 값 그대로).
 
 ### 3. 배치별 라벨링 (한 번에 한 배치)
 
@@ -47,7 +53,8 @@ flucto analyze prepare 'https://…' --allow-download --sub-lang ko -o ./job --j
 1. 그 배치 `shotIds`의 `sheets[].path` 이미지를 **하나씩 실제로 연다**. 타일마다 박힌 절대 타임코드와 `(+상대초)`를 읽는다.
 2. `labels/<batchId>.json`을 스키마대로 쓴다(`batchId`, `labeledBy{agent,model}`, `shots[]`). 가능한 한 다음 규칙을 지킨다.
    - `beats[].t`는 시트 타일의 **절대 초**(영상 시작 기준). 컷 구간 밖의 `t`는 merge에서 버려진다.
-   - 시트에서 확인할 수 없는 항목은 추측하지 말고 `null`로 두고 `unseen[]`에 무엇을 못 봤는지 적는다.
+   - 시트에서 확인할 수 없는 단일 값은 추측하지 말고 `null`, 목록 항목(`technique`, `props`, `characters`, `beats`, `unseen`)은 빈 배열 `[]`로 두고 `unseen[]`에 무엇을 못 봤는지 적는다. `confidence`는 0~1 숫자이거나 `null`이다.
+   - 시트의 `hasTimecodes`가 `false`면 타일에 타임코드가 없다. 이때는 `sheets[].tiles[].t`를 그 타일의 절대 초로 쓴다.
    - 인물은 `ref`를 “남성1”, “빨간 옷”처럼 화면 지시어로만 적는다. **실존 인물의 이름을 특정하지 않는다.**
    - `cameraMotionMeasured`는 화면 전체 이미지 이동 추정이다. 큰 피사체의 움직임과 구분되지 않으므로 시트를 본 판단의 힌트로만 쓴다. 부호: pan>0 카메라 우측 팬, tilt>0 아래로 틸트, zoom>0 줌인.
    - `dialogue`는 표정·연출·비트 판단용 참고 자료다. 라벨·보고·창작 결과물에 대사 원문을 그대로 복제하지 않는다.

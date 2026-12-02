@@ -20,6 +20,7 @@ import {
   summarizeCameraMotion,
 } from '../dist-electron/main/analysis/cameraMotion.js';
 import { AGENT_LABELING_INSTRUCTIONS } from '../dist-electron/main/services/agentLabelingInstructions.js';
+import { CAMERA_MOTIONS, SHOT_ANGLES, SHOT_SIZES } from '../dist-electron/shared/agentLabelTypes.js';
 import { labelingStatus, mergeAgentLabels } from '../dist-electron/main/services/agentLabeling.js';
 import { writeStructuredAnalysisReport } from '../dist-electron/main/services/analysisReport.js';
 import { buildPromptBlocks, writeTimelineExports } from '../dist-electron/main/services/timelineExports.js';
@@ -35,7 +36,7 @@ test('validateAgentLabelBatch accepts a minimal batch', () => {
 test('validateAgentLabelBatch accepts a fully populated shot and scene proposal', () => {
   const batch = baseBatch();
   batch.shots = [{
-    shotId: 'S001', shotSize: 'MS', technique: ['rack-focus'], segment: 'action', threatInFrame: null,
+    shotId: 'S001', shotSize: 'ms', technique: ['rack-focus'], segment: 'action', threatInFrame: null,
     characters: [{ ref: 'hero', speakerGuess: true, pose: null }],
     beats: [{ t: 1.5, event: 'swing', role: 'contact' }], confidence: 0.8, unseen: ['offscreen'],
   }];
@@ -75,6 +76,59 @@ test('validateAgentLabelBatch rejects extra top-level fields and non-numeric bea
 test('validateAgentLabelBatch rejects non-object input', () => {
   assert.equal(validateAgentLabelBatch(null).ok, false);
   assert.equal(validateAgentLabelBatch([]).ok, false);
+});
+
+test('validateAgentLabelBatch holds shotSize, angle and cameraMotion to the lowercase vocabulary', () => {
+  for (const [field, good, bad] of [['shotSize', 'ms', 'MS'], ['angle', 'ots', 'eye-level'], ['cameraMotion', 'pan', 'pan-right']]) {
+    const accepted = baseBatch();
+    accepted.shots[0][field] = good;
+    assert.equal(validateAgentLabelBatch(accepted).ok, true, `${field}=${good}`);
+    const rejected = baseBatch();
+    rejected.shots[0][field] = bad;
+    const result = validateAgentLabelBatch(rejected);
+    assert.equal(result.ok, false, `${field}=${bad}`);
+    assert.ok(result.errors.some((error) => error.includes(field)), result.errors.join('\n'));
+  }
+});
+
+test('validateAgentLabelBatch accepts null for every enum field and bounds confidence to 0..1', () => {
+  const unsure = baseBatch();
+  unsure.shots[0] = {
+    shotId: 'S001', shotSize: null, angle: null, cameraMotion: null, segment: null, confidence: null,
+    technique: [], props: [], characters: [], beats: [], unseen: ['시트가 어두움'],
+  };
+  assert.equal(validateAgentLabelBatch(unsure).ok, true, JSON.stringify(validateAgentLabelBatch(unsure).errors));
+
+  for (const confidence of [4, -0.1]) {
+    const outOfRange = baseBatch();
+    outOfRange.shots[0].confidence = confidence;
+    const result = validateAgentLabelBatch(outOfRange);
+    assert.equal(result.ok, false, `confidence=${confidence}`);
+    assert.ok(result.errors.some((error) => error.includes('confidence')), result.errors.join('\n'));
+  }
+});
+
+test('the label schema enums and the shared vocabulary constants stay identical', () => {
+  const schema = JSON.parse(fs.readFileSync(new URL('../schemas/agent-labels.v1.schema.json', import.meta.url), 'utf8'));
+  const enumOf = (field) => schema.$defs.shot.properties[field].enum.filter((value) => value !== null);
+  assert.deepEqual(enumOf('shotSize'), [...SHOT_SIZES]);
+  assert.deepEqual(enumOf('angle'), [...SHOT_ANGLES]);
+  assert.deepEqual(enumOf('cameraMotion'), [...CAMERA_MOTIONS]);
+  for (const field of ['shotSize', 'angle', 'cameraMotion', 'segment']) {
+    assert.ok(schema.$defs.shot.properties[field].enum.includes(null), `${field} must allow null`);
+  }
+});
+
+test('the labeling instructions give the enum vocabulary, the null rule, scene ids and the timecode fallback', () => {
+  assert.ok(AGENT_LABELING_INSTRUCTIONS.includes(SHOT_SIZES.join('|')), AGENT_LABELING_INSTRUCTIONS);
+  assert.ok(AGENT_LABELING_INSTRUCTIONS.includes(SHOT_ANGLES.join('|')));
+  assert.ok(AGENT_LABELING_INSTRUCTIONS.includes(CAMERA_MOTIONS.join('|')));
+  assert.match(AGENT_LABELING_INSTRUCTIONS, /빈 배열 \[\]/, 'lists must be [] rather than null');
+  assert.match(AGENT_LABELING_INSTRUCTIONS, /confidence는 0~1/);
+  assert.match(AGENT_LABELING_INSTRUCTIONS, /sheets\[\]\.tiles\[\]\.t/, 'a sheet without timecodes needs the tile times');
+  assert.match(AGENT_LABELING_INSTRUCTIONS, /SC001/);
+  assert.match(AGENT_LABELING_INSTRUCTIONS, /128자/);
+  assert.doesNotMatch(AGENT_LABELING_INSTRUCTIONS, /타입 설명 기준/, 'the agent cannot open the TypeScript type docs');
 });
 
 const minGap = (times) => times.slice(1).reduce((min, t, i) => Math.min(min, t - times[i]), Infinity);
@@ -561,7 +615,7 @@ test('writeStructuredAnalysisReport turns agent labels, beats, dialogue and scen
       startedAt: new Date(0).toISOString(),
       agent: {
         labels: new Map([['S001', {
-          shotId: 'S001', shotSize: 'MS', angle: null, threatInFrame: false, props: ['가방'], confidence: 4,
+          shotId: 'S001', shotSize: 'ms', angle: null, threatInFrame: false, props: ['가방'], confidence: 4,
           beats: [{ t: 1.2, event: '착지', role: 'release' }, { t: 0.4, event: '도약', role: 'launch' }],
         }]]),
         scenes: [{ sceneId: 'SC-A001', shotIds: ['S001'], location: '골목', summary: '추격 시작', rationale: '같은 장소' }],
@@ -575,7 +629,7 @@ test('writeStructuredAnalysisReport turns agent labels, beats, dialogue and scen
     validateAnalysisRun(data);
     const labeled = data.shots.find((shot) => shot.id === 'S001');
     assert.equal(labeled.claims.shotSize.evidenceLevel, 'INFERRED');
-    assert.equal(labeled.claims.shotSize.value, 'MS');
+    assert.equal(labeled.claims.shotSize.value, 'ms');
     assert.equal(labeled.claims.shotSize.confidence, null, 'confidence outside 0..1 is dropped');
     assert.equal(labeled.claims.angle.evidenceLevel, 'UNKNOWN');
     assert.equal(labeled.claims.threatInFrame.value, false);
@@ -600,7 +654,7 @@ test('writeStructuredAnalysisReport turns agent labels, beats, dialogue and scen
     const visionEvidence = data.evidence.find((entry) => entry.id === 'E-S001-VISION');
     assert.equal(visionEvidence.kind, 'frame');
     assert.equal(visionEvidence.requestDestination, null);
-    assert.match(visionEvidence.summary, /Agent-viewed contact sheet/);
+    assert.match(visionEvidence.summary, /Contact sheet rendered by flucto/);
     assert.match(visionEvidence.modelVersion, /test-vision/);
     assert.equal(data.evidence.find((entry) => entry.id === 'E-S001-CAPTION').kind, 'caption');
     assert.equal(labeled.sceneId, 'SC-A001');
@@ -621,8 +675,8 @@ test('mergeAgentLabels rejects an unknown shotId and an out-of-range beat while 
   const dir = writeJobDir('flucto-merge-errors-', {
     batches: {
       B001: labelBatch('B001', [
-        { shotId: 'S001', shotSize: 'MS', beats: [{ t: 0.5, event: '타격', role: 'contact' }, { t: 9, event: '늦은 비트', role: 'release' }] },
-        { shotId: 'S999', shotSize: 'WS' },
+        { shotId: 'S001', shotSize: 'ms', beats: [{ t: 0.5, event: '타격', role: 'contact' }, { t: 9, event: '늦은 비트', role: 'release' }] },
+        { shotId: 'S999', shotSize: 'ws' },
       ]),
     },
     dialogue: { S001: [{ startS: 0.2, endS: 1, text: '첫 대사', spansCut: false }] },
@@ -656,7 +710,7 @@ test('mergeAgentLabels rejects an unknown shotId and an out-of-range beat while 
 
 test('mergeAgentLabels reports a malformed batch file, keeps the valid batch and flags rowsIncomplete', async () => {
   const dir = writeJobDir('flucto-merge-corrupt-', {
-    batches: { B001: labelBatch('B001', [{ shotId: 'S001', shotSize: 'CU' }]), B002: '{not json' },
+    batches: { B001: labelBatch('B001', [{ shotId: 'S001', shotSize: 'cu' }]), B002: '{not json' },
   });
   try {
     const result = await mergeAgentLabels(dir, { keepFrames: true, exports: [] }, {});
@@ -665,7 +719,7 @@ test('mergeAgentLabels reports a malformed batch file, keeps the valid batch and
     assert.equal(result.labeledShots, 1);
     assert.ok(result.labelErrors.some((error) => error.includes('B002')), result.labelErrors.join('\n'));
     const data = readAnalysis(result);
-    assert.equal(data.shots.find((shot) => shot.id === 'S001').claims.shotSize.value, 'CU');
+    assert.equal(data.shots.find((shot) => shot.id === 'S001').claims.shotSize.value, 'cu');
     assert.equal(data.status, 'partial');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -692,13 +746,13 @@ test('mergeAgentLabels succeeds without any labels and marks every shot signal-o
 test('mergeAgentLabels lets the later batch win for a repeated shot and keeps a warning', async () => {
   const dir = writeJobDir('flucto-merge-dup-', {
     batches: {
-      B001: labelBatch('B001', [{ shotId: 'S001', shotSize: 'WS' }]),
-      B002: labelBatch('B002', [{ shotId: 'S001', shotSize: 'CU' }]),
+      B001: labelBatch('B001', [{ shotId: 'S001', shotSize: 'ws' }]),
+      B002: labelBatch('B002', [{ shotId: 'S001', shotSize: 'cu' }]),
     },
   });
   try {
     const result = await mergeAgentLabels(dir, { keepFrames: true, exports: [] }, {});
-    assert.equal(readAnalysis(result).shots.find((shot) => shot.id === 'S001').claims.shotSize.value, 'CU');
+    assert.equal(readAnalysis(result).shots.find((shot) => shot.id === 'S001').claims.shotSize.value, 'cu');
     assert.ok(result.labelWarnings.some((warning) => warning.includes('B002') && warning.includes('S001')), result.labelWarnings.join('\n'));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -708,8 +762,8 @@ test('mergeAgentLabels lets the later batch win for a repeated shot and keeps a 
 test('mergeAgentLabels keeps the duplicate-label warning out of labelErrors, rowsIncomplete and partialReasons', async () => {
   const dir = writeJobDir('flucto-merge-warning-', {
     batches: {
-      B001: labelBatch('B001', [{ shotId: 'S001', shotSize: 'WS' }, { shotId: 'S002', shotSize: 'MS' }]),
-      B002: labelBatch('B002', [{ shotId: 'S001', shotSize: 'CU' }]),
+      B001: labelBatch('B001', [{ shotId: 'S001', shotSize: 'ws' }, { shotId: 'S002', shotSize: 'ms' }]),
+      B002: labelBatch('B002', [{ shotId: 'S001', shotSize: 'cu' }]),
     },
   });
   try {
@@ -719,6 +773,37 @@ test('mergeAgentLabels keeps the duplicate-label warning out of labelErrors, row
     assert.equal(result.rowsIncomplete, false);
     assert.deepEqual(result.visionSummary.partialReasons, []);
     assert.equal(readAnalysis(result).status, 'completed');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/** A taxonomy whose anchors are the whole-word craft terms the short label codes stand for. */
+const writeCraftDir = (parent, anchors) => {
+  const craftDir = path.join(parent, 'craft');
+  fs.mkdirSync(craftDir, { recursive: true });
+  const header = 'technique_id,craft_domain,lifecycle_stage,title_ko,title_en,definition,when_to_use,how_to_apply,pitfalls,anchor_terms_ko,anchor_terms_en,signal_hints,source_book,source_locator,evidence_level,taxonomy_version';
+  const rows = anchors.map((anchor, index) => `T-${index + 1},camera,04-production,기법,Technique,정의,쓰임,적용,주의,,${anchor},,,,reviewed,1`);
+  fs.writeFileSync(path.join(craftDir, 'taxonomy.csv'), `${[header, ...rows].join('\r\n')}\r\n`, 'utf8');
+  return craftDir;
+};
+
+test('mergeAgentLabels expands short label codes into taxonomy terms so --craft anchors match', async () => {
+  const dir = writeJobDir('flucto-merge-craft-terms-', {
+    batches: { B001: labelBatch('B001', [{ shotId: 'S001', shotSize: 'cu', angle: 'ots', cameraMotion: 'track' }]) },
+  });
+  try {
+    const craftDir = writeCraftDir(dir, ['close-up', 'over-the-shoulder', 'tracking']);
+    const result = await mergeAgentLabels(dir, { craftDir, keepFrames: true, exports: [] }, {});
+    const data = readAnalysis(result);
+    validateAnalysisRun(data);
+    assert.equal(data.shots.find((shot) => shot.id === 'S001').claims.shotSize.value, 'cu', 'the claim keeps the written code');
+    assert.deepEqual(
+      data.shots.find((shot) => shot.id === 'S001').techniqueApplicationIds.map((id) => id.replace('TA-S001-', '')).sort(),
+      ['T-1', 'T-2', 'T-3'],
+      JSON.stringify(data.techniqueApplications),
+    );
+    assert.equal(data.shots.find((shot) => shot.id === 'S002').techniqueApplicationIds.length, 0);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -741,7 +826,7 @@ test('mergeAgentLabels treats an empty array label as UNKNOWN and a non-empty on
 test('mergeAgentLabels ignores a scene proposal with an unusable id and reports it in labelErrors', async () => {
   const dir = writeJobDir('flucto-merge-bad-scene-', {
     batches: {
-      B001: labelBatch('B001', [{ shotId: 'S001', shotSize: 'MS' }], [
+      B001: labelBatch('B001', [{ shotId: 'S001', shotSize: 'ms' }], [
         { sceneId: 'bad id!', shotIds: ['S001'], location: '골목', summary: '추격', rationale: '같은 장소' },
       ]),
     },
@@ -761,7 +846,7 @@ test('mergeAgentLabels ignores a scene proposal with an unusable id and reports 
 test('mergeAgentLabels never reuses an agent-chosen SC-U001 for a fallback scene', async () => {
   const dir = writeJobDir('flucto-merge-scene-collision-', {
     batches: {
-      B001: labelBatch('B001', [{ shotId: 'S001', shotSize: 'MS' }], [
+      B001: labelBatch('B001', [{ shotId: 'S001', shotSize: 'ms' }], [
         { sceneId: 'SC-U001', shotIds: ['S001'], location: '골목', summary: '추격', rationale: '같은 장소' },
       ]),
     },
@@ -780,7 +865,7 @@ test('mergeAgentLabels never reuses an agent-chosen SC-U001 for a fallback scene
 });
 
 test('mergeAgentLabels succeeds after the source video is deleted and stamps the prepare-time hash', async () => {
-  const dir = writeJobDir('flucto-merge-moved-source-', { batches: { B001: labelBatch('B001', [{ shotId: 'S001', shotSize: 'MS' }]) } });
+  const dir = writeJobDir('flucto-merge-moved-source-', { batches: { B001: labelBatch('B001', [{ shotId: 'S001', shotSize: 'ms' }]) } });
   try {
     const state = JSON.parse(fs.readFileSync(path.join(dir, 'prepare-state.json'), 'utf8'));
     fs.rmSync(state.videoPath);
@@ -793,7 +878,7 @@ test('mergeAgentLabels succeeds after the source video is deleted and stamps the
 });
 
 test('mergeAgentLabels stamps the prepare-time hash even when the source file was replaced', async () => {
-  const dir = writeJobDir('flucto-merge-replaced-source-', { batches: { B001: labelBatch('B001', [{ shotId: 'S001', shotSize: 'MS' }]) } });
+  const dir = writeJobDir('flucto-merge-replaced-source-', { batches: { B001: labelBatch('B001', [{ shotId: 'S001', shotSize: 'ms' }]) } });
   try {
     const state = JSON.parse(fs.readFileSync(path.join(dir, 'prepare-state.json'), 'utf8'));
     fs.writeFileSync(state.videoPath, 'a different video');
@@ -805,7 +890,7 @@ test('mergeAgentLabels stamps the prepare-time hash even when the source file wa
 });
 
 test('mergeAgentLabels does not list stale legacy CSVs as artifacts', async () => {
-  const dir = writeJobDir('flucto-merge-stale-csv-', { batches: { B001: labelBatch('B001', [{ shotId: 'S001', shotSize: 'MS' }]) } });
+  const dir = writeJobDir('flucto-merge-stale-csv-', { batches: { B001: labelBatch('B001', [{ shotId: 'S001', shotSize: 'ms' }]) } });
   try {
     fs.writeFileSync(path.join(dir, 'shotlog.csv'), 'stale', 'utf8');
     fs.writeFileSync(path.join(dir, 'techniques.csv'), 'stale', 'utf8');
@@ -821,7 +906,7 @@ test('mergeAgentLabels does not list stale legacy CSVs as artifacts', async () =
 test('mergeAgentLabels assigns each shot to one agent scene and falls back to SC-U ids', async () => {
   const dir = writeJobDir('flucto-merge-scenes-', {
     batches: {
-      B001: labelBatch('B001', [{ shotId: 'S001', shotSize: 'MS' }], [
+      B001: labelBatch('B001', [{ shotId: 'S001', shotSize: 'ms' }], [
         { sceneId: 'SC-A001', shotIds: ['S001'], location: '골목', summary: '추격', rationale: '같은 장소' },
         { sceneId: 'SC-A002', shotIds: ['S001'], location: '옥상', summary: null, rationale: '중복 제안' },
       ]),
@@ -842,7 +927,7 @@ test('mergeAgentLabels assigns each shot to one agent scene and falls back to SC
 
 test('mergeAgentLabels carries the measured camera motion into the claims and the timeline', async () => {
   const dir = writeJobDir('flucto-merge-camera-', {
-    batches: { B001: labelBatch('B001', [{ shotId: 'S001', cameraMotion: '팬' }]) },
+    batches: { B001: labelBatch('B001', [{ shotId: 'S001', cameraMotion: 'pan' }]) },
     camera: { S001: { panPxPerS: -18.4, tiltPxPerS: 0.5, zoomTrend: -0.12, method: 'vidstabdetect' } },
   });
   try {
@@ -881,7 +966,7 @@ test('the labeling instructions explain the measured camera motion as a hint', (
 });
 
 test('mergeAgentLabels deletes frames/ unless keepFrames and still succeeds on a second run', async () => {
-  const dir = writeJobDir('flucto-merge-frames-', { batches: { B001: labelBatch('B001', [{ shotId: 'S001', shotSize: 'MS' }]) } });
+  const dir = writeJobDir('flucto-merge-frames-', { batches: { B001: labelBatch('B001', [{ shotId: 'S001', shotSize: 'ms' }]) } });
   try {
     const kept = await mergeAgentLabels(dir, { keepFrames: true, exports: [] }, {});
     assert.equal(kept.success, true);
@@ -907,7 +992,7 @@ test('mergeAgentLabels fails with a message naming prepare-state.json when the d
 });
 
 test('labelingStatus lists the batch without a label file and the invalid ones', () => {
-  const dir = writeJobDir('flucto-status-', { batches: { B001: labelBatch('B001', [{ shotId: 'S001', shotSize: 'MS' }]) } });
+  const dir = writeJobDir('flucto-status-', { batches: { B001: labelBatch('B001', [{ shotId: 'S001', shotSize: 'ms' }]) } });
   try {
     const status = labelingStatus(dir);
     assert.equal(status.shotCount, 2);
@@ -936,7 +1021,7 @@ test('writeTimelineExports writes DES-12 action_shots.csv with UNKNOWN for missi
   try {
     const shots = [
       timelineShot('S001', 0, 1.5, {
-        shotId: 'S001', segment: 'action', zone: 'Z1', screenDirection: 'L>R', shotSize: 'MS', angle: 'low', cameraMotion: 'pan', threatInFrame: true, lineup: false,
+        shotId: 'S001', segment: 'action', zone: 'Z1', screenDirection: 'L>R', shotSize: 'ms', angle: 'low', cameraMotion: 'pan', threatInFrame: true, lineup: false,
         beats: [{ t: 0.9, event: '타격', role: 'contact' }, { t: 0.4, event: '도약', role: 'launch' }],
       }),
       timelineShot('S002', 1.5, 3),
@@ -947,8 +1032,25 @@ test('writeTimelineExports writes DES-12 action_shots.csv with UNKNOWN for missi
     assert.ok(raw.startsWith(`\uFEFF${ACTION_SHOT_HEADER}\r\n`), 'UTF-8 BOM, exact header, CRLF');
     assert.ok(!raw.replace(/\r\n/g, '').includes('\n'), 'every line break is CRLF');
     const lines = raw.slice(1).split('\r\n');
-    assert.equal(lines[1], 'S001,0,1.5,action,Z1,L>R,MS,low,pan,true,launch>contact,도약 > 타격,false');
+    assert.equal(lines[1], 'S001,0,1.5,action,Z1,L>R,ms,low,pan,true,launch>contact,도약 > 타격,false');
     assert.equal(lines[2], 'S002,1.5,3,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('writeTimelineExports maps labels outside the DES-12 vocabulary to UNKNOWN in action_shots.csv only', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-timeline-des12-'));
+  try {
+    const shots = [timelineShot('S001', 0, 1.5, {
+      shotId: 'S001', segment: 'action', zone: 'Z1', screenDirection: 'L>R', shotSize: 'other', angle: 'other', cameraMotion: 'zoom', threatInFrame: false, lineup: false,
+    })];
+    writeTimelineExports(dir, { shots, scenes: [], segmentation: { mode: 'full', reason: null } }, ['action-shots']);
+    const action = readCsvText(path.join(dir, 'action_shots.csv')).slice(1).split('\r\n');
+    assert.equal(action[1], 'S001,0,1.5,action,Z1,L>R,UNKNOWN,UNKNOWN,UNKNOWN,false,UNKNOWN,UNKNOWN,false');
+    const timeline = readCsvText(path.join(dir, 'timeline.csv')).slice(1).split('\r\n');
+    assert.ok(timeline[1].includes(',other,other,'), timeline[1]);
+    assert.ok(timeline[1].includes(',zoom,'), 'timeline.csv keeps the value the agent wrote');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -959,7 +1061,7 @@ test('writeTimelineExports writes beats, dialogue and timeline files; on-demand 
   try {
     const shots = [
       timelineShot('S001', 10, 11.5, {
-        shotId: 'S001', shotSize: 'CU', angle: 'eye', cameraMotion: 'static', lightingType: 'key', props: ['가방'], directionNotes: '정면 응시',
+        shotId: 'S001', shotSize: 'cu', angle: 'eye', cameraMotion: 'static', lightingType: 'key', props: ['가방'], directionNotes: '정면 응시',
         characters: [{ ref: '주인공', expression: '긴장', action: '달리기' }],
         beats: [{ t: 10.4, event: '접촉', role: 'contact' }],
       }, { dialogue: [{ startS: 10.2, endS: 11, text: '가자, "지금"', spansCut: true }], camera: { panPxPerS: 12.5, tiltPxPerS: 0, zoomTrend: 0.1, method: 'vidstabdetect' } }),
@@ -1009,10 +1111,10 @@ test('writeTimelineExports writes beats, dialogue and timeline files; on-demand 
 
 test('buildPromptBlocks keeps blocks within 3.0 s and at most two events, splitting a long shot at beats', () => {
   const shots = [
-    timelineShot('S001', 0, 1.2, { shotId: 'S001', cameraMotion: 'pan', shotSize: 'WS', angle: 'eye' }),
+    timelineShot('S001', 0, 1.2, { shotId: 'S001', cameraMotion: 'pan', shotSize: 'ws', angle: 'eye' }),
     timelineShot('S002', 1.2, 2.2),
     timelineShot('S003', 2.2, 6.2, {
-      shotId: 'S003', cameraMotion: 'static', shotSize: 'MS',
+      shotId: 'S003', cameraMotion: 'static', shotSize: 'ms',
       beats: [{ t: 3.2, event: '도약', role: 'launch' }, { t: 3.9, event: '타격', role: 'contact' }, { t: 4.7, event: '쓰러짐', role: 'reaction' }],
     }),
   ];
@@ -1022,7 +1124,7 @@ test('buildPromptBlocks keeps blocks within 3.0 s and at most two events, splitt
     assert.ok(block.endS - block.startS <= 3 + 1e-9, `${block.startS}-${block.endS}`);
     assert.ok(block.events.length <= 2);
   }
-  assert.equal(blocks[0].camera, 'pan WS eye');
+  assert.equal(blocks[0].camera, 'pan ws eye');
   assert.deepEqual(blocks[0].shotIds, ['S001', 'S002']);
   assert.equal(blocks[0].result, null);
   assert.equal(blocks[0].events.length, 0);
@@ -1032,9 +1134,9 @@ test('buildPromptBlocks keeps blocks within 3.0 s and at most two events, splitt
   assert.equal(blocks[1].result, null, 'a beat on the split point opens the next piece');
   assert.deepEqual(blocks[2].events, ['쓰러짐']);
   assert.equal(blocks[2].result, '쓰러짐');
-  assert.equal(blocks[1].camera, 'static MS');
+  assert.equal(blocks[1].camera, 'static ms');
   assert.equal(blocks[blocks.length - 1].endS, 6.2);
-  assert.equal(blocks[2].camera, 'static MS', 'pieces of one split shot share its camera');
+  assert.equal(blocks[2].camera, 'static ms', 'pieces of one split shot share its camera');
 });
 
 test('buildPromptBlocks splits a beat-free span over 3 s evenly and reports UNKNOWN camera without a label', () => {
@@ -1064,7 +1166,7 @@ test('mergeAgentLabels with exports action-shots and prompt-blocks writes every 
   const dir = writeJobDir('flucto-merge-exports-', {
     batches: {
       B001: labelBatch('B001', [
-        { shotId: 'S001', shotSize: 'MS', cameraMotion: 'pan', beats: [{ t: 0.5, event: '타격', role: 'contact' }, { t: 9, event: '범위 밖', role: 'release' }] },
+        { shotId: 'S001', shotSize: 'ms', cameraMotion: 'pan', beats: [{ t: 0.5, event: '타격', role: 'contact' }, { t: 9, event: '범위 밖', role: 'release' }] },
       ], [{ sceneId: 'SC-A001', shotIds: ['S001'], location: '골목', rationale: '같은 장소' }]),
     },
     dialogue: { S001: [{ startS: 0.2, endS: 1, text: '첫 대사', spansCut: false }] },

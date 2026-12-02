@@ -113,6 +113,8 @@ export interface ShotSignals {
 /** Optional vision-LLM semantic labels, all ESTIMATED at best. */
 export interface ShotSemanticLabels {
   shotSize?: string;
+  /** Agent mode only: the camera angle as a taxonomy term, so anchors like "eye-level" can match. */
+  angle?: string;
   cameraMotion?: string;
   cameraAxis?: string;
   lightingType?: string;

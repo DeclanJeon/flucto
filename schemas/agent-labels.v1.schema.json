@@ -168,15 +168,31 @@
           "minLength": 1
         },
         "shotSize": {
-          "type": [
-            "string",
-            "null"
+          "enum": [
+            "macro",
+            "ecu",
+            "cu",
+            "mcu",
+            "ms",
+            "fs",
+            "ws",
+            "ews",
+            "topdown",
+            "other",
+            null
           ]
         },
         "angle": {
-          "type": [
-            "string",
-            "null"
+          "enum": [
+            "low",
+            "eye",
+            "high",
+            "top",
+            "pov",
+            "ots",
+            "dutch",
+            "other",
+            null
           ]
         },
         "composition": {
@@ -186,9 +202,20 @@
           ]
         },
         "cameraMotion": {
-          "type": [
-            "string",
-            "null"
+          "enum": [
+            "static",
+            "track",
+            "handheld",
+            "whip",
+            "push",
+            "pull",
+            "orbit",
+            "crane",
+            "tilt",
+            "pan",
+            "zoom",
+            "other",
+            null
           ]
         },
         "cameraAxis": {
@@ -306,7 +333,8 @@
             "setpiece",
             "dialogue",
             "establishing",
-            "other"
+            "other",
+            null
           ]
         },
         "threatInFrame": {
@@ -328,7 +356,12 @@
           }
         },
         "confidence": {
-          "type": "number"
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
         },
         "unseen": {
           "type": "array",

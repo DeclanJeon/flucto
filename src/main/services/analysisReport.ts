@@ -294,7 +294,7 @@ export const writeStructuredAnalysisReport = async (input: {
           kind: 'frame',
           range: secondsRange(observation.startS, observation.endS),
           evidenceLevel: 'OBSERVED',
-          summary: `Agent-viewed contact sheet for ${observation.shotId}: the calling agent read the rendered sheet with its own vision model; flucto sent no frames anywhere.`,
+          summary: `Contact sheet rendered by flucto for ${observation.shotId}; the label batch from ${agentModelLabel ?? 'the calling agent'} reports reading it. Flucto cannot observe that reading and sent no frames anywhere.`,
           generator: 'Flucto contact sheet + calling agent vision',
           modelVersion: agentModelLabel,
           transmittedExternally: null,

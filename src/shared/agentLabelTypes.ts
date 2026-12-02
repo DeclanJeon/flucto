@@ -3,6 +3,18 @@ import type { SegmentationMode, ShotSignals } from './analysisTypes.js';
 export type BeatRole = 'anticipation' | 'launch' | 'contact' | 'reaction' | 'trace' | 'release' | 'other';
 export type ShotSegment = 'action' | 'release' | 'setpiece' | 'dialogue' | 'establishing' | 'other';
 
+/**
+ * Closed label vocabularies. They must stay identical to the enums in
+ * schemas/agent-labels.v1.schema.json, which is what actually rejects a batch file.
+ */
+export const SHOT_SIZES = ['macro', 'ecu', 'cu', 'mcu', 'ms', 'fs', 'ws', 'ews', 'topdown', 'other'] as const;
+export const SHOT_ANGLES = ['low', 'eye', 'high', 'top', 'pov', 'ots', 'dutch', 'other'] as const;
+export const CAMERA_MOTIONS = ['static', 'track', 'handheld', 'whip', 'push', 'pull', 'orbit', 'crane', 'tilt', 'pan', 'zoom', 'other'] as const;
+
+export type ShotSize = typeof SHOT_SIZES[number];
+export type ShotAngle = typeof SHOT_ANGLES[number];
+export type CameraMotion = typeof CAMERA_MOTIONS[number];
+
 export interface AgentBeat {
   t: number;
   event: string;
@@ -21,10 +33,10 @@ export interface AgentCharacter {
 
 export interface AgentShotLabel {
   shotId: string;
-  shotSize?: string | null;
-  angle?: string | null;
+  shotSize?: ShotSize | null;
+  angle?: ShotAngle | null;
   composition?: string | null;
-  cameraMotion?: string | null;
+  cameraMotion?: CameraMotion | null;
   cameraAxis?: string | null;
   lensFeel?: string | null;
   transitionIn?: string | null;
@@ -43,11 +55,12 @@ export interface AgentShotLabel {
   narrativeFunction?: string | null;
   screenDirection?: string | null;
   zone?: string | null;
-  segment?: ShotSegment;
+  segment?: ShotSegment | null;
   threatInFrame?: boolean | null;
   lineup?: boolean | null;
   beats?: AgentBeat[];
-  confidence?: number;
+  /** 0–1 as the agent reported it; null when it could not judge. */
+  confidence?: number | null;
   unseen?: string[];
 }
 

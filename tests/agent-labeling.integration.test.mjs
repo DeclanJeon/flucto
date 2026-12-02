@@ -689,10 +689,10 @@ test('prepare → agent labels → merge writes an agent-labelled analysis.json 
       labeledBy: { agent: 'pi', model: 'test-vision' },
       shots: [
         {
-          shotId: 'S001', shotSize: 'MS', palette: '흑백', segment: 'establishing', confidence: 0.6,
+          shotId: 'S001', shotSize: 'ms', palette: '흑백', segment: 'establishing', confidence: 0.6,
           beats: [{ t: Number((firstShot.startS + 0.5).toFixed(3)), event: '정지 화면 유지', role: 'other' }],
         },
-        { shotId: 'S002', shotSize: 'WS', cameraMotion: 'static' },
+        { shotId: 'S002', shotSize: 'ws', cameraMotion: 'static' },
       ],
       scenes: [{ sceneId: 'SC-A001', shotIds: ['S001', 'S002'], location: '스튜디오', summary: '색 전환', rationale: '같은 배경' }],
     }), 'utf8');
@@ -714,7 +714,7 @@ test('prepare → agent labels → merge writes an agent-labelled analysis.json 
 
     const data = readJson(merged.analysisJsonPath);
     const labeled = data.shots.find((shot) => shot.id === 'S001');
-    assert.equal(labeled.claims.shotSize.value, 'MS');
+    assert.equal(labeled.claims.shotSize.value, 'ms');
     assert.equal(labeled.claims.shotSize.evidenceLevel, 'INFERRED');
     assert.equal(labeled.claims.shotSize.confidence, 0.6);
     assert.equal(labeled.claims.beats.value.length, 1);

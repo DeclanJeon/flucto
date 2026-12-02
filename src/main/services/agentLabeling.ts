@@ -729,12 +729,39 @@ const readLabelBatchFile = (filePath: string): LabelBatchRead | null => {
   return { ok: false, errors: validation.errors.map((error) => `${name} does not match the label schema: ${error}`) };
 };
 
+/**
+ * Craft taxonomy anchors are whole words ("close-up", "tracking"), so the short label
+ * codes are expanded before the matcher compares them. Codes that are already words
+ * (`pan`, `static`, `low`, `dutch`, …) stay as they are.
+ */
+const CRAFT_TERM_BY_LABEL_CODE: Record<string, string> = {
+  ecu: 'extreme close-up',
+  cu: 'close-up',
+  mcu: 'medium close-up',
+  ms: 'medium shot',
+  fs: 'full shot',
+  ws: 'wide shot',
+  ews: 'extreme wide shot',
+  topdown: 'top-down',
+  eye: 'eye-level',
+  ots: 'over-the-shoulder',
+  pov: 'pov',
+  track: 'tracking',
+  whip: 'whip pan',
+  push: 'push-in',
+  pull: 'pull-out',
+};
+
+const craftTermFor = (code: string | null | undefined): string | undefined =>
+  code ? CRAFT_TERM_BY_LABEL_CODE[code] ?? code : undefined;
+
 /** The subset of an agent label the taxonomy matcher and the production plan text read. */
 const toSemanticLabels = (label: AgentShotLabel): ShotSemanticLabels => {
   const subjectKind = (label.characters ?? []).map((character) => character.ref.trim()).filter(Boolean).join(', ');
   const candidate: ShotSemanticLabels = {
-    shotSize: label.shotSize ?? undefined,
-    cameraMotion: label.cameraMotion ?? undefined,
+    shotSize: craftTermFor(label.shotSize),
+    angle: craftTermFor(label.angle),
+    cameraMotion: craftTermFor(label.cameraMotion),
     cameraAxis: label.cameraAxis ?? undefined,
     lightingType: label.lightingType ?? undefined,
     palette: label.palette ?? undefined,
