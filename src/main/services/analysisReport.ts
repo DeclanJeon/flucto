@@ -177,13 +177,13 @@ export interface AgentReportInput {
   labeledBy: Array<{ agent: string; model: string }>;
 }
 
-interface AgentSceneAssignment {
+export interface AgentSceneAssignment {
   sceneIdByShot: Map<string, string>;
   proposalBySceneId: Map<string, AgentSceneProposal>;
 }
 
 /** First proposal wins per shot; every shot the agent left out joins a contiguous `SC-U###` run. */
-const assignAgentScenes = (observations: ShotObservation[], proposals: AgentSceneProposal[]): AgentSceneAssignment => {
+export const assignAgentScenes = (observations: ShotObservation[], proposals: AgentSceneProposal[]): AgentSceneAssignment => {
   const knownShotIds = new Set(observations.map((observation) => observation.shotId));
   const sceneIdByShot = new Map<string, string>();
   const proposalBySceneId = new Map<string, AgentSceneProposal>();

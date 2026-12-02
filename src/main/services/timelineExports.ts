@@ -1,0 +1,292 @@
+/**
+ * Timeline exports written by `analyze merge`: timeline.csv, beats.csv, dialogue.csv
+ * and timeline.md always, action_shots.csv (DES-12 columns) and prompt_blocks.md on demand.
+ * Every label here is an agent estimate; the files say so and carry no media.
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import type {
+  AgentBeat,
+  AgentSceneProposal,
+  AgentShotLabel,
+  CameraMotionMeasure,
+  LabelingRequest,
+  ShotDialogue,
+} from '../../shared/agentLabelTypes.js';
+import type { SegmentationMode } from '../../shared/analysisTypes.js';
+import { formatTimecode } from '../../shared/analysisTypes.js';
+import { writeCsvFile } from '../analysis/csvWriter.js';
+
+export interface TimelineShot {
+  shotId: string;
+  sceneId: string;
+  startS: number;
+  endS: number;
+  label: AgentShotLabel | null;
+  dialogue: ShotDialogue[];
+  camera: CameraMotionMeasure | null;
+}
+
+export interface TimelineExportData {
+  shots: TimelineShot[];
+  scenes: AgentSceneProposal[];
+  segmentation: SegmentationMode;
+  /** Source file name shown in the timeline.md header. */
+  videoName?: string;
+  dialogueSource?: LabelingRequest['dialogueSource'];
+}
+
+export type TimelineExportKind = 'action-shots' | 'prompt-blocks';
+
+export interface PromptBlock {
+  startS: number;
+  endS: number;
+  shotIds: string[];
+  camera: string;
+  events: string[];
+  result: string | null;
+  dialogue: string[];
+}
+
+export const MAX_PROMPT_BLOCK_S = 3;
+const UNKNOWN = 'UNKNOWN';
+const EPSILON = 1e-6;
+const ACTION_SHOT_COLUMNS = ['cut', 't_start', 't_end', 'segment', 'zone', 'screen_dir', 'shot_size', 'angle', 'camera_move', 'threat_in_frame', 'beat_role', 'cause_chain', 'lineup'];
+
+const round3 = (value: number): number => Math.round(value * 1000) / 1000;
+const sortedBeats = (label: AgentShotLabel | null): AgentBeat[] => [...(label?.beats ?? [])].sort((a, b) => a.t - b.t);
+const textOrUnknown = (value: string | null | undefined): string => (value && value.trim() ? value : UNKNOWN);
+const booleanOrUnknown = (value: boolean | null | undefined): string => (typeof value === 'boolean' ? String(value) : UNKNOWN);
+const joinPresent = (values: Array<string | null | undefined>, separator: string): string => values.filter((value): value is string => Boolean(value && value.trim())).join(separator);
+
+const describeCharacter = (character: NonNullable<AgentShotLabel['characters']>[number]): string => {
+  const detail = joinPresent([character.expression, character.action], '/');
+  return detail ? `${character.ref}(${detail})` : character.ref;
+};
+
+const describeDialogueSource = (source: LabelingRequest['dialogueSource'] | undefined): string => {
+  if (!source || source.kind === 'none') return 'none';
+  return [source.kind, source.language, source.automatic === true ? 'auto' : null].filter(Boolean).join(':');
+};
+
+const writeTimelineCsv = (filePath: string, shots: TimelineShot[]): void => {
+  const columns = [
+    'shot_id', 'scene_id', 'start_s', 'end_s', 'duration_s', 'segment', 'shot_size', 'angle', 'composition', 'camera_motion', 'camera_axis',
+    'lens_feel', 'transition_in', 'technique', 'lighting_type', 'light_direction', 'palette', 'contrast', 'characters', 'location', 'environment',
+    'time_of_day', 'background', 'props', 'direction_notes', 'narrative_function', 'screen_direction', 'zone', 'threat_in_frame', 'lineup',
+    'confidence', 'beat_count', 'measured_pan_px_s', 'measured_tilt_px_s', 'measured_zoom_trend', 'dialogue_text',
+  ];
+  writeCsvFile(filePath, columns, shots.map((shot) => {
+    const label = shot.label;
+    return [
+      shot.shotId, shot.sceneId, round3(shot.startS), round3(shot.endS), round3(shot.endS - shot.startS),
+      label?.segment, label?.shotSize, label?.angle, label?.composition, label?.cameraMotion, label?.cameraAxis,
+      label?.lensFeel, label?.transitionIn, (label?.technique ?? []).join(' | '), label?.lightingType, label?.lightDirection, label?.palette, label?.contrast,
+      (label?.characters ?? []).map(describeCharacter).join(' | '), label?.location, label?.environment,
+      label?.timeOfDay, label?.background, (label?.props ?? []).join(' | '), label?.directionNotes, label?.narrativeFunction, label?.screenDirection, label?.zone,
+      typeof label?.threatInFrame === 'boolean' ? String(label.threatInFrame) : '', typeof label?.lineup === 'boolean' ? String(label.lineup) : '',
+      label?.confidence, label ? (label.beats ?? []).length : '',
+      shot.camera?.panPxPerS, shot.camera?.tiltPxPerS, shot.camera?.zoomTrend,
+      shot.dialogue.map((cue) => cue.text).join(' / '),
+    ];
+  }));
+};
+
+const writeBeatsCsv = (filePath: string, shots: TimelineShot[]): void => {
+  const rows = shots.flatMap((shot) => sortedBeats(shot.label).map((beat) => [shot.shotId, round3(beat.t), round3(beat.t - shot.startS), beat.role, beat.event]));
+  writeCsvFile(filePath, ['shot_id', 't', 't_rel', 'role', 'event'], rows);
+};
+
+const writeDialogueCsv = (filePath: string, shots: TimelineShot[], source: LabelingRequest['dialogueSource'] | undefined): void => {
+  const sourceLabel = describeDialogueSource(source);
+  const rows = shots.flatMap((shot) => shot.dialogue.map((cue) => [shot.shotId, round3(cue.startS), round3(cue.endS), cue.text, String(cue.spansCut), sourceLabel]));
+  writeCsvFile(filePath, ['shot_id', 'start_s', 'end_s', 'text', 'spans_cut', 'source'], rows);
+};
+
+const writeActionShotsCsv = (filePath: string, shots: TimelineShot[]): void => {
+  writeCsvFile(filePath, ACTION_SHOT_COLUMNS, shots.map((shot) => {
+    const label = shot.label;
+    const beats = sortedBeats(label);
+    return [
+      shot.shotId, round3(shot.startS), round3(shot.endS), textOrUnknown(label?.segment), textOrUnknown(label?.zone), textOrUnknown(label?.screenDirection),
+      textOrUnknown(label?.shotSize), textOrUnknown(label?.angle), textOrUnknown(label?.cameraMotion), booleanOrUnknown(label?.threatInFrame),
+      beats.length > 0 ? beats.map((beat) => beat.role).join('>') : UNKNOWN,
+      beats.length > 0 ? beats.map((beat) => beat.event).join(' > ') : UNKNOWN,
+      booleanOrUnknown(label?.lineup),
+    ];
+  }));
+};
+
+const formatDuration = (seconds: number): string => `${round3(Math.max(0, seconds)).toFixed(2)}s`;
+const formatRange = (startS: number, endS: number): string => `${formatTimecode(startS)}–${formatTimecode(endS)}`;
+
+const describeShotLines = (shot: TimelineShot): string[] => {
+  const label = shot.label;
+  const lines: string[] = [];
+  if (!label) {
+    lines.push('- 라벨 없음 (UNKNOWN)');
+  } else {
+    const camera = joinPresent([
+      label.shotSize ? `shotSize ${label.shotSize}` : null,
+      label.angle ? `angle ${label.angle}` : null,
+      label.cameraMotion ? `cameraMotion ${label.cameraMotion}` : null,
+      label.lightingType ? `lighting ${label.lightingType}` : null,
+    ], ' · ');
+    if (camera) lines.push(`- ${camera}`);
+    const characters = (label.characters ?? []).map(describeCharacter).join(', ');
+    if (characters) lines.push(`- 인물: ${characters}`);
+    if (label.props && label.props.length > 0) lines.push(`- 소품: ${label.props.join(', ')}`);
+    if (label.directionNotes) lines.push(`- 연출: ${label.directionNotes}`);
+  }
+  for (const beat of sortedBeats(label)) {
+    lines.push(`- ${formatTimecode(beat.t)} (+${round3(beat.t - shot.startS).toFixed(2)}s) [${beat.role}] ${beat.event}`);
+  }
+  for (const cue of shot.dialogue) lines.push(`> ${cue.text}`);
+  if (shot.camera) {
+    lines.push(`- 측정 카메라 움직임: pan ${shot.camera.panPxPerS} px/s, tilt ${shot.camera.tiltPxPerS} px/s, zoom ${shot.camera.zoomTrend}`);
+  }
+  return lines;
+};
+
+const describeScene = (sceneId: string, group: TimelineShot[], proposal: AgentSceneProposal | undefined): string => {
+  const summary = proposal ? joinPresent([proposal.location, proposal.summary], ' · ') || proposal.rationale : '';
+  const range = formatRange(Math.min(...group.map((shot) => shot.startS)), Math.max(...group.map((shot) => shot.endS)));
+  return `## ${sceneId} (${range})${summary ? ` — ${summary}` : ''}`;
+};
+
+const buildTimelineMarkdown = (data: TimelineExportData): string => {
+  const lines: string[] = [`# 타임라인${data.videoName ? ` — ${data.videoName}` : ''}`, ''];
+  if (data.segmentation.mode === 'sampled') {
+    lines.push('> 샘플 모드: 컷 경계가 아니라 일정 간격 구간입니다.');
+    if (data.segmentation.reason) lines.push(`> 사유: ${data.segmentation.reason}`);
+  } else {
+    lines.push('> 분할 모드: 컷 경계 기준(full)');
+  }
+  lines.push('> 모든 라벨은 에이전트 추정값(INFERRED)입니다. 측정값이 아니므로 검수가 필요합니다.');
+  lines.push('> 대사는 참고용이며 그대로 옮기지 않습니다 (DES-12 §9).', '');
+  const proposalBySceneId = new Map(data.scenes.map((scene) => [scene.sceneId, scene]));
+  const groups = new Map<string, TimelineShot[]>();
+  for (const shot of data.shots) groups.set(shot.sceneId, [...(groups.get(shot.sceneId) ?? []), shot]);
+  for (const [sceneId, group] of groups) {
+    lines.push(describeScene(sceneId, group, proposalBySceneId.get(sceneId)), '');
+    for (const shot of group) {
+      lines.push(`### ${shot.shotId} ${formatRange(shot.startS, shot.endS)} (${formatDuration(shot.endS - shot.startS)})`, ...describeShotLines(shot), '');
+    }
+  }
+  return `${lines.join('\n')}\n`;
+};
+
+interface ShotPiece {
+  shot: TimelineShot;
+  startS: number;
+  endS: number;
+  isFirst: boolean;
+  isLast: boolean;
+}
+
+/** Splits a shot longer than the block limit at beat times; a beat-free stretch over the limit splits evenly. */
+const splitShot = (shot: TimelineShot): ShotPiece[] => {
+  if (shot.endS - shot.startS <= MAX_PROMPT_BLOCK_S + EPSILON) return [{ shot, startS: shot.startS, endS: shot.endS, isFirst: true, isLast: true }];
+  const points = Array.from(new Set(sortedBeats(shot.label).map((beat) => beat.t).filter((t) => t > shot.startS + EPSILON && t < shot.endS - EPSILON))).concat(shot.endS);
+  const bounds: Array<[number, number]> = [];
+  let cursor = shot.startS;
+  while (cursor < shot.endS - EPSILON) {
+    const reachable = points.filter((point) => point > cursor + EPSILON && point <= cursor + MAX_PROMPT_BLOCK_S + EPSILON);
+    if (reachable.length > 0) {
+      const next = reachable[reachable.length - 1];
+      bounds.push([cursor, next]);
+      cursor = next;
+      continue;
+    }
+    const next = points.find((point) => point > cursor + EPSILON) ?? shot.endS;
+    const count = Math.ceil((next - cursor) / MAX_PROMPT_BLOCK_S - EPSILON);
+    const step = (next - cursor) / count;
+    for (let index = 0; index < count; index += 1) bounds.push([cursor + step * index, index === count - 1 ? next : cursor + step * (index + 1)]);
+    cursor = next;
+  }
+  return bounds.map(([startS, endS], index) => ({ shot, startS: round3(startS), endS: round3(endS), isFirst: index === 0, isLast: index === bounds.length - 1 }));
+};
+
+const beatsOfPiece = (piece: ShotPiece): AgentBeat[] =>
+  sortedBeats(piece.shot.label).filter((beat) => (piece.isFirst || beat.t >= piece.startS) && (piece.isLast || beat.t < piece.endS));
+
+const dialogueOfPiece = (piece: ShotPiece): ShotDialogue[] =>
+  piece.isFirst && piece.isLast
+    ? piece.shot.dialogue
+    : piece.shot.dialogue.filter((cue) => cue.startS < piece.endS - EPSILON && cue.endS > piece.startS + EPSILON);
+
+const cameraOf = (shot: TimelineShot): string => joinPresent([shot.label?.cameraMotion, shot.label?.shotSize, shot.label?.angle], ' ') || UNKNOWN;
+
+/** Groups consecutive shot pieces into blocks of at most 3.0 s: a draft for review, never a final prompt. */
+export const buildPromptBlocks = (shots: TimelineShot[]): PromptBlock[] => {
+  const blocks: Array<{ startS: number; endS: number; pieces: ShotPiece[] }> = [];
+  for (const piece of shots.flatMap(splitShot)) {
+    const current = blocks[blocks.length - 1];
+    if (current && piece.endS - current.startS <= MAX_PROMPT_BLOCK_S + EPSILON) {
+      current.endS = piece.endS;
+      current.pieces.push(piece);
+    } else {
+      blocks.push({ startS: piece.startS, endS: piece.endS, pieces: [piece] });
+    }
+  }
+  return blocks.map((block) => {
+    const beats = block.pieces.flatMap(beatsOfPiece);
+    const dialogue: string[] = [];
+    const seenCues = new Set<string>();
+    for (const cue of block.pieces.flatMap(dialogueOfPiece)) {
+      const key = `${cue.startS}|${cue.endS}|${cue.text}`;
+      if (seenCues.has(key)) continue;
+      seenCues.add(key);
+      dialogue.push(cue.text);
+    }
+    return {
+      startS: round3(block.startS),
+      endS: round3(block.endS),
+      shotIds: Array.from(new Set(block.pieces.map((piece) => piece.shot.shotId))),
+      camera: cameraOf(block.pieces[0].shot),
+      events: beats.slice(0, 2).map((beat) => beat.event),
+      result: [...beats].reverse().find((beat) => beat.role === 'reaction' || beat.role === 'trace')?.event ?? null,
+      dialogue,
+    };
+  });
+};
+
+const buildPromptBlocksMarkdown = (shots: TimelineShot[]): string => {
+  const lines = [
+    '# 프롬프트 블록 (초안)',
+    '',
+    '> 에이전트 추정 라벨에서 자동으로 묶은 초안입니다. 반드시 검수한 뒤 사용하세요.',
+    '> 대사는 참고용이며 그대로 옮기지 않습니다 (DES-12 §9).',
+    '',
+  ];
+  buildPromptBlocks(shots).forEach((block, index) => {
+    lines.push(
+      `## Block ${index + 1} (${formatRange(block.startS, block.endS)}) · ${block.shotIds.join(', ')}`,
+      `카메라: ${block.camera}`,
+      `사건: ${block.events.length > 0 ? block.events.join(' / ') : UNKNOWN}`,
+      `결과: ${block.result ?? UNKNOWN}`,
+      `대사: ${block.dialogue.length > 0 ? block.dialogue.join(' / ') : '없음'}`,
+      '',
+    );
+  });
+  return `${lines.join('\n')}\n`;
+};
+
+/** Writes the timeline files into `dir` and returns their absolute paths. */
+export const writeTimelineExports = (dir: string, data: TimelineExportData, exports: TimelineExportKind[]): string[] => {
+  fs.mkdirSync(dir, { recursive: true });
+  const paths: string[] = [];
+  const target = (name: string): string => {
+    const filePath = path.join(dir, name);
+    paths.push(filePath);
+    return filePath;
+  };
+  writeTimelineCsv(target('timeline.csv'), data.shots);
+  writeBeatsCsv(target('beats.csv'), data.shots);
+  writeDialogueCsv(target('dialogue.csv'), data.shots, data.dialogueSource);
+  fs.writeFileSync(target('timeline.md'), buildTimelineMarkdown(data), 'utf8');
+  if (exports.includes('action-shots')) writeActionShotsCsv(target('action_shots.csv'), data.shots);
+  if (exports.includes('prompt-blocks')) fs.writeFileSync(target('prompt_blocks.md'), buildPromptBlocksMarkdown(data.shots), 'utf8');
+  return paths;
+};

@@ -13,6 +13,7 @@ import addFormats from 'ajv-formats';
 import { buildContactSheetArgs, escapeDrawtext, resolveSheetFont, tileSizeFor } from '../dist-electron/main/analysis/contactSheet.js';
 import { labelingStatus, mergeAgentLabels } from '../dist-electron/main/services/agentLabeling.js';
 import { writeStructuredAnalysisReport } from '../dist-electron/main/services/analysisReport.js';
+import { buildPromptBlocks, writeTimelineExports } from '../dist-electron/main/services/timelineExports.js';
 
 const baseBatch = () => ({ batchId: 'B001', labeledBy: { agent: 'pi', model: 'm' }, shots: [{ shotId: 'S001' }] });
 
@@ -459,7 +460,7 @@ test('mergeAgentLabels rejects an unknown shotId and an out-of-range beat while 
     assert.equal(result.signalOnlyShots, 1);
     assert.equal(result.shotlogPath, null);
     assert.equal(result.techniquesPath, null);
-    assert.deepEqual(result.timelinePaths, []);
+    assert.deepEqual(result.timelinePaths.map((file) => path.basename(file)), ['timeline.csv', 'beats.csv', 'dialogue.csv', 'timeline.md']);
     assert.ok(result.labelErrors.some((error) => error.includes('S999')), result.labelErrors.join('\n'));
     assert.ok(result.labelErrors.some((error) => /beat/i.test(error) && error.includes('S001')), result.labelErrors.join('\n'));
     const data = readAnalysis(result);
@@ -706,6 +707,164 @@ test('labelingStatus lists the batch without a label file and the invalid ones',
     assert.equal(invalid.invalidBatches[0].batchId, 'B002');
     assert.ok(invalid.invalidBatches[0].errors.some((error) => error.includes('labeledBy')), invalid.invalidBatches[0].errors.join('\n'));
     assert.equal(invalid.labeledShots, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+const timelineShot = (shotId, startS, endS, label = null, extra = {}) => ({ shotId, sceneId: 'SC-A001', startS, endS, label, dialogue: [], camera: null, ...extra });
+const readCsvText = (file) => fs.readFileSync(file, 'utf8');
+const ACTION_SHOT_HEADER = 'cut,t_start,t_end,segment,zone,screen_dir,shot_size,angle,camera_move,threat_in_frame,beat_role,cause_chain,lineup';
+
+test('writeTimelineExports writes DES-12 action_shots.csv with UNKNOWN for missing label fields', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-timeline-action-'));
+  try {
+    const shots = [
+      timelineShot('S001', 0, 1.5, {
+        shotId: 'S001', segment: 'action', zone: 'Z1', screenDirection: 'L>R', shotSize: 'MS', angle: 'low', cameraMotion: 'pan', threatInFrame: true, lineup: false,
+        beats: [{ t: 0.9, event: '타격', role: 'contact' }, { t: 0.4, event: '도약', role: 'launch' }],
+      }),
+      timelineShot('S002', 1.5, 3),
+    ];
+    const paths = writeTimelineExports(dir, { shots, scenes: [], segmentation: { mode: 'full', reason: null } }, ['action-shots']);
+    assert.ok(paths.includes(path.join(dir, 'action_shots.csv')));
+    const raw = readCsvText(path.join(dir, 'action_shots.csv'));
+    assert.ok(raw.startsWith(`\uFEFF${ACTION_SHOT_HEADER}\r\n`), 'UTF-8 BOM, exact header, CRLF');
+    assert.ok(!raw.replace(/\r\n/g, '').includes('\n'), 'every line break is CRLF');
+    const lines = raw.slice(1).split('\r\n');
+    assert.equal(lines[1], 'S001,0,1.5,action,Z1,L>R,MS,low,pan,true,launch>contact,도약 > 타격,false');
+    assert.equal(lines[2], 'S002,1.5,3,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('writeTimelineExports writes beats, dialogue and timeline files; on-demand files only when requested', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-timeline-base-'));
+  try {
+    const shots = [
+      timelineShot('S001', 10, 11.5, {
+        shotId: 'S001', shotSize: 'CU', angle: 'eye', cameraMotion: 'static', lightingType: 'key', props: ['가방'], directionNotes: '정면 응시',
+        characters: [{ ref: '주인공', expression: '긴장', action: '달리기' }],
+        beats: [{ t: 10.4, event: '접촉', role: 'contact' }],
+      }, { dialogue: [{ startS: 10.2, endS: 11, text: '가자, "지금"', spansCut: true }], camera: { panPxPerS: 12.5, tiltPxPerS: 0, zoomTrend: 0.1, method: 'vidstabdetect' } }),
+      timelineShot('S002', 11.5, 13, null, { sceneId: 'SC-U001' }),
+    ];
+    const scenes = [
+      { sceneId: 'SC-A001', shotIds: ['S001'], location: '골목', summary: '추격', rationale: '같은 장소' },
+      { sceneId: 'SC-U001', shotIds: ['S002'], rationale: 'fallback: no agent scene proposal' },
+    ];
+    const paths = writeTimelineExports(dir, {
+      shots, scenes, segmentation: { mode: 'sampled', reason: 'no cuts' }, videoName: 'clip.mp4',
+      dialogueSource: { kind: 'platform-captions', language: 'ko', automatic: true },
+    }, []);
+    assert.deepEqual(paths.map((file) => path.basename(file)), ['timeline.csv', 'beats.csv', 'dialogue.csv', 'timeline.md']);
+    assert.ok(!fs.existsSync(path.join(dir, 'action_shots.csv')));
+    assert.ok(!fs.existsSync(path.join(dir, 'prompt_blocks.md')));
+    for (const name of ['timeline.csv', 'beats.csv', 'dialogue.csv']) {
+      const raw = readCsvText(path.join(dir, name));
+      assert.ok(raw.startsWith('\uFEFF'), `${name} BOM`);
+      assert.ok(raw.endsWith('\r\n'), `${name} CRLF`);
+    }
+    const beats = readCsvText(path.join(dir, 'beats.csv')).slice(1).split('\r\n');
+    assert.equal(beats[0], 'shot_id,t,t_rel,role,event');
+    assert.equal(beats[1], 'S001,10.4,0.4,contact,접촉');
+    const dialogue = readCsvText(path.join(dir, 'dialogue.csv')).slice(1).split('\r\n');
+    assert.equal(dialogue[0], 'shot_id,start_s,end_s,text,spans_cut,source');
+    assert.equal(dialogue[1], 'S001,10.2,11,"가자, ""지금""",true,platform-captions:ko:auto');
+    const timeline = readCsvText(path.join(dir, 'timeline.csv')).slice(1).split('\r\n');
+    assert.ok(timeline[1].includes('가자, "지금"') || timeline[1].includes('"가자, ""지금"""'));
+    assert.ok(timeline[2].startsWith('S002,SC-U001,11.5,13,1.5,'));
+    const markdown = fs.readFileSync(path.join(dir, 'timeline.md'), 'utf8');
+    assert.match(markdown, /clip\.mp4/);
+    assert.match(markdown, /샘플 모드: 컷 경계가 아니라 일정 간격 구간입니다/);
+    assert.match(markdown, /모든 라벨은 에이전트 추정값\(INFERRED\)입니다/);
+    assert.match(markdown, /대사는 참고용이며 그대로 옮기지 않습니다/);
+    assert.match(markdown, /## SC-A001 \(00:00:10\.000–00:00:11\.500\) — 골목 · 추격/);
+    assert.match(markdown, /### S001 00:00:10\.000–00:00:11\.500 \(1\.50s\)/);
+    assert.match(markdown, /- 00:00:10\.400 \(\+0\.40s\) \[contact\] 접촉/);
+    assert.match(markdown, /> 가자, "지금"/);
+    assert.match(markdown, /측정 카메라 움직임: pan 12\.5/);
+    assert.match(markdown, /## SC-U001 .* — fallback: no agent scene proposal/);
+    assert.match(markdown, /- 라벨 없음 \(UNKNOWN\)/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('buildPromptBlocks keeps blocks within 3.0 s and at most two events, splitting a long shot at beats', () => {
+  const shots = [
+    timelineShot('S001', 0, 1.2, { shotId: 'S001', cameraMotion: 'pan', shotSize: 'WS', angle: 'eye' }),
+    timelineShot('S002', 1.2, 2.2),
+    timelineShot('S003', 2.2, 6.2, {
+      shotId: 'S003', cameraMotion: 'static', shotSize: 'MS',
+      beats: [{ t: 3.2, event: '도약', role: 'launch' }, { t: 3.9, event: '타격', role: 'contact' }, { t: 4.7, event: '쓰러짐', role: 'reaction' }],
+    }),
+  ];
+  const blocks = buildPromptBlocks(shots);
+  assert.ok(blocks.length >= 3);
+  for (const block of blocks) {
+    assert.ok(block.endS - block.startS <= 3 + 1e-9, `${block.startS}-${block.endS}`);
+    assert.ok(block.events.length <= 2);
+  }
+  assert.equal(blocks[0].camera, 'pan WS eye');
+  assert.deepEqual(blocks[0].shotIds, ['S001', 'S002']);
+  assert.equal(blocks[0].result, null);
+  assert.equal(blocks[0].events.length, 0);
+  assert.equal(blocks[1].startS, 2.2);
+  assert.deepEqual(blocks[1].shotIds, ['S003']);
+  assert.deepEqual(blocks[1].events, ['도약', '타격']);
+  assert.equal(blocks[1].result, null, 'a beat on the split point opens the next piece');
+  assert.deepEqual(blocks[2].events, ['쓰러짐']);
+  assert.equal(blocks[2].result, '쓰러짐');
+  assert.equal(blocks[1].camera, 'static MS');
+  assert.equal(blocks[blocks.length - 1].endS, 6.2);
+  assert.equal(blocks[2].camera, 'static MS', 'pieces of one split shot share its camera');
+});
+
+test('buildPromptBlocks splits a beat-free span over 3 s evenly and reports UNKNOWN camera without a label', () => {
+  const blocks = buildPromptBlocks([timelineShot('S001', 0, 7.5)]);
+  assert.deepEqual(blocks.map((block) => [block.startS, block.endS]), [[0, 2.5], [2.5, 5], [5, 7.5]]);
+  assert.ok(blocks.every((block) => block.camera === 'UNKNOWN' && block.shotIds[0] === 'S001'));
+});
+
+test('writeTimelineExports prompt_blocks.md lists Block sections with the draft notice', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-timeline-blocks-'));
+  try {
+    const shots = [timelineShot('S001', 0, 2, { shotId: 'S001', cameraMotion: 'pan', beats: [{ t: 1, event: '충돌', role: 'contact' }, { t: 1.5, event: '파편', role: 'trace' }] }, { dialogue: [{ startS: 0, endS: 1, text: '대사 하나', spansCut: false }] })];
+    writeTimelineExports(dir, { shots, scenes: [], segmentation: { mode: 'full', reason: null } }, ['prompt-blocks']);
+    const markdown = fs.readFileSync(path.join(dir, 'prompt_blocks.md'), 'utf8');
+    assert.match(markdown, /초안/);
+    assert.match(markdown, /## Block 1 \(00:00:00\.000–00:00:02\.000\) · S001/);
+    assert.match(markdown, /카메라: pan/);
+    assert.match(markdown, /사건: 충돌 \/ 파편/);
+    assert.match(markdown, /결과: 파편/);
+    assert.match(markdown, /대사: 대사 하나/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('mergeAgentLabels with exports action-shots and prompt-blocks writes every timeline file and lists them', async () => {
+  const dir = writeJobDir('flucto-merge-exports-', {
+    batches: {
+      B001: labelBatch('B001', [
+        { shotId: 'S001', shotSize: 'MS', cameraMotion: 'pan', beats: [{ t: 0.5, event: '타격', role: 'contact' }, { t: 9, event: '범위 밖', role: 'release' }] },
+      ], [{ sceneId: 'SC-A001', shotIds: ['S001'], location: '골목', rationale: '같은 장소' }]),
+    },
+    dialogue: { S001: [{ startS: 0.2, endS: 1, text: '첫 대사', spansCut: false }] },
+  });
+  try {
+    const result = await mergeAgentLabels(dir, { keepFrames: false, exports: ['action-shots', 'prompt-blocks'] }, {});
+    const names = ['timeline.csv', 'beats.csv', 'dialogue.csv', 'timeline.md', 'action_shots.csv', 'prompt_blocks.md'];
+    assert.deepEqual(result.timelinePaths.map((file) => path.basename(file)), names);
+    for (const name of names) assert.ok(fs.existsSync(path.join(dir, name)), name);
+    const markdown = fs.readFileSync(path.join(dir, 'timeline.md'), 'utf8');
+    assert.match(markdown, /## SC-A001 .* — 골목/);
+    assert.match(markdown, /## SC-U001 .* — fallback: no agent scene proposal/);
+    assert.ok(!markdown.includes('범위 밖'), 'beats rejected by merge are not exported');
+    assert.ok(readCsvText(path.join(dir, 'dialogue.csv')).includes('S001,0.2,1,첫 대사,false,subs-file:ko'));
+    assert.ok(readCsvText(path.join(dir, 'beats.csv')).includes('S001,0.5,0.5,contact,타격'));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

@@ -52,9 +52,10 @@ import {
 import { selectMotionFrameTimes, uniformFrameTimes } from '../analysis/framePlan.js';
 import { extractTranscript, parseCaptionFile } from '../transcript/captionExtractor.js';
 import { AGENT_LABELING_INSTRUCTIONS } from './agentLabelingInstructions.js';
-import { writeStructuredAnalysisReport } from './analysisReport.js';
+import { assignAgentScenes, writeStructuredAnalysisReport } from './analysisReport.js';
 import { matchTechniques, segmentFromProbeAndRows, shotIdFor } from './cinematicAnalysis.js';
 import { loadCraftTaxonomy } from './craftTaxonomy.js';
+import { writeTimelineExports, type TimelineExportData, type TimelineShot } from './timelineExports.js';
 
 export const PREPARE_STATE_FILE = 'prepare-state.json';
 export const LABELING_REQUEST_FILE = 'labeling-request.json';
@@ -567,6 +568,34 @@ const toSemanticLabels = (label: AgentShotLabel): ShotSemanticLabels => {
   return Object.fromEntries(Object.entries(candidate).filter(([, value]) => value !== undefined)) as ShotSemanticLabels;
 };
 
+const FALLBACK_SCENE_RATIONALE = 'fallback: no agent scene proposal';
+
+/** Timeline input with the final scene ids; shots the agent left out get a synthesized SC-U scene. */
+const buildTimelineExportData = (
+  state: PrepareState,
+  observations: ShotObservation[],
+  labels: Map<string, AgentShotLabel>,
+  proposals: AgentSceneProposal[],
+): TimelineExportData => {
+  const assignment = assignAgentScenes(observations, proposals);
+  const shots: TimelineShot[] = observations.map((observation) => ({
+    shotId: observation.shotId,
+    sceneId: assignment.sceneIdByShot.get(observation.shotId) ?? observation.sceneId,
+    startS: observation.startS,
+    endS: observation.endS,
+    label: labels.get(observation.shotId) ?? null,
+    dialogue: state.dialogue?.[observation.shotId] ?? [],
+    camera: state.camera?.[observation.shotId] ?? null,
+  }));
+  const scenes: AgentSceneProposal[] = [];
+  for (const sceneId of new Set(shots.map((shot) => shot.sceneId))) {
+    const shotIds = shots.filter((shot) => shot.sceneId === sceneId).map((shot) => shot.shotId);
+    const proposal = assignment.proposalBySceneId.get(sceneId);
+    scenes.push(proposal ? { ...proposal, shotIds } : { sceneId, shotIds, rationale: FALLBACK_SCENE_RATIONALE });
+  }
+  return { shots, scenes, segmentation: state.segmentation, videoName: path.basename(state.videoPath), dialogueSource: state.dialogueSource };
+};
+
 /**
  * Merges the agent's label batches into the measured prepare state and writes the
  * structured report. Invalid batches, unknown shot ids and out-of-range beats are
@@ -742,6 +771,9 @@ export const mergeAgentLabels = async (
     },
   });
 
+  progress('emit', observations.length, 'Writing the timeline exports');
+  const timelinePaths = writeTimelineExports(resolved, buildTimelineExportData(state, observations, labels, scenes), opts.exports);
+
   if (!opts.keepFrames) fs.rmSync(path.join(resolved, FRAMES_DIR), { recursive: true, force: true });
 
   return {
@@ -765,8 +797,7 @@ export const mergeAgentLabels = async (
     matchedTechniqueCount: new Set(observations.flatMap((observation) => observation.matchedTechniqueIds)).size,
     labelErrors,
     labelWarnings,
-    // The timeline export writer is not wired into merge yet; opts.exports selects its files once it is.
-    timelinePaths: [],
+    timelinePaths,
   };
 };
 
