@@ -172,7 +172,7 @@ test('buildContactSheetArgs builds one input per time, xstack grid, escaped tile
   assert.match(graph, /xstack=inputs=5:layout=0_0\|384_0\|768_0\|1152_0\|0_216:fill=black/);
   assert.ok(graph.includes('00\\:00\\:01.500 (+0.50s)'));
   assert.ok(graph.includes('scale=384:216:force_original_aspect_ratio=decrease,pad=384:216:(ow-iw)/2:(oh-ih)/2,setsar=1'));
-  assert.ok(graph.includes('pad=iw:ih+36:0:36:black'));
+  assert.ok(graph.includes('pad=max(iw\\,440):ih+36:0:36:black'));
   assert.ok(graph.includes('S001 · 00\\:00\\:01.000–00\\:00\\:04.000'));
   assert.deepEqual(args.slice(-6, -1), ['-frames:v', '1', '-q:v', '3', '-y']);
   assert.equal(args.at(-1), '/tmp/out/S001.jpg');

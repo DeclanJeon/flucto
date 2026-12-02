@@ -15,6 +15,8 @@ const TILE_LONG_EDGE = 384;
 const DEFAULT_TILE_SIZE: TileSize = { width: 384, height: 216 };
 const MAX_COLUMNS = 4;
 const HEADER_HEIGHT = 36;
+/** Keeps a single portrait tile's header text from being clipped. */
+const MIN_SHEET_WIDTH = 440;
 const HEADER_FONT_SIZE = 20;
 const TILE_FONT_SIZE = 16;
 
@@ -95,7 +97,7 @@ export const buildContactSheetArgs = (input: ContactSheetArgsInput): string[] =>
       'setsar=1',
     ];
     if (fontPath) {
-      const label = `${formatTimecode(t)} (+${(t - startS).toFixed(2)}s)`;
+      const label = `${formatTimecode(t)} (+${Math.max(0, t - startS).toFixed(2)}s)`;
       filters.push(drawtext(
         fontPath, label,
         `fontsize=${TILE_FONT_SIZE}:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=3:x=4:y=h-th-4`,
@@ -117,7 +119,7 @@ export const buildContactSheetArgs = (input: ContactSheetArgsInput): string[] =>
   if (fontPath) {
     const header = `${shotId} · ${formatTimecode(startS)}–${formatTimecode(endS)}`;
     steps.push(
-      `${current}pad=iw:ih+${HEADER_HEIGHT}:0:${HEADER_HEIGHT}:black,${drawtext(
+      `${current}pad=max(iw\\,${MIN_SHEET_WIDTH}):ih+${HEADER_HEIGHT}:0:${HEADER_HEIGHT}:black,${drawtext(
         fontPath, header,
         `fontsize=${HEADER_FONT_SIZE}:fontcolor=white:x=8:y=(${HEADER_HEIGHT}-th)/2`,
       )}[out]`,

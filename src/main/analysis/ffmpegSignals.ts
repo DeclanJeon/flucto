@@ -63,7 +63,7 @@ interface RunBufferResult {
   code: number;
 }
 
-/** stdout as raw Buffer — used ONLY for in-memory JPEG pipes. */
+/** stdout as raw Buffer — used for in-memory JPEG pipes and for contact sheet rendering (stdout stays empty there; the sheet is written to disk). */
 const MAX_KEYFRAME_PIPE_BYTES = 24 * 1024 * 1024;
 
 export const runBuffered = (file: string, args: string[]): Promise<RunBufferResult> => {
