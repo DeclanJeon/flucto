@@ -1037,6 +1037,7 @@ const runAnalyzePrepare = async (options: CliOptions): Promise<number> => {
     }, {
       ffmpegPath: binaries.ffmpegPath,
       ...(binaries.ytDlpPath ? { ytDlpPath: binaries.ytDlpPath } : {}),
+      captionNetwork: resolveNetwork(options),
       onProgress: (progress) => writeAnalysisProgress(options, progress),
     });
     if (options.json) {

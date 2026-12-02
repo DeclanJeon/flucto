@@ -307,7 +307,7 @@ test('prepareAgentLabeling refuses a different source video in the same dir', { 
   }
 });
 
-test('prepareAgentLabeling samples the detail range at 4 fps and leaves other shots motion-based', {
+test('prepareAgentLabeling adds the 4 fps detail sheets after the motion sheet and leaves other shots motion-based', {
   skip: prepareSkip,
 }, async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-prepare-detail-'));
@@ -320,10 +320,100 @@ test('prepareAgentLabeling samples the detail range at 4 fps and leaves other sh
     );
     const request = readJson(result.requestPath);
     const detailed = request.shots.find((shot) => shot.shotId === 'S001');
-    assert.deepEqual(detailed.sheets.flatMap((sheet) => sheet.tiles.map((tile) => tile.t)), [0.5, 0.75, 1]);
+    assert.equal(detailed.sheets.length, 2, '--detail adds a sheet instead of replacing the motion sheet');
+    assert.equal(detailed.sheets[0].path, path.join(outputDir, 'frames', 'S001.jpg'));
+    assert.equal(detailed.sheets[1].path, path.join(outputDir, 'frames', 'S001-2.jpg'));
+    assert.ok(fs.existsSync(detailed.sheets[1].path));
+    const motionTiles = detailed.sheets[0].tiles.map((tile) => tile.t);
+    assert.ok(motionTiles.length >= 4, 'the whole shot keeps its motion-based sheet');
+    assert.ok(motionTiles.some((t) => t > 1.0), 'the motion sheet still covers the part outside --detail');
+    assert.deepEqual(detailed.sheets[1].tiles.map((tile) => tile.t), [0.5, 0.75, 1]);
     const untouched = request.shots.find((shot) => shot.shotId === 'S002');
+    assert.equal(untouched.sheets.length, 1);
     assert.ok(untouched.sheets[0].tiles.length >= 4, 'shots outside --detail keep motion-based selection');
     assert.ok(untouched.sheets[0].tiles.some((tile) => tile.t > 1.0));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('prepareAgentLabeling refuses a non-empty dir that was never prepared and leaves its frames/ intact', {
+  skip: prepareSkip,
+}, async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-prepare-guard-'));
+  try {
+    const videoPath = writeColorVideo(path.join(root, 'v.mp4'), ['black', 'white', 'red']);
+    const projectDir = path.join(root, 'project');
+    fs.mkdirSync(path.join(projectDir, 'frames'), { recursive: true });
+    fs.writeFileSync(path.join(projectDir, 'frames', 'render_0001.png'), 'user image sequence', 'utf8');
+    await assert.rejects(
+      () => prepareAgentLabeling(prepareInput(videoPath, projectDir), { ffmpegPath }),
+      (error) => /prepare-state\.json/.test(error.message) && /-o/.test(error.message) && /frames/.test(error.message),
+    );
+    assert.equal(fs.readFileSync(path.join(projectDir, 'frames', 'render_0001.png'), 'utf8'), 'user image sequence');
+    assert.deepEqual(fs.readdirSync(projectDir), ['frames']);
+
+    // An empty dir (and the labels/ an interrupted run left behind) stays usable.
+    const emptyDir = path.join(root, 'job');
+    fs.mkdirSync(path.join(emptyDir, 'labels'), { recursive: true });
+    const prepared = await prepareAgentLabeling(prepareInput(videoPath, emptyDir), { ffmpegPath });
+    assert.equal(prepared.shotCount, 3);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('prepareAgentLabeling warns about stale label files when it regenerates, and merge repeats the warning', {
+  skip: prepareSkip,
+}, async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-prepare-stale-'));
+  try {
+    const first = writeColorVideo(path.join(root, 'first.mp4'), ['black', 'white', 'red']);
+    const other = writeColorVideo(path.join(root, 'other.mp4'), ['navy', 'yellow', 'white']);
+    const outputDir = path.join(root, 'job');
+    await prepareAgentLabeling(prepareInput(first, outputDir), { ffmpegPath });
+    const labelPath = path.join(outputDir, 'labels', 'B001.json');
+    fs.writeFileSync(labelPath, JSON.stringify({
+      batchId: 'B001', labeledBy: { agent: 'pi', model: 'test-vision' }, shots: [{ shotId: 'S001', shotSize: 'ms' }],
+    }), 'utf8');
+
+    const forced = await prepareAgentLabeling(prepareInput(other, outputDir, { force: true }), { ffmpegPath });
+    assert.ok(forced.warnings.some((warning) => warning.includes('B001.json')), forced.warnings.join('\n'));
+    assert.ok(fs.existsSync(labelPath), 'prepare never deletes labels/');
+
+    const { mergeAgentLabels } = await import('../dist-electron/main/services/agentLabeling.js');
+    const merged = await mergeAgentLabels(outputDir, { keepFrames: true, exports: [] }, {});
+    assert.ok(
+      merged.labelWarnings.some((warning) => warning.includes('B001') && /older than this prepare run/.test(warning)),
+      merged.labelWarnings.join('\n'),
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('prepareAgentLabeling re-renders the sheets a merge removed and warns when options changed', {
+  skip: prepareSkip,
+}, async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-prepare-refresh-'));
+  try {
+    const videoPath = writeColorVideo(path.join(root, 'v.mp4'), ['black', 'white', 'red']);
+    const outputDir = path.join(root, 'job');
+    const prepared = await prepareAgentLabeling(prepareInput(videoPath, outputDir), { ffmpegPath });
+    const labelPath = path.join(outputDir, 'labels', 'B001.json');
+    fs.writeFileSync(labelPath, 'kept by the agent', 'utf8');
+    fs.rmSync(path.join(outputDir, 'frames'), { recursive: true, force: true });
+
+    const reused = await prepareAgentLabeling(prepareInput(videoPath, outputDir, { batchSize: 2 }), { ffmpegPath });
+    assert.equal(reused.sheetCount, prepared.sheetCount);
+    assert.ok(reused.warnings.some((warning) => warning.includes('--batch-size') && warning.includes('--force')), reused.warnings.join('\n'));
+    assert.ok(reused.warnings.some((warning) => /re-rendered/.test(warning)), reused.warnings.join('\n'));
+    assert.ok(reused.warnings.some((warning) => /pass --force to regenerate/.test(warning)), reused.warnings.join('\n'));
+    for (const shot of readJson(reused.requestPath).shots) {
+      for (const sheet of shot.sheets) assert.ok(fs.existsSync(sheet.path), sheet.path);
+    }
+    assert.equal(fs.readFileSync(labelPath, 'utf8'), 'kept by the agent');
+    assert.deepEqual(fs.readdirSync(outputDir).filter((name) => name.startsWith('frames.tmp-')), []);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -344,12 +434,14 @@ test('prepareAgentLabeling splits a long detail range into -2 sheets and reports
     const request = readJson(result.requestPath);
     assert.equal(request.shots.length, 2);
     const first = request.shots[0];
-    assert.equal(first.sheets.length, 2, 'more than 12 tiles must spill onto a second sheet');
+    assert.equal(first.sheets.length, 3, 'the motion sheet plus detail tiles spilling onto a third sheet');
     assert.equal(first.sheets[0].path, path.join(outputDir, 'frames', 'S001.jpg'));
     assert.equal(first.sheets[1].path, path.join(outputDir, 'frames', 'S001-2.jpg'));
-    assert.ok(fs.existsSync(first.sheets[1].path));
-    assert.equal(first.sheets[0].tiles.length, 12);
-    assert.ok(first.sheets[1].tiles.length >= 1);
+    assert.equal(first.sheets[2].path, path.join(outputDir, 'frames', 'S001-3.jpg'));
+    for (const sheet of first.sheets) assert.ok(fs.existsSync(sheet.path), sheet.path);
+    assert.ok(first.sheets[0].tiles.length <= 8, 'sheet 0 stays the motion-based one');
+    assert.equal(first.sheets[1].tiles.length, 12);
+    assert.ok(first.sheets[2].tiles.length >= 1);
     assert.equal(result.sheetCount, request.shots.reduce((total, shot) => total + shot.sheets.length, 0));
 
     assert.ok(labelEvents.length >= 2);
@@ -381,6 +473,21 @@ test('prepareAgentLabeling warns about a missing subs file, still succeeds and r
     const reused = await prepareAgentLabeling(prepareInput(videoPath, outputDir, { subsPath }), { ffmpegPath });
     assert.ok(reused.warnings.some((warning) => warning.includes(subsPath)), 'persisted warning must reappear on reuse');
     assert.ok(reused.warnings.some((warning) => /Reused/.test(warning)));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('prepareAgentLabeling warns that --sub-lang needs a caption source for a local file', { skip: prepareSkip }, async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-prepare-sublang-'));
+  try {
+    const videoPath = writeColorVideo(path.join(root, 'v.mp4'), ['black', 'white']);
+    const result = await prepareAgentLabeling(
+      prepareInput(videoPath, path.join(root, 'job'), { subLang: 'ko' }),
+      { ffmpegPath },
+    );
+    assert.ok(result.warnings.some((warning) => warning.includes('--sub-lang') && warning.includes('--subs')), result.warnings.join('\n'));
+    assert.equal(readJson(result.requestPath).dialogueSource.kind, 'none');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

@@ -25,8 +25,10 @@ flucto analyze prepare ./reference.mp4 -o ./job --subs ./reference.ko.vtt --json
 flucto analyze prepare 'https://…' --allow-download --sub-lang ko -o ./job --json   # URL (다운로드 허용 시)
 ```
 
-- `-o`는 작업 폴더 자체다. 같은 영상으로 같은 폴더에 다시 실행하면 기존 준비 상태를 재사용하며, 다른 영상이거나 상태 파일이 손상돼 다시 만들어야 할 때만 `--force`.
-- 특정 구간을 촘촘히 보려면 `--detail 12.0-20.0`(초, 4fps 균등 시트). 배치 크기는 기본 10컷(`--batch-size 1-50`).
+- `-o`는 작업 폴더 자체다. **비어 있거나 새로 만들 폴더만** 쓴다(다른 파일이 있고 `prepare-state.json`이 없으면 prepare가 거부한다). 같은 영상으로 같은 폴더에 다시 실행하면 기존 준비 상태를 재사용하며, 다른 영상이거나 상태 파일이 손상돼 다시 만들어야 할 때만 `--force`.
+- `--force`로 다시 만들어도 `labels/`는 지우지 않는다. 다른 영상·다른 분할로 다시 만들었다면 **이전 라벨 파일을 먼저 지운다**. prepare가 남아 있는 파일 이름을 경고하고, merge도 준비 시각보다 오래된 라벨 파일을 `labelWarnings`로 알린다.
+- 특정 구간을 촘촘히 보려면 `--detail 12.0-20.0`(초, 4fps 균등 시트). 해당 컷의 기본 시트는 그대로 두고 상세 시트가 **추가**된다. 배치 크기는 기본 10컷(`--batch-size 1-50`).
+- 하위 명령에는 `--dry-run`을 쓸 수 없다.
 - JSON의 `shotCount`, `batchCount`, `sheetCount`, `warnings`를 확인한다. 컷이 300개를 넘으면 경고가 나오며, 사용자에게 구간을 좁힐지 확인한다.
 
 ### 2. 요청서 읽기

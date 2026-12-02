@@ -46,7 +46,8 @@ The example model may not be available on every account. `--allow-vision-api` st
 In this mode Flucto does not call any vision model. It measures shots, timecodes and camera motion, renders timecoded contact sheets, and **your own AI agent (for example one using the `flucto-media-research` skill) opens the sheets with its image-reading tool and writes the labels**. Flucto then merges labels, beats and caption dialogue into `analysis.json` and timeline exports. Flucto never sends the sheets anywhere; whether the agent's model provider sees them is governed by that agent. A model that cannot read images cannot be used for this mode.
 
 ```sh
-# 1. Measure and render sheets. -o is the job directory itself; re-running the same command resumes.
+# 1. Measure and render sheets. -o is the job directory itself (empty or new; prepare refuses a folder
+#    that holds other files and no prepare-state.json); re-running the same command resumes.
 flucto analyze prepare ./reference.mp4 -o ./job --subs ./reference.ko.vtt --json
 flucto analyze prepare 'https://www.youtube.com/watch?v=VIDEO_ID' --allow-download --sub-lang ko -o ./job --json
 
@@ -58,7 +59,9 @@ flucto analyze status ./job --json   # labeled X/Y shots, pending and invalid ba
 flucto analyze merge ./job --export action-shots,prompt-blocks --json
 ```
 
-Options: `--subs FILE` (VTT/SRT) or `--sub-lang LANG` (URL captions) supply dialogue cues; `--detail A-B` adds uniform 4 fps sheets for seconds A to B; `--batch-size N` sets shots per batch (1–50, default 10); `--force` regenerates a job directory prepared from another source or with a damaged state file; `merge --craft DIR` adds taxonomy technique matching; `merge --keep-frames` keeps the sheets.
+Options: `--subs FILE` (VTT/SRT) or `--sub-lang LANG` (URL captions, plus `--cookies`/`--cookies-from-browser`/`--proxy`/`--impersonate` as for `flucto md`) supply dialogue cues; `--detail A-B` adds uniform 4 fps sheets for seconds A to B on top of each shot's motion sheet; `--batch-size N` sets shots per batch (1–50, default 10); `--force` regenerates a job directory prepared from another source or with a damaged state file; `merge --craft DIR` adds taxonomy technique matching; `merge --keep-frames` keeps the sheets. A reuse run that passes different `--detail`, `--subs`, `--sub-lang`, `--batch-size` or `--scene-threshold` values keeps the prepared sheets and warns; `--force` rebuilds them. `--dry-run` is not supported by the subcommands.
+
+`--force` and stale labels: `prepare` never deletes `labels/`, so label files from the previous run survive a `--force` that measured a different video or used a different `--scene-threshold`. Prepare warns and names those files, and `merge` adds a `labelWarnings` entry for every label file older than the current prepare run. Delete them before merging unless they still describe the same shots.
 
 Outputs:
 

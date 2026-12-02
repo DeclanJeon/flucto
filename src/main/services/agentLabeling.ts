@@ -51,6 +51,7 @@ import {
   type SilenceInterval,
 } from '../analysis/ffmpegSignals.js';
 import { selectMotionFrameTimes, uniformFrameTimes } from '../analysis/framePlan.js';
+import type { CaptionNetworkOptions } from '../net/captionNetwork.js';
 import { extractTranscript, parseCaptionFile } from '../transcript/captionExtractor.js';
 import { AGENT_LABELING_INSTRUCTIONS } from './agentLabelingInstructions.js';
 import { assignAgentScenes, writeStructuredAnalysisReport } from './analysisReport.js';
@@ -62,6 +63,8 @@ export const PREPARE_STATE_FILE = 'prepare-state.json';
 export const LABELING_REQUEST_FILE = 'labeling-request.json';
 export const FRAMES_DIR = 'frames';
 export const LABELS_DIR = 'labels';
+/** Where `analyze prepare <url> -o <dir>` downloads the source before prepare runs. */
+const SOURCE_DIR = 'source';
 
 const DETAIL_FPS = 4;
 const MAX_TILES_PER_SHEET = 12;
@@ -79,6 +82,15 @@ const FRAME_EOF_GUARD_S = 0.04;
 const require = createRequire(import.meta.url);
 const AGENT_LABEL_SCHEMA_PATH = require.resolve('../../../schemas/agent-labels.v1.schema.json');
 
+/** Prepare-time options the sheets, batches and dialogue depend on; a reuse run compares them. */
+export interface PrepareOptions {
+  sceneThreshold: number;
+  batchSize: number;
+  detail: { startS: number; endS: number } | null;
+  subsPath: string | null;
+  subLang: string | null;
+}
+
 export interface PrepareState {
   version: 1;
   videoPath: string;
@@ -94,6 +106,8 @@ export interface PrepareState {
   cameraMotionBinary: string | null;
   dialogue: Record<string, ShotDialogue[]>;
   dialogueSource: LabelingRequest['dialogueSource'];
+  /** Absent in job dirs prepared before this field existed; a reuse run then skips the option comparison. */
+  options?: PrepareOptions;
   /** Replayed when a later run reuses this state. */
   warnings: string[];
   createdAt: string;
@@ -117,6 +131,8 @@ export interface PrepareAgentLabelingDeps {
   /** Preferred ffmpeg for the camera pass only; falls back like resolveVidstabFfmpeg. */
   vidstabFfmpegPath?: string;
   ytDlpPath?: string;
+  /** Cookies/proxy/impersonate for platform caption fetches, as `flucto md` uses them. */
+  captionNetwork?: CaptionNetworkOptions;
   onProgress?: (progress: AnalysisProgress) => void;
 }
 
@@ -220,6 +236,116 @@ const chunkTimes = (times: number[], perSheet: number): number[][] => {
 const sheetPathFor = (framesDir: string, shotId: string, sheetIndex: number): string =>
   path.join(framesDir, sheetIndex === 0 ? `${shotId}.jpg` : `${shotId}-${sheetIndex + 1}.jpg`);
 
+/** The only entries a first prepare may find in its own `-o` dir: the empty labels/ it creates and the source/ the CLI downloaded into. */
+const isPrepareOwnedEntry = (dir: string, name: string, sourceUrl: string | null): boolean => {
+  if (name === LABELS_DIR) {
+    try {
+      return fs.readdirSync(path.join(dir, LABELS_DIR)).length === 0;
+    } catch {
+      return false;
+    }
+  }
+  return name === SOURCE_DIR && sourceUrl !== null;
+};
+
+/**
+ * Without prepare-state.json the folder is not a flucto job dir: prepare would replace its
+ * `frames/` and write analysis files over same-named files. Refuse it instead.
+ */
+const assertDirIsFreeForPrepare = (dir: string, sourceUrl: string | null): void => {
+  let entries: string[];
+  try {
+    entries = fs.readdirSync(dir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
+  }
+  const blocking = entries.filter((name) => !isPrepareOwnedEntry(dir, name, sourceUrl)).sort();
+  if (blocking.length === 0) return;
+  throw new Error(
+    `${dir} is not empty (${blocking.slice(0, 5).join(', ')}${blocking.length > 5 ? ', …' : ''}) and has no ${PREPARE_STATE_FILE}: `
+    + `prepare replaces ${FRAMES_DIR}/ and writes its own files here. Choose an empty or new -o directory.`,
+  );
+};
+
+interface SheetRenderPlan {
+  shotId: string;
+  startS: number;
+  endS: number;
+  times: number[];
+  /** Final path inside frames/ that the request and the agent see. */
+  outPath: string;
+  /** Where the sheet is rendered until every sheet is done. */
+  tmpPath: string;
+}
+
+interface SheetRenderContext {
+  ffmpegPath: string;
+  videoPath: string;
+  fontPath: string | null;
+  tileSize: { width: number; height: number };
+  framesDir: string;
+  framesTmpDir: string;
+}
+
+/** Renders into frames.tmp-<pid> and swaps it into frames/ only when every sheet succeeded. */
+const renderSheetsAtomically = async (
+  plans: SheetRenderPlan[],
+  context: SheetRenderContext,
+  onSheetRendered?: (plan: SheetRenderPlan, renderedSheets: number) => void,
+): Promise<SheetRef[]> => {
+  let renderFailure: unknown = null;
+  let renderedSheets = 0;
+  fs.rmSync(context.framesTmpDir, { recursive: true, force: true });
+  fs.mkdirSync(context.framesTmpDir, { recursive: true });
+  const rendered = await mapWithConcurrency(plans, SHEET_CONCURRENCY, async (plan) => {
+    if (renderFailure) return null;
+    try {
+      const sheet = await renderContactSheet({
+        ffmpegPath: context.ffmpegPath,
+        videoPath: context.videoPath,
+        shotId: plan.shotId,
+        startS: plan.startS,
+        endS: plan.endS,
+        times: plan.times,
+        outPath: plan.tmpPath,
+        fontPath: context.fontPath,
+        tileSize: context.tileSize,
+      });
+      renderedSheets += 1;
+      onSheetRendered?.(plan, renderedSheets);
+      return { ...sheet, path: plan.outPath };
+    } catch (error) {
+      renderFailure = error;
+      return null;
+    }
+  });
+  if (renderFailure) {
+    fs.rmSync(context.framesTmpDir, { recursive: true, force: true });
+    throw renderFailure;
+  }
+  // Only a complete render replaces the previous frames/.
+  fs.rmSync(context.framesDir, { recursive: true, force: true });
+  fs.renameSync(context.framesTmpDir, context.framesDir);
+  return rendered as SheetRef[];
+};
+
+const PREPARE_OPTION_FLAGS: Array<[keyof PrepareOptions, string]> = [
+  ['sceneThreshold', '--scene-threshold'],
+  ['batchSize', '--batch-size'],
+  ['detail', '--detail'],
+  ['subsPath', '--subs'],
+  ['subLang', '--sub-lang'],
+];
+
+/** CLI flags whose current value differs from the one the stored sheets and batches were built with. */
+const changedPrepareOptions = (stored: PrepareOptions | undefined, requested: PrepareOptions): string[] => {
+  if (!stored) return [];
+  return PREPARE_OPTION_FLAGS
+    .filter(([key]) => JSON.stringify(stored[key] ?? null) !== JSON.stringify(requested[key] ?? null))
+    .map(([, flag]) => flag);
+};
+
 const mapWithConcurrency = async <T, R>(
   items: T[],
   limit: number,
@@ -274,6 +400,7 @@ const resolveDialogue = async (
       const transcript = await extractTranscript(input.sourceUrl, {
         language: input.subLang ?? null,
         binaries: { ytDlpPath: deps.ytDlpPath },
+        ...(deps.captionNetwork ? { network: deps.captionNetwork } : {}),
       });
       const language = transcript.metadata.language || input.subLang || null;
       const chosen = transcript.availableLanguages.find((candidate) => candidate.code === language) ?? null;
@@ -286,7 +413,12 @@ const resolveDialogue = async (
       return { cues: [], source: NO_DIALOGUE, warnings: [`Captions for ${input.sourceUrl} are unavailable: ${messageOf(error)}`] };
     }
   }
-  return { cues: [], source: NO_DIALOGUE, warnings: [] };
+  return {
+    cues: [],
+    source: NO_DIALOGUE,
+    // A local file has no caption source to pick a language from.
+    warnings: input.subLang ? [`--sub-lang ${input.subLang} needs a caption source: pass --subs <file> for a local video. This run has no dialogue.`] : [],
+  };
 };
 
 const reuseSummary = (
@@ -294,6 +426,7 @@ const reuseSummary = (
   requestPath: string,
   state: PrepareState,
   request: LabelingRequest,
+  warnings: string[],
 ): PrepareAgentLabelingResult => ({
   dir,
   requestPath,
@@ -301,7 +434,7 @@ const reuseSummary = (
   batchCount: request.batches.length,
   sheetCount: request.shots.reduce((total, shot) => total + shot.sheets.length, 0),
   dialogueCues: countDialogueCues(state.dialogue),
-  warnings: [...(state.warnings ?? []), 'Reused the existing prepare state for the same source video; pass force to regenerate.'],
+  warnings: [...(state.warnings ?? []), ...warnings, 'Reused the existing prepare state for the same source video; pass --force to regenerate.'],
 });
 
 export const prepareAgentLabeling = async (
@@ -314,6 +447,14 @@ export const prepareAgentLabeling = async (
   const labelsDir = path.join(dir, LABELS_DIR);
   const statePath = path.join(dir, PREPARE_STATE_FILE);
   const requestPath = path.join(dir, LABELING_REQUEST_FILE);
+  const requestedOptions: PrepareOptions = {
+    sceneThreshold: input.sceneThreshold,
+    batchSize: input.batchSize,
+    detail: input.detail ?? null,
+    subsPath: input.subsPath ?? null,
+    subLang: input.subLang ?? null,
+  };
+  if (!fs.existsSync(statePath)) assertDirIsFreeForPrepare(dir, input.sourceUrl ?? null);
   fs.mkdirSync(labelsDir, { recursive: true });
 
   const progress = (stage: AnalysisProgress['stage'], shotsTotal: number, shotsDone: number, message?: string): void => {
@@ -325,13 +466,45 @@ export const prepareAgentLabeling = async (
   const existingState = input.force ? null : readJsonFile<PrepareState>(statePath);
   if (existingState) {
     if (existingState.videoSha256 !== videoSha256) {
-      throw new Error(`${dir} was prepared from a different source video (sha256 mismatch); pass force to regenerate it.`);
+      throw new Error(`${dir} was prepared from a different source video (sha256 mismatch); pass --force to regenerate it.`);
     }
     const existingRequest = readJsonFile<LabelingRequest>(requestPath);
-    if (existingRequest) return reuseSummary(dir, requestPath, existingState, existingRequest);
+    if (existingRequest) {
+      const reuseWarnings: string[] = [];
+      const changedOptions = changedPrepareOptions(existingState.options, requestedOptions);
+      if (changedOptions.length > 0) {
+        reuseWarnings.push(`${changedOptions.join(', ')} differ from the prepared run; the stored sheets, batches and dialogue are reused unchanged. Pass --force to rebuild them.`);
+      }
+      if (!fs.existsSync(framesDir)) {
+        // A successful merge removes frames/; re-render the stored sheet plan and leave labels/ alone.
+        const sheetPlans: SheetRenderPlan[] = existingRequest.shots.flatMap((shot) => shot.sheets.map((sheet, sheetIndex) => ({
+          shotId: shot.shotId,
+          startS: shot.startS,
+          endS: shot.endS,
+          times: sheet.tiles.map((tile) => tile.t),
+          outPath: sheetPathFor(framesDir, shot.shotId, sheetIndex),
+          tmpPath: sheetPathFor(framesTmpDir, shot.shotId, sheetIndex),
+        })));
+        progress('label', existingRequest.shots.length, 0, `Re-rendering ${sheetPlans.length} missing contact sheet(s)`);
+        await renderSheetsAtomically(sheetPlans, {
+          ffmpegPath: deps.ffmpegPath,
+          videoPath: input.videoPath,
+          fontPath: resolveSheetFont(),
+          tileSize: tileSizeFor(existingState.probe.width, existingState.probe.height),
+          framesDir,
+          framesTmpDir,
+        });
+        reuseWarnings.push(`${FRAMES_DIR}/ was missing (a successful merge removes it); the contact sheets were re-rendered from the stored plan.`);
+      }
+      return reuseSummary(dir, requestPath, existingState, existingRequest, reuseWarnings);
+    }
   }
 
   const warnings: string[] = [];
+  const existingLabelFiles = fs.readdirSync(labelsDir).filter((name) => name.toLowerCase().endsWith('.json')).sort();
+  if (existingLabelFiles.length > 0) {
+    warnings.push(`${LABELS_DIR}/ already holds ${existingLabelFiles.join(', ')} from an earlier prepare run; prepare never deletes them, so merge would apply them to the shots measured now. Delete the stale files if this run uses a different source or segmentation.`);
+  }
   const probe = await probeVideo(deps.ffmpegPath, input.videoPath);
   progress('detect', 0, 0, `Scene, luma and motion passes (${probe.durationS.toFixed(0)}s video)`);
   const [sceneRows, lumaRows, motionRows, silences, audioRmsRows] = await Promise.all([
@@ -389,30 +562,19 @@ export const prepareAgentLabeling = async (
     warnings.push('vidstabdetect unavailable: camera motion not measured');
   }
 
-  interface SheetPlan {
-    shotId: string;
-    shotIndex: number;
-    sheetIndex: number;
-    startS: number;
-    endS: number;
-    times: number[];
-    /** Final path inside frames/ that the request and the agent see. */
-    outPath: string;
-    /** Where the sheet is rendered until every sheet is done. */
-    tmpPath: string;
-  }
-  const sheetPlans: SheetPlan[] = [];
+  const sheetPlans: SheetRenderPlan[] = [];
   for (const window of windows) {
     const shotId = shotIdFor(window.index);
+    const clamp = (times: number[]): number[] => clampFrameTimes(times, window.startS, window.endS, probe.durationS, probe.fps);
+    // The motion-based sheet always comes first; --detail only appends denser sheets for the overlap.
+    const chunks = chunkTimes(clamp(selectMotionFrameTimes(window, motionRows)), MAX_TILES_PER_SHEET);
     const detailRange = input.detail ? overlapRange(window, input.detail) : null;
-    const detailTimes = detailRange ? uniformFrameTimes(detailRange.startS, detailRange.endS, DETAIL_FPS) : [];
-    const planned = detailTimes.length > 0 ? detailTimes : selectMotionFrameTimes(window, motionRows);
-    const times = clampFrameTimes(planned, window.startS, window.endS, probe.durationS, probe.fps);
-    chunkTimes(times, MAX_TILES_PER_SHEET).forEach((chunk, sheetIndex) => {
+    if (detailRange) {
+      chunks.push(...chunkTimes(clamp(uniformFrameTimes(detailRange.startS, detailRange.endS, DETAIL_FPS)), MAX_TILES_PER_SHEET));
+    }
+    chunks.forEach((chunk, sheetIndex) => {
       sheetPlans.push({
         shotId,
-        shotIndex: window.index,
-        sheetIndex,
         startS: window.startS,
         endS: window.endS,
         times: chunk,
@@ -427,44 +589,17 @@ export const prepareAgentLabeling = async (
   const tileSize = tileSizeFor(probe.width, probe.height);
   const sheetsLeftByShot = new Map<string, number>();
   for (const plan of sheetPlans) sheetsLeftByShot.set(plan.shotId, (sheetsLeftByShot.get(plan.shotId) ?? 0) + 1);
-  let renderedSheets = 0;
   let shotsDone = 0;
-  let renderFailure: unknown = null;
-  fs.rmSync(framesTmpDir, { recursive: true, force: true });
-  fs.mkdirSync(framesTmpDir, { recursive: true });
-  const rendered = await mapWithConcurrency(sheetPlans, SHEET_CONCURRENCY, async (plan) => {
-    if (renderFailure) return null;
-    try {
-      const sheet = await renderContactSheet({
-        ffmpegPath: deps.ffmpegPath,
-        videoPath: input.videoPath,
-        shotId: plan.shotId,
-        startS: plan.startS,
-        endS: plan.endS,
-        times: plan.times,
-        outPath: plan.tmpPath,
-        fontPath,
-        tileSize,
-      });
-      renderedSheets += 1;
+  const sheets = await renderSheetsAtomically(
+    sheetPlans,
+    { ffmpegPath: deps.ffmpegPath, videoPath: input.videoPath, fontPath, tileSize, framesDir, framesTmpDir },
+    (plan, renderedSheets) => {
       const sheetsLeft = (sheetsLeftByShot.get(plan.shotId) ?? 1) - 1;
       sheetsLeftByShot.set(plan.shotId, sheetsLeft);
       if (sheetsLeft === 0) shotsDone += 1;
       progress('label', windows.length, shotsDone, `${renderedSheets}/${sheetPlans.length} contact sheet(s) rendered`);
-      return { ...sheet, path: plan.outPath };
-    } catch (error) {
-      renderFailure = error;
-      return null;
-    }
-  });
-  if (renderFailure) {
-    fs.rmSync(framesTmpDir, { recursive: true, force: true });
-    throw renderFailure;
-  }
-  // Only a complete render replaces the previous frames/.
-  fs.rmSync(framesDir, { recursive: true, force: true });
-  fs.renameSync(framesTmpDir, framesDir);
-  const sheets = rendered as SheetRef[];
+    },
+  );
 
   const sheetsByShot = new Map<string, SheetRef[]>();
   sheetPlans.forEach((plan, index) => {
@@ -519,6 +654,7 @@ export const prepareAgentLabeling = async (
     cameraMotionBinary,
     dialogue: dialogueRecord,
     dialogueSource: dialogue.source,
+    options: requestedOptions,
     warnings,
     createdAt: new Date().toISOString(),
   };
@@ -563,6 +699,14 @@ export interface LabelingStatus {
 }
 
 type LabelBatchRead = { ok: true; batch: AgentLabelBatch } | { ok: false; errors: string[] };
+
+const statMtimeMs = (filePath: string): number | null => {
+  try {
+    return fs.statSync(filePath).mtimeMs;
+  } catch {
+    return null;
+  }
+};
 
 /** A missing batch file is absent (null); unreadable, corrupt and schema-invalid ones carry named errors. */
 const readLabelBatchFile = (filePath: string): LabelBatchRead | null => {
@@ -665,9 +809,16 @@ export const mergeAgentLabels = async (
     deps.onProgress?.({ stage, shotsTotal: state.windows.length, shotsDone, status: 'running', message });
   };
   progress('label', 0, `Reading ${batchFiles.length} label batch file(s)`);
+  const preparedAtMs = Date.parse(state.createdAt);
   for (const fileName of batchFiles) {
     const batchName = path.basename(fileName, path.extname(fileName));
-    const read = readLabelBatchFile(path.join(labelsDir, fileName));
+    const filePath = path.join(labelsDir, fileName);
+    // prepare never deletes labels/, so a file older than the current prepare run may describe other shots.
+    const writtenAtMs = statMtimeMs(filePath);
+    if (Number.isFinite(preparedAtMs) && writtenAtMs !== null && writtenAtMs < preparedAtMs) {
+      labelWarnings.push(`${batchName}: ${LABELS_DIR}/${fileName} is older than this prepare run (${state.createdAt}); it may label the shots of an earlier run.`);
+    }
+    const read = readLabelBatchFile(filePath);
     if (!read || !read.ok) {
       labelErrors.push(...(read?.errors ?? []));
       continue;
