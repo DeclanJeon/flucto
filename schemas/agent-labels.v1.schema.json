@@ -1,0 +1,342 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://flucto.local/schemas/agent-labels.v1.schema.json",
+  "title": "Flucto agent shot label batch v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "batchId",
+    "labeledBy",
+    "shots"
+  ],
+  "properties": {
+    "batchId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "labeledBy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "agent",
+        "model"
+      ],
+      "properties": {
+        "agent": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        }
+      }
+    },
+    "shots": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/shot"
+      }
+    },
+    "scenes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/scene"
+      }
+    }
+  },
+  "$defs": {
+    "beat": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "t",
+        "event",
+        "role"
+      ],
+      "properties": {
+        "t": {
+          "type": "number"
+        },
+        "event": {
+          "type": "string"
+        },
+        "role": {
+          "enum": [
+            "anticipation",
+            "launch",
+            "contact",
+            "reaction",
+            "trace",
+            "release",
+            "other"
+          ]
+        }
+      }
+    },
+    "character": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ref"
+      ],
+      "properties": {
+        "ref": {
+          "type": "string"
+        },
+        "role": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expression": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pose": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "gazeDirection": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "action": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "speakerGuess": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      }
+    },
+    "scene": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sceneId",
+        "shotIds",
+        "rationale"
+      ],
+      "properties": {
+        "sceneId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "shotIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "location": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "summary": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rationale": {
+          "type": "string"
+        }
+      }
+    },
+    "shot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "shotId"
+      ],
+      "properties": {
+        "shotId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "shotSize": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "angle": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "composition": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cameraMotion": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cameraAxis": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lensFeel": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "transitionIn": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "technique": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "lightingType": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lightDirection": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "palette": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "contrast": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "characters": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/character"
+          }
+        },
+        "location": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "environment": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "timeOfDay": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "background": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "props": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "directionNotes": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "narrativeFunction": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "screenDirection": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "zone": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "segment": {
+          "enum": [
+            "action",
+            "release",
+            "setpiece",
+            "dialogue",
+            "establishing",
+            "other"
+          ]
+        },
+        "threatInFrame": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "lineup": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "beats": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/beat"
+          }
+        },
+        "confidence": {
+          "type": "number"
+        },
+        "unseen": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}
