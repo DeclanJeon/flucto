@@ -3,6 +3,7 @@ import path from 'path';
 import { createRequire } from 'node:module';
 import { createHash } from 'crypto';
 import { writeCsvFile } from '../analysis/csvWriter.js';
+import type { AgentSceneProposal, AgentShotLabel, LabelingRequest, ShotDialogue } from '../../shared/agentLabelTypes.js';
 import type { AnalysisRequest, CraftTaxonomyRow, SegmentationMode, ShotObservation, VideoProbe } from '../../shared/analysisTypes.js';
 
 interface EvidenceRecord {
@@ -144,6 +145,71 @@ const labelKeys = [
   'shotSize', 'cameraMotion', 'cameraAxis', 'lightingType', 'palette', 'composition',
   'subjectKind', 'narrativeFunctionGuess', 'transitionGuess', 'actionPhaseSummary',
 ] as const;
+/** Every `AgentShotLabel` field that becomes its own shot claim in agent mode (`beats` is built separately). */
+const agentLabelKeys = [
+  'shotSize', 'angle', 'composition', 'cameraMotion', 'cameraAxis', 'lensFeel', 'transitionIn', 'technique',
+  'lightingType', 'lightDirection', 'palette', 'contrast', 'characters', 'location', 'environment', 'timeOfDay',
+  'background', 'props', 'directionNotes', 'narrativeFunction', 'screenDirection', 'zone', 'segment',
+  'threatInFrame', 'lineup', 'unseen',
+] as const;
+const AGENT_CLAIM_REASON = 'Agent vision interpretation of the rendered contact sheet; uncalibrated and not a verified production fact.';
+const AGENT_NO_VALUE_REASON = 'The agent reported no value for this field.';
+/** The schema only requires a number, so an out-of-range or non-finite score carries no usable confidence. */
+const reportedConfidence = (value: unknown): number | null =>
+  typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1 ? value : null;
+const round3 = (value: number): number => Math.round(value * 1000) / 1000;
+/** An absent field and an empty list both mean the agent said nothing about it. */
+const hasAgentValue = (value: unknown): boolean => {
+  if (value === null || value === undefined) return false;
+  return Array.isArray(value) ? value.length > 0 : true;
+};
+const describeDialogueSource = (source: LabelingRequest['dialogueSource']): string => {
+  if (source.kind === 'subs-file') return `a subtitle file${source.language ? ` (${source.language})` : ''}`;
+  if (source.kind === 'platform-captions') return `platform captions${source.language ? ` (${source.language})` : ''}${source.automatic === true ? ', automatically generated' : source.automatic === false ? ', publisher-provided' : ''}`;
+  return 'no caption source';
+};
+
+export interface AgentReportInput {
+  labels: Map<string, AgentShotLabel>;
+  scenes: AgentSceneProposal[];
+  dialogue: Record<string, ShotDialogue[]>;
+  dialogueSource: LabelingRequest['dialogueSource'];
+  labeledBy: Array<{ agent: string; model: string }>;
+}
+
+interface AgentSceneAssignment {
+  sceneIdByShot: Map<string, string>;
+  proposalBySceneId: Map<string, AgentSceneProposal>;
+}
+
+/** First proposal wins per shot; every shot the agent left out joins a contiguous `SC-U###` run. */
+const assignAgentScenes = (observations: ShotObservation[], proposals: AgentSceneProposal[]): AgentSceneAssignment => {
+  const knownShotIds = new Set(observations.map((observation) => observation.shotId));
+  const sceneIdByShot = new Map<string, string>();
+  const proposalBySceneId = new Map<string, AgentSceneProposal>();
+  for (const proposal of proposals) {
+    const shotIds = proposal.shotIds.filter((shotId) => knownShotIds.has(shotId) && !sceneIdByShot.has(shotId));
+    if (shotIds.length === 0) continue;
+    for (const shotId of shotIds) sceneIdByShot.set(shotId, proposal.sceneId);
+    if (!proposalBySceneId.has(proposal.sceneId)) proposalBySceneId.set(proposal.sceneId, proposal);
+  }
+  let fallbackIndex = 0;
+  let fallbackId: string | null = null;
+  for (const observation of observations) {
+    if (sceneIdByShot.has(observation.shotId)) {
+      fallbackId = null;
+      continue;
+    }
+    if (!fallbackId) {
+      do {
+        fallbackIndex += 1;
+        fallbackId = `SC-U${String(fallbackIndex).padStart(3, '0')}`;
+      } while (proposalBySceneId.has(fallbackId));
+    }
+    sceneIdByShot.set(observation.shotId, fallbackId);
+  }
+  return { sceneIdByShot, proposalBySceneId };
+};
 const csvColumnsFor = (rows: Array<Record<string, unknown>>): string[] => Array.from(new Set(rows.flatMap((row) => Object.keys(row))));
 const csvCell = (value: unknown): string | number => {
   if (value === null || value === undefined) return '';
@@ -177,8 +243,10 @@ export const writeStructuredAnalysisReport = async (input: {
     localServerFrameRequestAttempted: boolean;
     externalOnwardTransmission: boolean | null;
   };
+  /** Agent-vision mode: labels the calling agent wrote from the contact sheets, plus caption cues. */
+  agent?: AgentReportInput;
 }): Promise<StructuredReportResult> => {
-  const { request, probe, observations, taxonomyRows, segmentationMode, startedAt, visionSummary } = input;
+  const { request, probe, observations, taxonomyRows, segmentationMode, startedAt, visionSummary, agent } = input;
   fs.mkdirSync(request.outputDir, { recursive: true });
   const visionProvider = request.vision.provider;
   const providerNamespace = visionProvider
@@ -186,6 +254,12 @@ export const writeStructuredAnalysisReport = async (input: {
     : null;
   const modelName = visionProvider && providerNamespace ? `${providerNamespace}/${visionProvider.model}` : null;
   const visionGeneratorName = visionProvider?.provider === 'codex-cli' ? 'Codex CLI vision' : 'OpenAI-compatible vision';
+  const agentModelLabel = agent && agent.labeledBy.length > 0
+    ? agent.labeledBy.map((entry) => `${entry.agent}/${entry.model}`).join(', ')
+    : null;
+  const sceneAssignment = agent ? assignAgentScenes(observations, agent.scenes) : null;
+  const sceneIdOf = (observation: ShotObservation): string =>
+    sceneAssignment?.sceneIdByShot.get(observation.shotId) ?? observation.sceneId;
   const evidence: EvidenceRecord[] = [];
   const taxonomyById = new Map(taxonomyRows.map((row) => [row.techniqueId, row]));
   const shots = observations.map((observation) => {
@@ -201,7 +275,37 @@ export const writeStructuredAnalysisReport = async (input: {
       transmittedExternally: false,
     });
     const frameEvidenceId = evidenceId(observation.shotId, 'VISION');
-    if (observation.frameRequestAttempted) {
+    const agentLabel = agent ? agent.labels.get(observation.shotId) ?? null : null;
+    const captionEvidenceId = evidenceId(observation.shotId, 'CAPTION');
+    const dialogueCues = agent ? agent.dialogue[observation.shotId] ?? [] : [];
+    if (agent) {
+      if (agentLabel) {
+        evidence.push({
+          id: frameEvidenceId,
+          kind: 'frame',
+          range: secondsRange(observation.startS, observation.endS),
+          evidenceLevel: 'OBSERVED',
+          summary: `Agent-viewed contact sheet for ${observation.shotId}: the calling agent read the rendered sheet with its own vision model; flucto sent no frames anywhere.`,
+          generator: 'Flucto contact sheet + calling agent vision',
+          modelVersion: agentModelLabel,
+          transmittedExternally: null,
+          requestDestination: null,
+          externalOnwardTransmission: null,
+        });
+      }
+      if (dialogueCues.length > 0) {
+        evidence.push({
+          id: captionEvidenceId,
+          kind: 'caption',
+          range: secondsRange(observation.startS, observation.endS),
+          evidenceLevel: 'SOURCE_CONFIRMED',
+          summary: `${dialogueCues.length} caption cue(s) from ${describeDialogueSource(agent.dialogueSource)} aligned to this shot; reference only, do not reuse the wording.`,
+          generator: 'Flucto caption alignment',
+          modelVersion: null,
+          transmittedExternally: false,
+        });
+      }
+    } else if (observation.frameRequestAttempted) {
       evidence.push({
         id: frameEvidenceId,
         kind: 'frame',
@@ -218,11 +322,30 @@ export const writeStructuredAnalysisReport = async (input: {
       });
     }
     const labelClaims: Record<string, ReturnType<typeof claim>> = {};
-    for (const key of labelKeys) {
-      const value = observation.labels[key];
-      labelClaims[key] = value
-        ? claim(value, 'INFERRED', [frameEvidenceId], 'Vision model interpretation; confidence is the model-reported score, uncalibrated and not a verified production fact.', typeof observation.labels.confidence === 'number' && Number.isFinite(observation.labels.confidence) && observation.labels.confidence >= 0 && observation.labels.confidence <= 1 ? observation.labels.confidence : null)
-        : claim(null, 'UNKNOWN', [], 'No sufficiently confident value was returned.');
+    if (agent) {
+      const confidence = reportedConfidence(agentLabel?.confidence);
+      for (const key of agentLabelKeys) {
+        const value = agentLabel ? (agentLabel as unknown as Record<string, unknown>)[key] : undefined;
+        labelClaims[key] = hasAgentValue(value)
+          ? claim(value, 'INFERRED', [frameEvidenceId], AGENT_CLAIM_REASON, confidence)
+          : claim(null, 'UNKNOWN', [], AGENT_NO_VALUE_REASON);
+      }
+      const beats = (agentLabel?.beats ?? [])
+        .map((beat) => ({ t: beat.t, tRel: round3(beat.t - observation.startS), event: beat.event, role: beat.role }))
+        .sort((left, right) => left.t - right.t);
+      labelClaims.beats = beats.length > 0
+        ? claim(beats, 'INFERRED', [frameEvidenceId], AGENT_CLAIM_REASON, confidence)
+        : claim(null, 'UNKNOWN', [], 'The agent reported no beats for this shot.');
+      labelClaims.dialogue = dialogueCues.length > 0
+        ? claim(dialogueCues, 'SOURCE_CONFIRMED', [captionEvidenceId], `Caption cues from ${describeDialogueSource(agent.dialogueSource)}; timing follows the published captions.`)
+        : claim(null, 'UNKNOWN', [], 'No caption cue overlaps this shot.');
+    } else {
+      for (const key of labelKeys) {
+        const value = observation.labels[key];
+        labelClaims[key] = value
+          ? claim(value, 'INFERRED', [frameEvidenceId], 'Vision model interpretation; confidence is the model-reported score, uncalibrated and not a verified production fact.', reportedConfidence(observation.labels.confidence))
+          : claim(null, 'UNKNOWN', [], 'No sufficiently confident value was returned.');
+      }
     }
     const signalClaims = {
       durationSeconds: claim(observation.durationS, 'OBSERVED', [signalEvidenceId]),
@@ -237,7 +360,7 @@ export const writeStructuredAnalysisReport = async (input: {
     };
     return {
       id: observation.shotId,
-      sceneId: observation.sceneId,
+      sceneId: sceneIdOf(observation),
       range: secondsRange(observation.startS, observation.endS),
       boundaryType: observation.cutType === 'HARD-CUT' ? 'hard-cut' : 'unknown',
       boundaryConfidence: null,
@@ -254,16 +377,36 @@ export const writeStructuredAnalysisReport = async (input: {
 
   const sceneGroups = new Map<string, typeof observations>();
   for (const shot of observations) {
-    const group = sceneGroups.get(shot.sceneId) ?? [];
+    const sceneId = sceneIdOf(shot);
+    const group = sceneGroups.get(sceneId) ?? [];
     group.push(shot);
-    sceneGroups.set(shot.sceneId, group);
+    sceneGroups.set(sceneId, group);
   }
+  const sceneEvidenceIds = (group: typeof observations): string[] => group.flatMap((shot) => [
+    evidenceId(shot.shotId, 'SIGNALS'),
+    ...((agent ? agent.labels.has(shot.shotId) : Object.keys(shot.labels).some((key) => key !== 'confidence')) ? [evidenceId(shot.shotId, 'VISION')] : []),
+  ]);
+  const agentSceneClaims = (sceneId: string, group: typeof observations) => {
+    const proposal = sceneAssignment?.proposalBySceneId.get(sceneId) ?? null;
+    const evidenceIds = sceneEvidenceIds(group);
+    return {
+      grouping: proposal
+        ? claim({ method: 'agent scene proposal', rationale: proposal.rationale }, 'INFERRED', evidenceIds, AGENT_CLAIM_REASON)
+        : claim(null, 'UNKNOWN', [], 'No agent scene proposal covered these shots; they are grouped as a contiguous run only.'),
+      setting: proposal?.location
+        ? claim(proposal.location, 'INFERRED', evidenceIds, AGENT_CLAIM_REASON)
+        : claim(null, 'UNKNOWN', [], proposal ? 'The agent reported no location for this scene.' : 'No agent scene proposal covered these shots.'),
+      sceneFunction: proposal?.summary
+        ? claim(proposal.summary, 'INFERRED', evidenceIds, AGENT_CLAIM_REASON)
+        : claim(null, 'UNKNOWN', [], proposal ? 'The agent reported no summary for this scene.' : 'No agent scene proposal covered these shots.'),
+    };
+  };
   const scenes = Array.from(sceneGroups.entries()).map(([id, group]) => ({
     id,
     range: secondsRange(Math.min(...group.map((shot) => shot.startS)), Math.max(...group.map((shot) => shot.endS))),
     shotIds: group.map((shot) => shot.shotId),
-    claims: {
-      grouping: claim({ method: 'adjacent shots with at least two matching subject/palette/lighting labels' }, 'INFERRED', group.flatMap((shot) => [evidenceId(shot.shotId, 'SIGNALS'), ...(Object.keys(shot.labels).some((key) => key !== 'confidence') ? [evidenceId(shot.shotId, 'VISION')] : [])]), 'Heuristic scene grouping from model labels; visually continuous scenes may be split and unrelated shots may be merged.'),
+    claims: agent ? agentSceneClaims(id, group) : {
+      grouping: claim({ method: 'adjacent shots with at least two matching subject/palette/lighting labels' }, 'INFERRED', sceneEvidenceIds(group), 'Heuristic scene grouping from model labels; visually continuous scenes may be split and unrelated shots may be merged.'),
       setting: claim(null, 'UNKNOWN', [], 'Location and time recognition are not implemented.'),
       sceneFunction: claim(null, 'UNKNOWN', [], 'Scene-level narrative analysis is not implemented.'),
     },
@@ -272,7 +415,7 @@ export const writeStructuredAnalysisReport = async (input: {
   const techniqueApplications = observations.flatMap((observation) => observation.matchedTechniqueIds.map((techniqueId) => {
     const technique = taxonomyById.get(techniqueId);
     const evidenceIds = [evidenceId(observation.shotId, 'SIGNALS')];
-    if (Object.keys(observation.labels).some((key) => key !== 'confidence')) evidenceIds.push(evidenceId(observation.shotId, 'VISION'));
+    if (agent ? agent.labels.has(observation.shotId) : Object.keys(observation.labels).some((key) => key !== 'confidence')) evidenceIds.push(evidenceId(observation.shotId, 'VISION'));
     return {
       id: `TA-${observation.shotId}-${techniqueId}`,
       techniqueId,
@@ -286,7 +429,7 @@ export const writeStructuredAnalysisReport = async (input: {
   const productionPlan = observations.flatMap((observation) => {
     const evidenceIds = [evidenceId(observation.shotId, 'SIGNALS')];
     const inferred = labelKeys.map((key) => observation.labels[key] ? `${key}: ${observation.labels[key]}` : null).filter((value): value is string => value !== null);
-    if (inferred.length > 0) evidenceIds.push(evidenceId(observation.shotId, 'VISION'));
+    if (agent ? agent.labels.has(observation.shotId) : inferred.length > 0) evidenceIds.push(evidenceId(observation.shotId, 'VISION'));
     const matchedTechniques = observation.matchedTechniqueIds.map((id) => taxonomyById.get(id)).filter((row): row is CraftTaxonomyRow => Boolean(row));
     const techniqueInstructions = matchedTechniques.map((row) => row.howToApply || row.definition).filter(Boolean);
     const shotDescription = inferred.length ? inferred.join('; ') : 'Visual treatment is unknown; inspect the reference manually before production.';
@@ -412,7 +555,12 @@ export const writeStructuredAnalysisReport = async (input: {
     toolRecommendations,
     limitations: [
       'No verified video-generation model capability catalog is configured; no video model is claimed to recreate the reference.',
-      'Scene grouping is a weak adjacent-label heuristic; verify every scene boundary manually.',
+      ...(agent
+        ? [
+          'Scene grouping follows the calling agent\'s scene proposals; shots no proposal covered are grouped as contiguous runs only.',
+          'Every agent label is an interpretation of the rendered contact sheet, not a measurement; review before treating it as a production fact.',
+        ]
+        : ['Scene grouping is a weak adjacent-label heuristic; verify every scene boundary manually.']),
       'Scene detection candidates and vision labels have not been independently validated.',
       'Camera/subject motion separation and semantic audio/music analysis are not available in this run; RMS and silence are coarse audio signals only.',
       'The production plan is a first-pass shot workflow. Expert review is required before claiming faithful reproduction.',
@@ -423,6 +571,7 @@ export const writeStructuredAnalysisReport = async (input: {
       generators: [
         { name: 'Flucto ffmpeg analysis', version: '1', model: null },
         ...(modelName ? [{ name: visionGeneratorName, version: 'runtime-managed', model: modelName }] : []),
+        ...(agentModelLabel ? [{ name: 'Agent vision', version: 'runtime-managed', model: agentModelLabel }] : []),
       ],
     },
   };
@@ -435,7 +584,8 @@ export const writeStructuredAnalysisReport = async (input: {
   const output = request.outputDir;
   const analysisJsonPath = path.join(output, 'analysis.json');
   fs.writeFileSync(analysisJsonPath, `${JSON.stringify(analysis, null, 2)}\n`, 'utf8');
-  const artifactPaths = [analysisJsonPath, path.join(output, 'shotlog.csv'), path.join(output, 'techniques.csv')];
+  // Agent mode writes no shotlog/techniques CSV, so only files that exist are listed as artifacts.
+  const artifactPaths = [analysisJsonPath, ...[path.join(output, 'shotlog.csv'), path.join(output, 'techniques.csv')].filter((file) => fs.existsSync(file))];
   const emitCsv = (name: string, rows: Array<Record<string, unknown>>, emptyColumns: string[]) => {
     const target = path.join(output, name);
     const columns = rows.length ? csvColumnsFor(rows) : emptyColumns;
@@ -450,7 +600,7 @@ export const writeStructuredAnalysisReport = async (input: {
   emitCsv('tool_recommendations.csv', toolRecommendations, ['id', 'taskId', 'relatedTaskIds', 'category', 'name', 'version', 'catalogVersion', 'pricingStatus', 'licenseStatus', 'capability', 'claim', 'evidenceIds', 'sourceUrl', 'checkedAt', 'alternatives']);
   const toolRecommendationsPath = path.join(output, 'tool_recommendations.csv');
   const manifestPath = path.join(output, 'manifest.json');
-  fs.writeFileSync(manifestPath, `${JSON.stringify({ schemaVersion: '1.0.0', runId: analysis.runId, status: analysis.status, startedAt, completedAt: analysis.provenance.completedAt, sourceSha256, segmentationMode, shotCount: shots.length, sceneCount: scenes.length, evidenceCount: evidence.length, artifactFiles: [...artifactPaths.map((file) => path.basename(file)), 'manifest.json'], model: modelName, visionSummary: visionSummary ?? null, frameRequestAttempted: visionSummary?.frameRequestAttempted ?? false, frameRequestResponseReceived: visionSummary?.frameRequestResponseReceived ?? false, externalFrameRequestAttempted: visionSummary?.externalFrameRequestAttempted ?? false, localServerFrameRequestAttempted: visionSummary?.localServerFrameRequestAttempted ?? false, externalOnwardTransmission: visionSummary ? visionSummary.externalOnwardTransmission : false }, null, 2)}\n`, 'utf8');
+  fs.writeFileSync(manifestPath, `${JSON.stringify({ schemaVersion: '1.0.0', runId: analysis.runId, status: analysis.status, startedAt, completedAt: analysis.provenance.completedAt, sourceSha256, segmentationMode, shotCount: shots.length, sceneCount: scenes.length, evidenceCount: evidence.length, artifactFiles: [...artifactPaths.map((file) => path.basename(file)), 'manifest.json'], model: modelName ?? agentModelLabel, visionSummary: visionSummary ?? null, frameRequestAttempted: visionSummary?.frameRequestAttempted ?? false, frameRequestResponseReceived: visionSummary?.frameRequestResponseReceived ?? false, externalFrameRequestAttempted: visionSummary?.externalFrameRequestAttempted ?? false, localServerFrameRequestAttempted: visionSummary?.localServerFrameRequestAttempted ?? false, externalOnwardTransmission: visionSummary ? visionSummary.externalOnwardTransmission : false }, null, 2)}\n`, 'utf8');
   artifactPaths.push(manifestPath);
   return { analysisJsonPath, manifestPath, toolRecommendationsPath, artifactPaths };
 };

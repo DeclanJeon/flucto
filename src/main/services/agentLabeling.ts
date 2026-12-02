@@ -13,6 +13,9 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import type {
+  AgentLabelBatch,
+  AgentSceneProposal,
+  AgentShotLabel,
   CameraMotionMeasure,
   DialogueCue,
   LabelingRequest,
@@ -20,8 +23,18 @@ import type {
   SheetRef,
   ShotDialogue,
 } from '../../shared/agentLabelTypes.js';
-import type { AnalysisProgress, SegmentationMode, ShotSignals, VideoProbe } from '../../shared/analysisTypes.js';
+import type {
+  AnalysisProgress,
+  AnalysisResult,
+  CraftTaxonomyRow,
+  SegmentationMode,
+  ShotObservation,
+  ShotSemanticLabels,
+  ShotSignals,
+  VideoProbe,
+} from '../../shared/analysisTypes.js';
 import { formatTimecode } from '../../shared/analysisTypes.js';
+import { validateAgentLabelBatch } from '../analysis/agentLabelValidation.js';
 import { renderContactSheet, resolveSheetFont, tileSizeFor } from '../analysis/contactSheet.js';
 import { alignCuesToShots, segmentsToCues } from '../analysis/dialogueAlign.js';
 import {
@@ -39,7 +52,9 @@ import {
 import { selectMotionFrameTimes, uniformFrameTimes } from '../analysis/framePlan.js';
 import { extractTranscript, parseCaptionFile } from '../transcript/captionExtractor.js';
 import { AGENT_LABELING_INSTRUCTIONS } from './agentLabelingInstructions.js';
-import { segmentFromProbeAndRows, shotIdFor } from './cinematicAnalysis.js';
+import { writeStructuredAnalysisReport } from './analysisReport.js';
+import { matchTechniques, segmentFromProbeAndRows, shotIdFor } from './cinematicAnalysis.js';
+import { loadCraftTaxonomy } from './craftTaxonomy.js';
 
 export const PREPARE_STATE_FILE = 'prepare-state.json';
 export const LABELING_REQUEST_FILE = 'labeling-request.json';
@@ -50,6 +65,10 @@ const DETAIL_FPS = 4;
 const MAX_TILES_PER_SHEET = 12;
 const SHEET_CONCURRENCY = 4;
 const SHOT_COUNT_WARN_THRESHOLD = 300;
+/** A beat read off a tile timecode may land a frame outside the measured cut. */
+const BEAT_RANGE_TOLERANCE_S = 0.05;
+/** `$defs.id` of schemas/analysis-run.v1.schema.json: agent scene ids must pass it to reach analysis.json. */
+const ANALYSIS_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 /** Minimum tail guard; one frame period wins when the source runs below 25 fps. */
 const FRAME_EOF_GUARD_S = 0.04;
 
@@ -478,4 +497,293 @@ export const prepareAgentLabeling = async (
     dialogueCues: countDialogueCues(dialogueRecord),
     warnings,
   };
+};
+
+export interface MergeAgentLabelsOptions {
+  /** Craft taxonomy dir; without it merge skips technique matching. */
+  craftDir?: string | null;
+  keepFrames: boolean;
+  exports: Array<'action-shots' | 'prompt-blocks'>;
+}
+
+export interface MergeAgentLabelsDeps {
+  onProgress?: (progress: AnalysisProgress) => void;
+}
+
+export interface AgentMergeResult extends AnalysisResult {
+  /** Rejected batches, shots and beats; merge still succeeds and reports them. */
+  labelErrors: string[];
+  timelinePaths: string[];
+}
+
+export interface LabelingStatus {
+  shotCount: number;
+  labeledShots: number;
+  pendingBatches: string[];
+  invalidBatches: Array<{ batchId: string; errors: string[] }>;
+}
+
+type LabelBatchRead = { ok: true; batch: AgentLabelBatch } | { ok: false; errors: string[] };
+
+/** A missing batch file is absent (null); unreadable, corrupt and schema-invalid ones carry named errors. */
+const readLabelBatchFile = (filePath: string): LabelBatchRead | null => {
+  const name = path.basename(filePath);
+  let text: string;
+  try {
+    text = fs.readFileSync(filePath, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    return { ok: false, errors: [`${name} could not be read (${messageOf(error)}); the batch was skipped.`] };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error) {
+    return { ok: false, errors: [`${name} is not valid JSON (${messageOf(error)}); the batch was skipped.`] };
+  }
+  const validation = validateAgentLabelBatch(parsed);
+  if (validation.ok) return validation;
+  return { ok: false, errors: validation.errors.map((error) => `${name} does not match the label schema: ${error}`) };
+};
+
+/** The subset of an agent label the taxonomy matcher and the production plan text read. */
+const toSemanticLabels = (label: AgentShotLabel): ShotSemanticLabels => {
+  const subjectKind = (label.characters ?? []).map((character) => character.ref.trim()).filter(Boolean).join(', ');
+  const candidate: ShotSemanticLabels = {
+    shotSize: label.shotSize ?? undefined,
+    cameraMotion: label.cameraMotion ?? undefined,
+    cameraAxis: label.cameraAxis ?? undefined,
+    lightingType: label.lightingType ?? undefined,
+    palette: label.palette ?? undefined,
+    composition: label.composition ?? undefined,
+    subjectKind: subjectKind || undefined,
+    narrativeFunctionGuess: label.narrativeFunction ?? undefined,
+    transitionGuess: label.transitionIn ?? undefined,
+    actionPhaseSummary: label.directionNotes ?? undefined,
+    confidence: typeof label.confidence === 'number' && Number.isFinite(label.confidence) ? label.confidence : undefined,
+  };
+  return Object.fromEntries(Object.entries(candidate).filter(([, value]) => value !== undefined)) as ShotSemanticLabels;
+};
+
+/**
+ * Merges the agent's label batches into the measured prepare state and writes the
+ * structured report. Invalid batches, unknown shot ids and out-of-range beats are
+ * reported in `labelErrors` instead of failing the run.
+ */
+export const mergeAgentLabels = async (
+  dir: string,
+  opts: MergeAgentLabelsOptions,
+  deps: MergeAgentLabelsDeps = {},
+): Promise<AgentMergeResult> => {
+  const startedAt = new Date().toISOString();
+  const resolved = path.resolve(dir);
+  const state = readJsonFile<PrepareState>(path.join(resolved, PREPARE_STATE_FILE));
+  if (!state) throw new Error(`${resolved} has no ${PREPARE_STATE_FILE}; run analyze prepare on the source video first.`);
+  const labelsDir = path.join(resolved, LABELS_DIR);
+  const windowByShotId = new Map(state.windows.map((window) => [shotIdFor(window.index), window]));
+
+  const labelErrors: string[] = [];
+  const labels = new Map<string, AgentShotLabel>();
+  const batchByShotId = new Map<string, string>();
+  const scenes: AgentSceneProposal[] = [];
+  const sceneIdByShotId = new Map<string, string>();
+  const labeledBy = new Map<string, { agent: string; model: string }>();
+
+  // Batch files sorted by name: B001 before B002, so a later batch wins a repeated shot.
+  const batchFiles = fs.existsSync(labelsDir)
+    ? fs.readdirSync(labelsDir).filter((name) => name.toLowerCase().endsWith('.json')).sort()
+    : [];
+  const progress = (stage: AnalysisProgress['stage'], shotsDone: number, message: string): void => {
+    deps.onProgress?.({ stage, shotsTotal: state.windows.length, shotsDone, status: 'running', message });
+  };
+  progress('label', 0, `Reading ${batchFiles.length} label batch file(s)`);
+  for (const fileName of batchFiles) {
+    const batchName = path.basename(fileName, path.extname(fileName));
+    const read = readLabelBatchFile(path.join(labelsDir, fileName));
+    if (!read || !read.ok) {
+      labelErrors.push(...(read?.errors ?? []));
+      continue;
+    }
+    const batch = read.batch;
+    labeledBy.set(`${batch.labeledBy.agent}/${batch.labeledBy.model}`, batch.labeledBy);
+    for (const label of batch.shots) {
+      const window = windowByShotId.get(label.shotId);
+      if (!window) {
+        labelErrors.push(`${batchName}: ${label.shotId} is not a shot of this prepare run; the label was ignored.`);
+        continue;
+      }
+      const previousBatch = batchByShotId.get(label.shotId);
+      if (previousBatch) labelErrors.push(`${batchName}: ${label.shotId} was already labeled in ${previousBatch}; the later label wins.`);
+      const beats = (label.beats ?? []).filter((beat) => {
+        const inRange = beat.t >= window.startS - BEAT_RANGE_TOLERANCE_S && beat.t <= window.endS + BEAT_RANGE_TOLERANCE_S;
+        if (!inRange) labelErrors.push(`${batchName}: ${label.shotId} beat t=${beat.t} is outside ${round3(window.startS)}–${round3(window.endS)} s; the beat was dropped.`);
+        return inRange;
+      });
+      labels.set(label.shotId, label.beats ? { ...label, beats } : label);
+      batchByShotId.set(label.shotId, batchName);
+    }
+    for (const proposal of batch.scenes ?? []) {
+      if (!ANALYSIS_ID_PATTERN.test(proposal.sceneId)) {
+        labelErrors.push(`${batchName}: scene id ${proposal.sceneId} is not a usable analysis id; the proposal was ignored.`);
+        continue;
+      }
+      const freshShotIds: string[] = [];
+      for (const shotId of proposal.shotIds) {
+        if (!windowByShotId.has(shotId)) {
+          labelErrors.push(`${batchName}: scene ${proposal.sceneId} references ${shotId}, which is not a shot of this prepare run; it was ignored.`);
+          continue;
+        }
+        const assignedSceneId = sceneIdByShotId.get(shotId);
+        if (assignedSceneId) {
+          labelErrors.push(`${batchName}: ${shotId} already belongs to scene ${assignedSceneId}; its duplicate in ${proposal.sceneId} was ignored.`);
+          continue;
+        }
+        sceneIdByShotId.set(shotId, proposal.sceneId);
+        freshShotIds.push(shotId);
+      }
+      if (freshShotIds.length > 0) scenes.push({ ...proposal, shotIds: freshShotIds });
+    }
+  }
+
+  const videoName = path.basename(state.videoPath);
+  const observations: ShotObservation[] = state.windows.map((window) => {
+    const shotId = shotIdFor(window.index);
+    const signals = state.signals[shotId];
+    if (!signals) throw new Error(`${PREPARE_STATE_FILE} has no signals for ${shotId}; re-run analyze prepare with force.`);
+    const label = labels.get(shotId) ?? null;
+    return {
+      videoPath: state.videoPath,
+      videoName,
+      shotId,
+      sceneId: '',
+      index: window.index,
+      startS: window.startS,
+      endS: window.endS,
+      durationS: Math.max(0, window.endS - window.startS),
+      startTimecode: formatTimecode(window.startS),
+      endTimecode: formatTimecode(window.endS),
+      cutType: window.cutType,
+      outgoingBoundaryCandidate: window.outgoingBoundaryCandidate ? {
+        timeSeconds: window.outgoingBoundaryCandidate.ptsS,
+        score: window.outgoingBoundaryCandidate.score,
+        method: window.outgoingBoundaryCandidate.method,
+        verification: 'estimated',
+      } : null,
+      signals,
+      labels: label ? toSemanticLabels(label) : {},
+      visionOutcome: label ? 'labeled' : 'not-requested',
+      frameRequestAttempted: false,
+      frameRequestResponseReceived: false,
+      frameRequestDestination: null,
+      matchedTechniqueIds: [],
+      matchedEvidence: [],
+      unmatchedAnchors: [],
+      analysisStatus: label ? 'labeled' : 'signal-only',
+    };
+  });
+
+  const taxonomyRows: CraftTaxonomyRow[] = opts.craftDir ? loadCraftTaxonomy(opts.craftDir).rows : [];
+  for (const observation of observations) {
+    if (taxonomyRows.length === 0) break;
+    const outcome = matchTechniques(observation.cutType, observation.signals, observation.labels, taxonomyRows);
+    observation.matchedTechniqueIds = outcome.matchedIds;
+    observation.matchedEvidence = outcome.matchedEvidence;
+    observation.unmatchedAnchors = outcome.unmatchedAnchors;
+  }
+
+  const labeledShots = observations.filter((observation) => observation.analysisStatus === 'labeled').length;
+  const signalOnlyShots = observations.length - labeledShots;
+  const visionSummary = {
+    attemptedModelCalls: 0,
+    modelCallLimit: 0,
+    labeledShots,
+    signalOnlyShots,
+    partialReasons: [
+      ...(signalOnlyShots > 0 ? ['unlabeled-shots'] : []),
+      ...(labelErrors.length > 0 ? ['label-errors'] : []),
+    ],
+    frameRequestAttempted: false,
+    frameRequestResponseReceived: false,
+    externalFrameRequestAttempted: false,
+    localServerFrameRequestAttempted: false,
+    // Flucto transmits nothing here; where the calling agent's own model runs is not observable.
+    externalOnwardTransmission: null,
+  };
+
+  progress('emit', observations.length, 'Writing the analysis report');
+  const structured = await writeStructuredAnalysisReport({
+    // Report-only request: merge reuses prepare's measurements, so budget and vision settings are unused.
+    request: {
+      videoPath: state.videoPath,
+      ...(state.sourceUrl ? { sourceUrl: state.sourceUrl } : {}),
+      craftDir: opts.craftDir ?? '',
+      outputDir: resolved,
+      budget: { maxFramesPerShot: 0, maxApiCalls: 0 },
+      vision: { enabled: false, provider: null },
+      sceneThreshold: 0,
+    },
+    probe: state.probe,
+    observations,
+    taxonomyRows,
+    segmentationMode: state.segmentation,
+    startedAt,
+    visionSummary,
+    agent: {
+      labels,
+      scenes,
+      dialogue: state.dialogue ?? {},
+      dialogueSource: state.dialogueSource,
+      labeledBy: Array.from(labeledBy.values()),
+    },
+  });
+
+  if (!opts.keepFrames) fs.rmSync(path.join(resolved, FRAMES_DIR), { recursive: true, force: true });
+
+  return {
+    success: true,
+    videoPath: state.videoPath,
+    outputDir: resolved,
+    // Agent mode writes no legacy CSVs; only the files merge actually produced are reported.
+    shotlogPath: null,
+    techniquesPath: null,
+    analysisJsonPath: structured.analysisJsonPath,
+    manifestPath: structured.manifestPath,
+    toolRecommendationsPath: structured.toolRecommendationsPath,
+    shotCount: observations.length,
+    rowsIncomplete: signalOnlyShots > 0 || labelErrors.length > 0 || state.segmentation.mode !== 'full',
+    segmentationMode: state.segmentation,
+    labeledShots,
+    signalOnlyShots,
+    unknownShots: 0,
+    budgetExceeded: false,
+    visionSummary,
+    matchedTechniqueCount: new Set(observations.flatMap((observation) => observation.matchedTechniqueIds)).size,
+    labelErrors,
+    // The timeline export writer is not wired into merge yet; opts.exports selects its files once it is.
+    timelinePaths: [],
+  };
+};
+
+/** Labeling progress of a prepared dir: which batches the agent still has to write. */
+export const labelingStatus = (dir: string): LabelingStatus => {
+  const resolved = path.resolve(dir);
+  const request = readJsonFile<LabelingRequest>(path.join(resolved, LABELING_REQUEST_FILE));
+  if (!request) throw new Error(`${resolved} has no ${LABELING_REQUEST_FILE}; run analyze prepare on the source video first.`);
+  const shotIds = new Set(request.shots.map((shot) => shot.shotId));
+  const labeledShotIds = new Set<string>();
+  const pendingBatches: string[] = [];
+  const invalidBatches: LabelingStatus['invalidBatches'] = [];
+  for (const batch of request.batches) {
+    const read = readLabelBatchFile(path.join(resolved, LABELS_DIR, `${batch.batchId}.json`));
+    if (!read) {
+      pendingBatches.push(batch.batchId);
+      continue;
+    }
+    if (!read.ok) {
+      invalidBatches.push({ batchId: batch.batchId, errors: read.errors });
+      continue;
+    }
+    for (const label of read.batch.shots) if (shotIds.has(label.shotId)) labeledShotIds.add(label.shotId);
+  }
+  return { shotCount: request.shots.length, labeledShots: labeledShotIds.size, pendingBatches, invalidBatches };
 };

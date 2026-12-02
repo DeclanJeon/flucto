@@ -8,7 +8,11 @@ import { buildMotionProfileArgs, containsDiskFrameOutput } from '../dist-electro
 import { framesBudgetFor, selectMotionFrameTimes, uniformFrameTimes } from '../dist-electron/main/analysis/framePlan.js';
 import { readMotionProfile } from '../dist-electron/main/analysis/ffmpegSignals.js';
 import { validateAgentLabelBatch } from '../dist-electron/main/analysis/agentLabelValidation.js';
+import Ajv2020 from 'ajv/dist/2020.js';
+import addFormats from 'ajv-formats';
 import { buildContactSheetArgs, escapeDrawtext, resolveSheetFont, tileSizeFor } from '../dist-electron/main/analysis/contactSheet.js';
+import { labelingStatus, mergeAgentLabels } from '../dist-electron/main/services/agentLabeling.js';
+import { writeStructuredAnalysisReport } from '../dist-electron/main/services/analysisReport.js';
 
 const baseBatch = () => ({ batchId: 'B001', labeledBy: { agent: 'pi', model: 'm' }, shots: [{ shotId: 'S001' }] });
 
@@ -310,4 +314,286 @@ test('batchShotIds cuts consecutive shot ids into B001, B002, …', async () => 
     { batchId: 'B003', shotIds: ['S005'] },
   ]);
   assert.deepEqual(batchShotIds([], 10), []);
+});
+
+const MERGE_WINDOWS = [
+  { index: 0, startS: 0, endS: 1.5, cutType: 'HARD-CUT', outgoingBoundaryCandidate: null },
+  { index: 1, startS: 1.5, endS: 3, cutType: 'HARD-CUT', outgoingBoundaryCandidate: null },
+];
+const MERGE_SHOT_IDS = ['S001', 'S002'];
+const mergeSignals = () => ({ motion: 0.2, cutScoreMax: 0.9, lumaMean: 100, lumaStddev: 5, brightnessTrend: 0.1, audioRmsMean: null, silenceRatio: null });
+
+/** A prepare job dir without running ffmpeg: merge only reads prepare-state.json and labels/. */
+const writeJobDir = (prefix, { batches = {}, dialogue = {} } = {}) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const videoPath = path.join(dir, 'input.mp4');
+  fs.writeFileSync(videoPath, 'test-video-placeholder');
+  const dialogueSource = { kind: 'subs-file', language: 'ko', automatic: null };
+  const segmentation = { mode: 'full', reason: null };
+  const state = {
+    version: 1,
+    videoPath,
+    sourceUrl: null,
+    videoSha256: 'a'.repeat(64),
+    probe: { path: videoPath, durationS: 3, width: 320, height: 240, fps: 10, hasAudio: false },
+    segmentation,
+    windows: MERGE_WINDOWS,
+    signals: Object.fromEntries(MERGE_SHOT_IDS.map((shotId) => [shotId, mergeSignals()])),
+    camera: Object.fromEntries(MERGE_SHOT_IDS.map((shotId) => [shotId, null])),
+    dialogue: Object.fromEntries(MERGE_SHOT_IDS.map((shotId) => [shotId, dialogue[shotId] ?? []])),
+    dialogueSource,
+    warnings: [],
+    createdAt: new Date(0).toISOString(),
+  };
+  fs.writeFileSync(path.join(dir, 'prepare-state.json'), JSON.stringify(state), 'utf8');
+  fs.writeFileSync(path.join(dir, 'labeling-request.json'), JSON.stringify({
+    version: 1, instructions: 'test', schemaPath: 'schema.json', labelsDir: path.join(dir, 'labels'), batchSize: 1,
+    segmentationMode: segmentation, dialogueSource,
+    batches: MERGE_SHOT_IDS.map((shotId, index) => ({ batchId: `B00${index + 1}`, shotIds: [shotId] })),
+    shots: MERGE_WINDOWS.map((window, index) => ({
+      shotId: MERGE_SHOT_IDS[index], startS: window.startS, endS: window.endS,
+      startTimecode: '00:00:00.000', endTimecode: '00:00:01.500', sheets: [], signals: mergeSignals(),
+      cameraMotionMeasured: null, dialogue: state.dialogue[MERGE_SHOT_IDS[index]],
+    })),
+  }), 'utf8');
+  fs.mkdirSync(path.join(dir, 'labels'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'frames'), { recursive: true });
+  for (const shotId of MERGE_SHOT_IDS) fs.writeFileSync(path.join(dir, 'frames', `${shotId}.jpg`), 'jpeg-placeholder');
+  for (const [batchId, body] of Object.entries(batches)) {
+    fs.writeFileSync(path.join(dir, 'labels', `${batchId}.json`), typeof body === 'string' ? body : JSON.stringify(body), 'utf8');
+  }
+  return dir;
+};
+
+const labelBatch = (batchId, shots, scenes) => ({
+  batchId, labeledBy: { agent: 'pi', model: 'test-vision' }, shots, ...(scenes ? { scenes } : {}),
+});
+
+const readAnalysis = (result) => JSON.parse(fs.readFileSync(result.analysisJsonPath, 'utf8'));
+const validateAnalysisRun = (data) => {
+  const schema = JSON.parse(fs.readFileSync(new URL('../schemas/analysis-run.v1.schema.json', import.meta.url), 'utf8'));
+  const ajv = new Ajv2020({ allErrors: true, strict: false });
+  addFormats(ajv);
+  assert.equal(ajv.validate(schema, data), true, JSON.stringify(ajv.errors));
+};
+
+test('writeStructuredAnalysisReport turns agent labels, beats, dialogue and scenes into schema-valid claims', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-agent-report-'));
+  try {
+    const videoPath = path.join(dir, 'input.mp4');
+    fs.writeFileSync(videoPath, 'test-video-placeholder');
+    const observation = {
+      videoPath, videoName: 'input.mp4', shotId: 'S001', sceneId: 'SC001', index: 0,
+      startS: 0, endS: 1.5, durationS: 1.5, startTimecode: '00:00:00.000', endTimecode: '00:00:01.500',
+      cutType: 'HARD-CUT', outgoingBoundaryCandidate: null, signals: mergeSignals(), labels: {},
+      matchedTechniqueIds: [], matchedEvidence: [], unmatchedAnchors: [], analysisStatus: 'labeled',
+    };
+    const second = { ...observation, shotId: 'S002', sceneId: 'SC002', index: 1, startS: 1.5, endS: 3, analysisStatus: 'signal-only' };
+    const result = await writeStructuredAnalysisReport({
+      request: { videoPath, craftDir: dir, outputDir: path.join(dir, 'out'), budget: { maxFramesPerShot: 0, maxApiCalls: 0 }, vision: { enabled: false, provider: null }, sceneThreshold: 0.3 },
+      probe: { path: videoPath, durationS: 3, width: 320, height: 240, fps: 10, hasAudio: false },
+      observations: [observation, second], taxonomyRows: [], segmentationMode: { mode: 'full', reason: null },
+      startedAt: new Date(0).toISOString(),
+      agent: {
+        labels: new Map([['S001', {
+          shotId: 'S001', shotSize: 'MS', angle: null, threatInFrame: false, props: ['가방'], confidence: 4,
+          beats: [{ t: 1.2, event: '착지', role: 'release' }, { t: 0.4, event: '도약', role: 'launch' }],
+        }]]),
+        scenes: [{ sceneId: 'SC-A001', shotIds: ['S001'], location: '골목', summary: '추격 시작', rationale: '같은 장소' }],
+        dialogue: { S001: [{ startS: 0.2, endS: 1, text: '첫 대사', spansCut: false }], S002: [] },
+        dialogueSource: { kind: 'subs-file', language: 'ko', automatic: null },
+        labeledBy: [{ agent: 'pi', model: 'test-vision' }],
+      },
+    });
+    const data = JSON.parse(fs.readFileSync(result.analysisJsonPath, 'utf8'));
+    validateAnalysisRun(data);
+    const labeled = data.shots.find((shot) => shot.id === 'S001');
+    assert.equal(labeled.claims.shotSize.evidenceLevel, 'INFERRED');
+    assert.equal(labeled.claims.shotSize.value, 'MS');
+    assert.equal(labeled.claims.shotSize.confidence, null, 'confidence outside 0..1 is dropped');
+    assert.equal(labeled.claims.angle.evidenceLevel, 'UNKNOWN');
+    assert.equal(labeled.claims.threatInFrame.value, false);
+    assert.deepEqual(labeled.claims.props.value, ['가방']);
+    assert.deepEqual(labeled.claims.beats.value, [
+      { t: 0.4, tRel: 0.4, event: '도약', role: 'launch' },
+      { t: 1.2, tRel: 1.2, event: '착지', role: 'release' },
+    ]);
+    assert.equal(labeled.claims.dialogue.evidenceLevel, 'SOURCE_CONFIRMED');
+    assert.equal(labeled.claims.dialogue.value[0].text, '첫 대사');
+    assert.equal(data.shots.find((shot) => shot.id === 'S002').claims.dialogue.evidenceLevel, 'UNKNOWN');
+    const visionEvidence = data.evidence.find((entry) => entry.id === 'E-S001-VISION');
+    assert.equal(visionEvidence.kind, 'frame');
+    assert.equal(visionEvidence.requestDestination, null);
+    assert.match(visionEvidence.summary, /Agent-viewed contact sheet/);
+    assert.match(visionEvidence.modelVersion, /test-vision/);
+    assert.equal(data.evidence.find((entry) => entry.id === 'E-S001-CAPTION').kind, 'caption');
+    assert.equal(labeled.sceneId, 'SC-A001');
+    const agentScene = data.scenes.find((scene) => scene.id === 'SC-A001');
+    assert.equal(agentScene.claims.setting.evidenceLevel, 'INFERRED');
+    assert.equal(agentScene.claims.setting.value, '골목');
+    assert.equal(agentScene.claims.sceneFunction.value, '추격 시작');
+    const fallbackScene = data.scenes.find((scene) => scene.id === 'SC-U001');
+    assert.deepEqual(fallbackScene.shotIds, ['S002']);
+    assert.equal(fallbackScene.claims.setting.evidenceLevel, 'UNKNOWN');
+    assert.ok(data.provenance.generators.some((generator) => generator.name === 'Agent vision' && /test-vision/.test(generator.model)));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('mergeAgentLabels rejects an unknown shotId and an out-of-range beat while merging the rest', async () => {
+  const dir = writeJobDir('flucto-merge-errors-', {
+    batches: {
+      B001: labelBatch('B001', [
+        { shotId: 'S001', shotSize: 'MS', beats: [{ t: 0.5, event: '타격', role: 'contact' }, { t: 9, event: '늦은 비트', role: 'release' }] },
+        { shotId: 'S999', shotSize: 'WS' },
+      ]),
+    },
+    dialogue: { S001: [{ startS: 0.2, endS: 1, text: '첫 대사', spansCut: false }] },
+  });
+  try {
+    const result = await mergeAgentLabels(dir, { keepFrames: true, exports: [] }, {});
+    assert.equal(result.success, true);
+    assert.equal(result.shotCount, 2);
+    assert.equal(result.labeledShots, 1);
+    assert.equal(result.signalOnlyShots, 1);
+    assert.equal(result.shotlogPath, null);
+    assert.equal(result.techniquesPath, null);
+    assert.deepEqual(result.timelinePaths, []);
+    assert.ok(result.labelErrors.some((error) => error.includes('S999')), result.labelErrors.join('\n'));
+    assert.ok(result.labelErrors.some((error) => /beat/i.test(error) && error.includes('S001')), result.labelErrors.join('\n'));
+    const data = readAnalysis(result);
+    validateAnalysisRun(data);
+    const labeled = data.shots.find((shot) => shot.id === 'S001');
+    assert.equal(labeled.claims.shotSize.evidenceLevel, 'INFERRED');
+    assert.deepEqual(labeled.claims.beats.value, [{ t: 0.5, tRel: 0.5, event: '타격', role: 'contact' }]);
+    assert.equal(labeled.claims.dialogue.evidenceLevel, 'SOURCE_CONFIRMED');
+    assert.equal(data.shots.find((shot) => shot.id === 'S002').claims.shotSize.evidenceLevel, 'UNKNOWN');
+    assert.ok(!data.shots.some((shot) => shot.id === 'S999'));
+    const manifest = JSON.parse(fs.readFileSync(result.manifestPath, 'utf8'));
+    assert.ok(manifest.artifactFiles.every((name) => fs.existsSync(path.join(dir, name))), manifest.artifactFiles.join(','));
+    assert.ok(!manifest.artifactFiles.includes('shotlog.csv'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('mergeAgentLabels reports a malformed batch file, keeps the valid batch and flags rowsIncomplete', async () => {
+  const dir = writeJobDir('flucto-merge-corrupt-', {
+    batches: { B001: labelBatch('B001', [{ shotId: 'S001', shotSize: 'CU' }]), B002: '{not json' },
+  });
+  try {
+    const result = await mergeAgentLabels(dir, { keepFrames: true, exports: [] }, {});
+    assert.equal(result.success, true);
+    assert.equal(result.rowsIncomplete, true);
+    assert.equal(result.labeledShots, 1);
+    assert.ok(result.labelErrors.some((error) => error.includes('B002')), result.labelErrors.join('\n'));
+    const data = readAnalysis(result);
+    assert.equal(data.shots.find((shot) => shot.id === 'S001').claims.shotSize.value, 'CU');
+    assert.equal(data.status, 'partial');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('mergeAgentLabels succeeds without any labels and marks every shot signal-only', async () => {
+  const dir = writeJobDir('flucto-merge-empty-');
+  try {
+    const result = await mergeAgentLabels(dir, { keepFrames: true, exports: [] }, {});
+    assert.equal(result.success, true);
+    assert.equal(result.labeledShots, 0);
+    assert.equal(result.signalOnlyShots, 2);
+    assert.equal(result.rowsIncomplete, true);
+    const data = readAnalysis(result);
+    validateAnalysisRun(data);
+    assert.deepEqual(data.scenes.map((scene) => scene.id), ['SC-U001']);
+    assert.equal(data.shots[0].claims.shotSize.evidenceLevel, 'UNKNOWN');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('mergeAgentLabels lets the later batch win for a repeated shot and keeps a warning', async () => {
+  const dir = writeJobDir('flucto-merge-dup-', {
+    batches: {
+      B001: labelBatch('B001', [{ shotId: 'S001', shotSize: 'WS' }]),
+      B002: labelBatch('B002', [{ shotId: 'S001', shotSize: 'CU' }]),
+    },
+  });
+  try {
+    const result = await mergeAgentLabels(dir, { keepFrames: true, exports: [] }, {});
+    assert.equal(readAnalysis(result).shots.find((shot) => shot.id === 'S001').claims.shotSize.value, 'CU');
+    assert.ok(result.labelErrors.some((error) => error.includes('B002') && error.includes('S001')), result.labelErrors.join('\n'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('mergeAgentLabels assigns each shot to one agent scene and falls back to SC-U ids', async () => {
+  const dir = writeJobDir('flucto-merge-scenes-', {
+    batches: {
+      B001: labelBatch('B001', [{ shotId: 'S001', shotSize: 'MS' }], [
+        { sceneId: 'SC-A001', shotIds: ['S001'], location: '골목', summary: '추격', rationale: '같은 장소' },
+        { sceneId: 'SC-A002', shotIds: ['S001'], location: '옥상', summary: null, rationale: '중복 제안' },
+      ]),
+    },
+  });
+  try {
+    const result = await mergeAgentLabels(dir, { keepFrames: true, exports: [] }, {});
+    const data = readAnalysis(result);
+    validateAnalysisRun(data);
+    assert.deepEqual(data.scenes.map((scene) => scene.id), ['SC-A001', 'SC-U001']);
+    assert.deepEqual(data.scenes[0].shotIds, ['S001']);
+    assert.deepEqual(data.scenes[1].shotIds, ['S002']);
+    assert.ok(result.labelErrors.some((error) => error.includes('SC-A002')), result.labelErrors.join('\n'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('mergeAgentLabels deletes frames/ unless keepFrames and still succeeds on a second run', async () => {
+  const dir = writeJobDir('flucto-merge-frames-', { batches: { B001: labelBatch('B001', [{ shotId: 'S001', shotSize: 'MS' }]) } });
+  try {
+    const kept = await mergeAgentLabels(dir, { keepFrames: true, exports: [] }, {});
+    assert.equal(kept.success, true);
+    assert.ok(fs.existsSync(path.join(dir, 'frames')));
+    const first = await mergeAgentLabels(dir, { keepFrames: false, exports: [] }, {});
+    assert.equal(first.success, true);
+    assert.equal(fs.existsSync(path.join(dir, 'frames')), false);
+    const second = await mergeAgentLabels(dir, { keepFrames: false, exports: [] }, {});
+    assert.equal(second.success, true);
+    assert.equal(second.labeledShots, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('mergeAgentLabels fails with a message naming prepare-state.json when the dir was never prepared', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-merge-missing-'));
+  try {
+    await assert.rejects(() => mergeAgentLabels(dir, { keepFrames: false, exports: [] }, {}), /prepare-state\.json/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('labelingStatus lists the batch without a label file and the invalid ones', () => {
+  const dir = writeJobDir('flucto-status-', { batches: { B001: labelBatch('B001', [{ shotId: 'S001', shotSize: 'MS' }]) } });
+  try {
+    const status = labelingStatus(dir);
+    assert.equal(status.shotCount, 2);
+    assert.equal(status.labeledShots, 1);
+    assert.deepEqual(status.pendingBatches, ['B002']);
+    assert.deepEqual(status.invalidBatches, []);
+
+    fs.writeFileSync(path.join(dir, 'labels', 'B002.json'), '{"batchId":"B002","shots":[{"shotId":"S002"}]}', 'utf8');
+    const invalid = labelingStatus(dir);
+    assert.deepEqual(invalid.pendingBatches, []);
+    assert.equal(invalid.invalidBatches.length, 1);
+    assert.equal(invalid.invalidBatches[0].batchId, 'B002');
+    assert.ok(invalid.invalidBatches[0].errors.some((error) => error.includes('labeledBy')), invalid.invalidBatches[0].errors.join('\n'));
+    assert.equal(invalid.labeledShots, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

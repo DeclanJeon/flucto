@@ -427,3 +427,71 @@ test('prepareAgentLabeling keeps the previous frames and state when a forced re-
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('prepare → agent labels → merge writes an agent-labelled analysis.json and clears frames/', {
+  skip: prepareSkip,
+}, async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-merge-real-'));
+  try {
+    const videoPath = writeColorVideo(path.join(root, 'three shots.mp4'), ['black', 'white', 'red']);
+    const outputDir = path.join(root, 'job');
+    const prepared = await prepareAgentLabeling(
+      prepareInput(videoPath, outputDir, { subsPath: writeSubs(root), batchSize: 2 }),
+      { ffmpegPath },
+    );
+    assert.equal(prepared.shotCount, 3);
+    const request = readJson(prepared.requestPath);
+    assert.equal(request.batches.length, 2);
+
+    const firstShot = request.shots[0];
+    fs.writeFileSync(path.join(request.labelsDir, 'B001.json'), JSON.stringify({
+      batchId: 'B001',
+      labeledBy: { agent: 'pi', model: 'test-vision' },
+      shots: [
+        {
+          shotId: 'S001', shotSize: 'MS', palette: '흑백', segment: 'establishing', confidence: 0.6,
+          beats: [{ t: Number((firstShot.startS + 0.5).toFixed(3)), event: '정지 화면 유지', role: 'other' }],
+        },
+        { shotId: 'S002', shotSize: 'WS', cameraMotion: 'static' },
+      ],
+      scenes: [{ sceneId: 'SC-A001', shotIds: ['S001', 'S002'], location: '스튜디오', summary: '색 전환', rationale: '같은 배경' }],
+    }), 'utf8');
+
+    const { labelingStatus, mergeAgentLabels } = await import('../dist-electron/main/services/agentLabeling.js');
+    const status = labelingStatus(outputDir);
+    assert.equal(status.shotCount, 3);
+    assert.equal(status.labeledShots, 2);
+    assert.deepEqual(status.pendingBatches, ['B002']);
+
+    const merged = await mergeAgentLabels(outputDir, { keepFrames: false, exports: [] }, {});
+    assert.equal(merged.success, true);
+    assert.deepEqual(merged.labelErrors, []);
+    assert.equal(merged.labeledShots, 2);
+    assert.equal(merged.signalOnlyShots, 1);
+    assert.equal(merged.rowsIncomplete, true);
+    assert.equal(fs.existsSync(path.join(outputDir, 'frames')), false, 'merge must clear the temporary frames');
+    assert.ok(fs.existsSync(path.join(outputDir, 'labels', 'B001.json')), 'merge must never touch labels/');
+
+    const data = readJson(merged.analysisJsonPath);
+    const labeled = data.shots.find((shot) => shot.id === 'S001');
+    assert.equal(labeled.claims.shotSize.value, 'MS');
+    assert.equal(labeled.claims.shotSize.evidenceLevel, 'INFERRED');
+    assert.equal(labeled.claims.shotSize.confidence, 0.6);
+    assert.equal(labeled.claims.beats.value.length, 1);
+    assert.equal(labeled.claims.dialogue.evidenceLevel, 'SOURCE_CONFIRMED');
+    assert.equal(labeled.claims.dialogue.value[0].text, '첫 번째 대사');
+    assert.equal(labeled.sceneId, 'SC-A001');
+    assert.equal(data.shots.find((shot) => shot.id === 'S003').claims.shotSize.evidenceLevel, 'UNKNOWN');
+    assert.deepEqual(data.scenes.map((scene) => scene.id), ['SC-A001', 'SC-U001']);
+    assert.equal(data.source.sha256.length, 64);
+
+    const manifest = readJson(merged.manifestPath);
+    for (const name of manifest.artifactFiles) assert.ok(fs.existsSync(path.join(outputDir, name)), name);
+
+    const second = await mergeAgentLabels(outputDir, { keepFrames: false, exports: [] }, {});
+    assert.equal(second.success, true, 'a second merge with frames already gone must still succeed');
+    assert.equal(second.labeledShots, 2);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
