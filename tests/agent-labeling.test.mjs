@@ -218,3 +218,59 @@ test('resolveSheetFont honors FLUCTO_SHEET_FONT override when the file exists', 
     if (previous === undefined) delete process.env.FLUCTO_SHEET_FONT; else process.env.FLUCTO_SHEET_FONT = previous;
   }
 });
+
+test('alignCuesToShots attaches a cue to every overlapped shot and flags spansCut', async () => {
+  const { alignCuesToShots } = await import('../dist-electron/main/analysis/dialogueAlign.js');
+  const shots = [{ shotId: 'S001', startS: 0, endS: 2 }, { shotId: 'S002', startS: 2, endS: 4 }];
+  const aligned = alignCuesToShots([
+    { startS: 1.0, endS: 2.5, text: 'across' },
+    { startS: 2.5, endS: 3, text: 'inside' },
+  ], shots);
+  assert.deepEqual(aligned.get('S001'), [{ startS: 1.0, endS: 2.5, text: 'across', spansCut: true }]);
+  assert.deepEqual(aligned.get('S002'), [
+    { startS: 1.0, endS: 2.5, text: 'across', spansCut: true },
+    { startS: 2.5, endS: 3, text: 'inside', spansCut: false },
+  ]);
+});
+
+test('alignCuesToShots omits shots without cues and cues merely touching a boundary', async () => {
+  const { alignCuesToShots } = await import('../dist-electron/main/analysis/dialogueAlign.js');
+  const shots = [{ shotId: 'S001', startS: 0, endS: 2 }, { shotId: 'S002', startS: 2, endS: 4 }];
+  const aligned = alignCuesToShots([{ startS: 0.5, endS: 2, text: 'ends at cut' }], shots);
+  assert.deepEqual([...aligned.keys()], ['S001']);
+  assert.equal(aligned.get('S001')[0].spansCut, false);
+});
+
+test('segmentsToCues converts segments and drops empty text', async () => {
+  const { segmentsToCues } = await import('../dist-electron/main/analysis/dialogueAlign.js');
+  const cues = segmentsToCues([
+    { text: '  hi  ', start: 1, duration: 1.5 },
+    { text: '   ', start: 3, duration: 1 },
+  ]);
+  assert.deepEqual(cues, [{ startS: 1, endS: 2.5, text: 'hi' }]);
+});
+
+test('segmentsToCues + alignCuesToShots drop zero-length cues via no overlap', async () => {
+  const { alignCuesToShots, segmentsToCues } = await import('../dist-electron/main/analysis/dialogueAlign.js');
+  const cues = segmentsToCues([{ text: 'blip', start: 1, duration: 0 }]);
+  assert.equal(alignCuesToShots(cues, [{ shotId: 'S001', startS: 0, endS: 2 }]).size, 0);
+});
+
+test('parseCaptionFile parses SRT by extension and by content without leaking index lines', async () => {
+  const { parseCaptionFile } = await import('../dist-electron/main/transcript/captionExtractor.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-srt-'));
+  const srt = '1\r\n00:00:01,000 --> 00:00:02,500\r\nHello there\r\n\r\n2\r\n00:00:03,000 --> 00:00:04,000\r\n<i>Bye</i>\r\n';
+  try {
+    for (const name of ['a.srt', 'a.txt']) {
+      const file = path.join(dir, name);
+      fs.writeFileSync(file, srt);
+      const segments = parseCaptionFile(file);
+      assert.deepEqual(segments, [
+        { text: 'Hello there', start: 1, duration: 1.5 },
+        { text: 'Bye', start: 3, duration: 1 },
+      ]);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

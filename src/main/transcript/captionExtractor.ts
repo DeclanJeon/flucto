@@ -264,11 +264,16 @@ export const parseVttCaptions = (payload: string): TranscriptSegment[] => {
   return segments;
 };
 
-const parseCaptionFile = (filePath: string): TranscriptSegment[] => {
+const looksLikeSrt = (payload: string): boolean => {
+  const head = payload.trimStart();
+  return payload.includes('-->') && !head.startsWith('WEBVTT') && !head.startsWith('{') && !head.startsWith('<');
+};
+
+export const parseCaptionFile = (filePath: string): TranscriptSegment[] => {
   const payload = fs.readFileSync(filePath, 'utf8');
   const extension = path.extname(filePath).toLowerCase();
   if (extension === '.json3' || payload.trimStart().startsWith('{')) return parseJson3Captions(payload);
-  if (extension === '.vtt') return parseVttCaptions(payload);
+  if (extension === '.vtt' || extension === '.srt' || looksLikeSrt(payload)) return parseVttCaptions(payload);
   return parseXmlCaptions(payload);
 };
 
