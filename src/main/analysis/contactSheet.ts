@@ -11,12 +11,30 @@ import type { SheetRef } from '../../shared/agentLabelTypes.js';
 import { formatTimecode } from '../../shared/analysisTypes.js';
 import { ensureBinaryOk, runBuffered } from './ffmpegSignals.js';
 
-const TILE_WIDTH = 384;
-const TILE_HEIGHT = 216;
+const TILE_LONG_EDGE = 384;
+const DEFAULT_TILE_SIZE: TileSize = { width: 384, height: 216 };
 const MAX_COLUMNS = 4;
 const HEADER_HEIGHT = 36;
 const HEADER_FONT_SIZE = 20;
 const TILE_FONT_SIZE = 16;
+
+export interface TileSize {
+  width: number;
+  height: number;
+}
+
+const evenFloor = (value: number): number => Math.max(2, Math.floor(value / 2) * 2);
+
+/** Tile size keeping the source aspect ratio with a 384 px long edge. */
+export const tileSizeFor = (sourceWidth: number, sourceHeight: number): TileSize => {
+  if (!Number.isFinite(sourceWidth) || !Number.isFinite(sourceHeight) || sourceWidth <= 0 || sourceHeight <= 0) {
+    return { ...DEFAULT_TILE_SIZE };
+  }
+  if (sourceWidth >= sourceHeight) {
+    return { width: TILE_LONG_EDGE, height: evenFloor(Math.round((TILE_LONG_EDGE * sourceHeight) / sourceWidth)) };
+  }
+  return { width: evenFloor(Math.round((TILE_LONG_EDGE * sourceWidth) / sourceHeight)), height: TILE_LONG_EDGE };
+};
 
 const FONT_CANDIDATES = [
   '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
@@ -54,10 +72,13 @@ export interface ContactSheetArgsInput {
   times: number[];
   outPath: string;
   fontPath: string | null;
+  /** Per-tile pixel size; defaults to 384x216. */
+  tileSize?: TileSize;
 }
 
 export const buildContactSheetArgs = (input: ContactSheetArgsInput): string[] => {
   const { videoPath, shotId, startS, endS, times, outPath, fontPath } = input;
+  const { width: tileWidth, height: tileHeight } = input.tileSize ?? DEFAULT_TILE_SIZE;
   const count = times.length;
   if (count < 1) throw new Error('Contact sheet requires at least one frame time.');
   const columns = Math.min(MAX_COLUMNS, count);
@@ -69,8 +90,8 @@ export const buildContactSheetArgs = (input: ContactSheetArgsInput): string[] =>
   const tileLabels: string[] = [];
   times.forEach((t, i) => {
     const filters = [
-      `scale=${TILE_WIDTH}:${TILE_HEIGHT}:force_original_aspect_ratio=decrease`,
-      `pad=${TILE_WIDTH}:${TILE_HEIGHT}:(ow-iw)/2:(oh-ih)/2`,
+      `scale=${tileWidth}:${tileHeight}:force_original_aspect_ratio=decrease`,
+      `pad=${tileWidth}:${tileHeight}:(ow-iw)/2:(oh-ih)/2`,
       'setsar=1',
     ];
     if (fontPath) {
@@ -87,7 +108,7 @@ export const buildContactSheetArgs = (input: ContactSheetArgsInput): string[] =>
   let current = '[t0]';
   if (count > 1) {
     const layout = times
-      .map((_, i) => `${(i % columns) * TILE_WIDTH}_${Math.floor(i / columns) * TILE_HEIGHT}`)
+      .map((_, i) => `${(i % columns) * tileWidth}_${Math.floor(i / columns) * tileHeight}`)
       .join('|');
     steps.push(`${tileLabels.join('')}xstack=inputs=${count}:layout=${layout}:fill=black[grid]`);
     current = '[grid]';

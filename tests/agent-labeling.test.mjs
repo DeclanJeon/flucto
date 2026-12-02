@@ -8,7 +8,7 @@ import { buildMotionProfileArgs, containsDiskFrameOutput } from '../dist-electro
 import { framesBudgetFor, selectMotionFrameTimes, uniformFrameTimes } from '../dist-electron/main/analysis/framePlan.js';
 import { readMotionProfile } from '../dist-electron/main/analysis/ffmpegSignals.js';
 import { validateAgentLabelBatch } from '../dist-electron/main/analysis/agentLabelValidation.js';
-import { buildContactSheetArgs, escapeDrawtext, resolveSheetFont } from '../dist-electron/main/analysis/contactSheet.js';
+import { buildContactSheetArgs, escapeDrawtext, resolveSheetFont, tileSizeFor } from '../dist-electron/main/analysis/contactSheet.js';
 
 const baseBatch = () => ({ batchId: 'B001', labeledBy: { agent: 'pi', model: 'm' }, shots: [{ shotId: 'S001' }] });
 
@@ -185,6 +185,23 @@ test('buildContactSheetArgs uses no xstack for a single tile and omits drawtext 
   const noFont = buildContactSheetArgs(sheetInput({ fontPath: null }));
   assert.ok(!noFont.join(' ').includes('drawtext'));
   assert.ok(noFont.join(' ').includes('xstack=inputs=5'));
+});
+
+test('tileSizeFor keeps the source aspect ratio with a 384 long edge', () => {
+  assert.deepEqual(tileSizeFor(1920, 1080), { width: 384, height: 216 });
+  assert.deepEqual(tileSizeFor(1080, 1920), { width: 216, height: 384 });
+  assert.deepEqual(tileSizeFor(1440, 1080), { width: 384, height: 288 });
+  assert.deepEqual(tileSizeFor(1000, 1000), { width: 384, height: 384 });
+  assert.deepEqual(tileSizeFor(0, 0), { width: 384, height: 216 });
+  assert.deepEqual(tileSizeFor(Number.NaN, 1080), { width: 384, height: 216 });
+});
+
+test('buildContactSheetArgs uses the supplied tile size for pad, scale and layout', () => {
+  const graph = buildContactSheetArgs(sheetInput({ tileSize: { width: 216, height: 384 } }))
+    .join(' ');
+  assert.ok(graph.includes('scale=216:384:force_original_aspect_ratio=decrease'));
+  assert.ok(graph.includes('pad=216:384:(ow-iw)/2:(oh-ih)/2'));
+  assert.ok(graph.includes('layout=0_0|216_0|432_0|648_0|0_384'));
 });
 
 test('escapeDrawtext escapes backslash, colon, quote and percent', () => {

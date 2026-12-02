@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { renderContactSheet } from '../dist-electron/main/analysis/contactSheet.js';
+import { renderContactSheet, tileSizeFor } from '../dist-electron/main/analysis/contactSheet.js';
 
 const ffmpegPath = process.env.FLUCTO_TEST_FFMPEG?.trim();
 
@@ -35,6 +35,35 @@ test('renderContactSheet renders JPEG sheets for 5, 1 and 3 tiles under a Korean
       assert.deepEqual(ref.tiles, times.map((t, index) => ({ index, t })));
       assert.equal(typeof ref.hasTimecodes, 'boolean');
     }
+    if (process.env.FLUCTO_KEEP_SHEET_DIR) {
+      fs.cpSync(path.join(dir, 'frames'), process.env.FLUCTO_KEEP_SHEET_DIR, { recursive: true });
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('renderContactSheet renders a portrait 360x640 source with a portrait tile size', {
+  skip: ffmpegPath ? false : 'Set FLUCTO_TEST_FFMPEG to run the real contact sheet render.',
+}, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'portrait-sheet-'));
+  try {
+    const videoPath = path.join(dir, 'portrait.mp4');
+    execFileSync(ffmpegPath, [
+      '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=360x640:rate=10:duration=4',
+      '-pix_fmt', 'yuv420p', '-y', videoPath,
+    ]);
+    const outPath = path.join(dir, 'frames', 'sheet-portrait.jpg');
+    const times = [0.5, 1.5, 2.5, 3.5];
+    const tileSize = tileSizeFor(360, 640);
+    assert.deepEqual(tileSize, { width: 216, height: 384 });
+    const ref = await renderContactSheet({
+      ffmpegPath, videoPath, shotId: 'S001', startS: 0.5, endS: 3.5, times, outPath, tileSize,
+    });
+    const bytes = fs.readFileSync(outPath);
+    assert.equal(bytes[0], 0xff);
+    assert.equal(bytes[1], 0xd8);
+    assert.equal(ref.tiles.length, 4);
     if (process.env.FLUCTO_KEEP_SHEET_DIR) {
       fs.cpSync(path.join(dir, 'frames'), process.env.FLUCTO_KEEP_SHEET_DIR, { recursive: true });
     }
