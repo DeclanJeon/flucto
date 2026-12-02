@@ -293,6 +293,14 @@ test('clampFrameTimes drops duplicates and keeps one time for a degenerate windo
   assert.deepEqual(clampFrameTimes([], 0, 0.02, 4.5, 25), [0]);
 });
 
+test('clampFrameTimes never places a frame before the shot start, even for a shot shorter than the guard', async () => {
+  const { clampFrameTimes } = await import('../dist-electron/main/services/agentLabeling.js');
+  // 10 fps guard is 0.1 s but the shot only lasts 0.05 s: the frame must stay inside [1.0, 1.05).
+  assert.deepEqual(clampFrameTimes([1.02, 1.04], 1, 1.05, 10, 10), [1]);
+  assert.deepEqual(clampFrameTimes([], 1, 1.05, 10, 10), [1]);
+  assert.deepEqual(clampFrameTimes([0.5], 1, 1.01, 10, 10), [1]);
+});
+
 test('batchShotIds cuts consecutive shot ids into B001, B002, …', async () => {
   const { batchShotIds } = await import('../dist-electron/main/services/agentLabeling.js');
   const shotIds = Array.from({ length: 5 }, (_, index) => `S${String(index + 1).padStart(3, '0')}`);

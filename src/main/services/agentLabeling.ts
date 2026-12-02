@@ -7,11 +7,11 @@
  * and never deletes or rewrites anything inside it, not even with `force`.
  */
 
-import { createHash } from 'crypto';
-import fs from 'fs';
-import { createRequire } from 'module';
-import path from 'path';
-import { pipeline } from 'stream/promises';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import type {
   CameraMotionMeasure,
   DialogueCue,
@@ -69,6 +69,8 @@ export interface PrepareState {
   camera: Record<string, CameraMotionMeasure | null>;
   dialogue: Record<string, ShotDialogue[]>;
   dialogueSource: LabelingRequest['dialogueSource'];
+  /** Replayed when a later run reuses this state. */
+  warnings: string[];
   createdAt: string;
 }
 
@@ -109,11 +111,19 @@ const writeJsonFile = (filePath: string, value: unknown): void => {
   fs.writeFileSync(filePath, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
 };
 
+/** A missing file is absent (null); an unreadable or corrupt one is an error naming the file. */
 const readJsonFile = <T>(filePath: string): T | null => {
+  let text: string;
   try {
-    return JSON.parse(fs.readFileSync(filePath, 'utf8')) as T;
-  } catch {
-    return null;
+    text = fs.readFileSync(filePath, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw new Error(`${path.basename(filePath)} could not be read (${messageOf(error)}); pass --force to regenerate it.`);
+  }
+  try {
+    return JSON.parse(text) as T;
+  } catch (error) {
+    throw new Error(`${path.basename(filePath)} is corrupt (${messageOf(error)}); pass --force to regenerate it.`);
   }
 };
 
@@ -162,8 +172,11 @@ export const clampFrameTimes = (
   durationS: number,
   fps: number,
 ): number[] => {
-  const upper = Math.max(0, Math.min(endS, durationS) - frameEofGuardS(fps));
-  const lower = Math.min(Math.max(0, startS), upper);
+  const guard = frameEofGuardS(fps);
+  const shotStart = Math.max(0, startS);
+  // Short shots keep their own start; only the end of the stream can pull a time back before it.
+  const upper = Math.min(Math.max(shotStart, Math.min(endS, durationS) - guard), Math.max(0, durationS - guard));
+  const lower = Math.min(shotStart, upper);
   const clamped = new Set<number>();
   for (const time of times) clamped.add(round3(Math.min(Math.max(time, lower), upper)));
   const sorted = Array.from(clamped).sort((left, right) => left - right);
@@ -261,7 +274,7 @@ const reuseSummary = (
   batchCount: request.batches.length,
   sheetCount: request.shots.reduce((total, shot) => total + shot.sheets.length, 0),
   dialogueCues: countDialogueCues(state.dialogue),
-  warnings: ['Reused the existing prepare state for the same source video; pass force to regenerate.'],
+  warnings: [...(state.warnings ?? []), 'Reused the existing prepare state for the same source video; pass force to regenerate.'],
 });
 
 export const prepareAgentLabeling = async (
@@ -270,6 +283,7 @@ export const prepareAgentLabeling = async (
 ): Promise<PrepareAgentLabelingResult> => {
   const dir = path.resolve(input.outputDir);
   const framesDir = path.join(dir, FRAMES_DIR);
+  const framesTmpDir = path.join(dir, `${FRAMES_DIR}.tmp-${process.pid}`);
   const labelsDir = path.join(dir, LABELS_DIR);
   const statePath = path.join(dir, PREPARE_STATE_FILE);
   const requestPath = path.join(dir, LABELING_REQUEST_FILE);
@@ -281,8 +295,8 @@ export const prepareAgentLabeling = async (
 
   progress('probe', 0, 0, `Hashing ${path.basename(input.videoPath)}`);
   const videoSha256 = await sha256OfFile(input.videoPath);
-  const existingState = readJsonFile<PrepareState>(statePath);
-  if (existingState && !input.force) {
+  const existingState = input.force ? null : readJsonFile<PrepareState>(statePath);
+  if (existingState) {
     if (existingState.videoSha256 !== videoSha256) {
       throw new Error(`${dir} was prepared from a different source video (sha256 mismatch); pass force to regenerate it.`);
     }
@@ -325,7 +339,10 @@ export const prepareAgentLabeling = async (
     startS: number;
     endS: number;
     times: number[];
+    /** Final path inside frames/ that the request and the agent see. */
     outPath: string;
+    /** Where the sheet is rendered until every sheet is done. */
+    tmpPath: string;
   }
   const sheetPlans: SheetPlan[] = [];
   for (const window of windows) {
@@ -343,32 +360,54 @@ export const prepareAgentLabeling = async (
         endS: window.endS,
         times: chunk,
         outPath: sheetPathFor(framesDir, shotId, sheetIndex),
+        tmpPath: sheetPathFor(framesTmpDir, shotId, sheetIndex),
       });
     });
   }
 
-  if (input.force) fs.rmSync(framesDir, { recursive: true, force: true });
-  fs.mkdirSync(framesDir, { recursive: true });
-  progress('label', sheetPlans.length, 0, `Rendering ${sheetPlans.length} contact sheet(s)`);
+  progress('label', windows.length, 0, `Rendering ${sheetPlans.length} contact sheet(s)`);
   const fontPath = resolveSheetFont();
   const tileSize = tileSizeFor(probe.width, probe.height);
+  const sheetsLeftByShot = new Map<string, number>();
+  for (const plan of sheetPlans) sheetsLeftByShot.set(plan.shotId, (sheetsLeftByShot.get(plan.shotId) ?? 0) + 1);
   let renderedSheets = 0;
-  const sheets = await mapWithConcurrency(sheetPlans, SHEET_CONCURRENCY, async (plan) => {
-    const sheet = await renderContactSheet({
-      ffmpegPath: deps.ffmpegPath,
-      videoPath: input.videoPath,
-      shotId: plan.shotId,
-      startS: plan.startS,
-      endS: plan.endS,
-      times: plan.times,
-      outPath: plan.outPath,
-      fontPath,
-      tileSize,
-    });
-    renderedSheets += 1;
-    progress('label', sheetPlans.length, renderedSheets);
-    return sheet;
+  let shotsDone = 0;
+  let renderFailure: unknown = null;
+  fs.rmSync(framesTmpDir, { recursive: true, force: true });
+  fs.mkdirSync(framesTmpDir, { recursive: true });
+  const rendered = await mapWithConcurrency(sheetPlans, SHEET_CONCURRENCY, async (plan) => {
+    if (renderFailure) return null;
+    try {
+      const sheet = await renderContactSheet({
+        ffmpegPath: deps.ffmpegPath,
+        videoPath: input.videoPath,
+        shotId: plan.shotId,
+        startS: plan.startS,
+        endS: plan.endS,
+        times: plan.times,
+        outPath: plan.tmpPath,
+        fontPath,
+        tileSize,
+      });
+      renderedSheets += 1;
+      const sheetsLeft = (sheetsLeftByShot.get(plan.shotId) ?? 1) - 1;
+      sheetsLeftByShot.set(plan.shotId, sheetsLeft);
+      if (sheetsLeft === 0) shotsDone += 1;
+      progress('label', windows.length, shotsDone, `${renderedSheets}/${sheetPlans.length} contact sheet(s) rendered`);
+      return { ...sheet, path: plan.outPath };
+    } catch (error) {
+      renderFailure = error;
+      return null;
+    }
   });
+  if (renderFailure) {
+    fs.rmSync(framesTmpDir, { recursive: true, force: true });
+    throw renderFailure;
+  }
+  // Only a complete render replaces the previous frames/.
+  fs.rmSync(framesDir, { recursive: true, force: true });
+  fs.renameSync(framesTmpDir, framesDir);
+  const sheets = rendered as SheetRef[];
 
   const sheetsByShot = new Map<string, SheetRef[]>();
   sheetPlans.forEach((plan, index) => {
@@ -424,6 +463,7 @@ export const prepareAgentLabeling = async (
     camera,
     dialogue: dialogueRecord,
     dialogueSource: dialogue.source,
+    warnings,
     createdAt: new Date().toISOString(),
   };
   writeJsonFile(statePath, state);
