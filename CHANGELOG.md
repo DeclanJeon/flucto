@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.29.0](https://github.com/DeclanJeon/flucto/compare/v1.28.0...v1.29.0) (2026-12-03)
+
+### Features
+
+* **analysis:** vid.stab 없이 프레임 매칭으로 카메라 움직임 추정 ([27ad964](https://github.com/DeclanJeon/flucto/commit/27ad96489829f2296c24f57f23c3f881cd96664d))
+
+### Bug Fixes
+
+* **analysis:** sub-pixel deadzone으로 정지 샷의 드리프트 제거 ([039d82e](https://github.com/DeclanJeon/flucto/commit/039d82eb975f51b97edf5b1f11fe6b646dd9d1e0))
+* **viewer:** keep beat markers on the first and last frame fully visible ([6da47de](https://github.com/DeclanJeon/flucto/commit/6da47de47976dd30d60bad892d13d99e3e6b2ed2))
+
 ## [1.28.0](https://github.com/DeclanJeon/flucto/compare/v1.27.1...v1.28.0) (2026-12-03)
 
 ### Features
