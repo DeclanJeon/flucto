@@ -3,9 +3,8 @@ import test from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { loadTimelineJob, isUsableVideoPath, VIDEO_FILE_EXTENSIONS } from '../dist-electron/main/timelineViewer/timelineJob.js';
-import { MEDIA_SCHEME, MEDIA_SCHEME_PRIVILEGES, createMediaTokenRegistry, planMediaFetch } from '../dist-electron/main/timelineViewer/mediaProtocol.js';
+import { MEDIA_SCHEME, MEDIA_SCHEME_PRIVILEGES, createMediaTokenRegistry, planMediaResponse } from '../dist-electron/main/timelineViewer/mediaProtocol.js';
 
 const timelineModel = (videoPath) => ({
   version: 1,
@@ -28,8 +27,14 @@ const makeJobDir = (t, { videoName = 'input.mp4', writeVideo = true, model } = {
 };
 
 const statFileFake = (entries) => (filePath) => entries.get(filePath) ?? null;
-const regularFile = { isFile: () => true };
-const directoryEntry = { isFile: () => false };
+const regularFile = { isFile: () => true, size: 1000 };
+const directoryEntry = { isFile: () => false, size: 0 };
+
+const planFor = (registry, url, range, statFile) => planMediaResponse(
+  { url, headers: new Headers(range === undefined ? {} : { Range: range }) },
+  registry,
+  statFile ?? statFileFake(new Map([['/videos/input.mp4', regularFile]])),
+);
 
 test('createMediaTokenRegistry issues a flucto-media url that resolves back to the one file path', () => {
   const registry = createMediaTokenRegistry();
@@ -73,28 +78,97 @@ test('MEDIA_SCHEME_PRIVILEGES registers the viewer scheme as standard, secure, s
   });
 });
 
-test('planMediaFetch serves the resolved file and forwards the request headers', () => {
+test('planMediaResponse serves the whole file when the request carries no Range', () => {
   const registry = createMediaTokenRegistry();
-  const url = registry.issue('/videos/input.mp4');
-  const headers = new Headers({ Range: 'bytes=100-200' });
-  const plan = planMediaFetch({ url, headers }, registry, statFileFake(new Map([['/videos/input.mp4', regularFile]])));
-  assert.deepEqual(plan, { fileUrl: pathToFileURL('/videos/input.mp4').toString(), headers });
-  assert.equal(plan.headers.get('Range'), 'bytes=100-200');
+  const plan = planFor(registry, registry.issue('/videos/input.mp4'));
+  assert.deepEqual(plan, {
+    kind: 'body',
+    status: 200,
+    filePath: '/videos/input.mp4',
+    start: 0,
+    end: 999,
+    headers: { 'Content-Type': 'video/mp4', 'Content-Length': '1000', 'Accept-Ranges': 'bytes' },
+  });
 });
 
-test('planMediaFetch returns null for unknown, revoked and non-file targets', () => {
+test('planMediaResponse answers a byte range with 206 and Content-Range', () => {
+  const registry = createMediaTokenRegistry();
+  const url = registry.issue('/videos/input.mp4');
+  assert.deepEqual(planFor(registry, url, 'bytes=100-200'), {
+    kind: 'body',
+    status: 206,
+    filePath: '/videos/input.mp4',
+    start: 100,
+    end: 200,
+    headers: { 'Content-Type': 'video/mp4', 'Content-Length': '101', 'Content-Range': 'bytes 100-200/1000', 'Accept-Ranges': 'bytes' },
+  });
+  const openEnded = planFor(registry, url, 'bytes=500-');
+  assert.equal(openEnded.start, 500);
+  assert.equal(openEnded.end, 999);
+  assert.equal(openEnded.headers['Content-Range'], 'bytes 500-999/1000');
+  const suffix = planFor(registry, url, 'bytes=-200');
+  assert.equal(suffix.start, 800);
+  assert.equal(suffix.end, 999);
+  assert.equal(suffix.headers['Content-Length'], '200');
+  const pastEnd = planFor(registry, url, 'bytes=900-5000');
+  assert.equal(pastEnd.end, 999, 'an end past the file is clamped to the last byte');
+  assert.equal(pastEnd.headers['Content-Range'], 'bytes 900-999/1000');
+});
+
+test('planMediaResponse rejects unsatisfiable, multi and malformed ranges with 416', () => {
+  const registry = createMediaTokenRegistry();
+  const url = registry.issue('/videos/input.mp4');
+  const unsatisfiable = { kind: 'unsatisfiable', status: 416, headers: { 'Content-Range': 'bytes */1000', 'Accept-Ranges': 'bytes' } };
+  assert.deepEqual(planFor(registry, url, 'bytes=1000-'), unsatisfiable);
+  assert.deepEqual(planFor(registry, url, 'bytes=200-100'), unsatisfiable);
+  assert.deepEqual(planFor(registry, url, 'bytes=-0'), unsatisfiable);
+  assert.deepEqual(planFor(registry, url, 'bytes=0-10,20-30'), unsatisfiable, 'multi-range requests are not served');
+  assert.deepEqual(planFor(registry, url, 'items=0-10'), unsatisfiable);
+  assert.deepEqual(planFor(registry, url, 'bytes=abc-'), unsatisfiable);
+});
+
+test('planMediaResponse handles an empty file without inventing a range', () => {
+  const registry = createMediaTokenRegistry();
+  const url = registry.issue('/videos/empty.mp4');
+  const statFile = statFileFake(new Map([['/videos/empty.mp4', { isFile: () => true, size: 0 }]]));
+  const whole = planMediaResponse({ url, headers: new Headers() }, registry, statFile);
+  assert.equal(whole.status, 200);
+  assert.equal(whole.headers['Content-Length'], '0');
+  assert.ok(whole.end < whole.start, 'an empty file has no byte to stream');
+  const ranged = planMediaResponse({ url, headers: new Headers({ Range: 'bytes=0-' }) }, registry, statFile);
+  assert.deepEqual(ranged, { kind: 'unsatisfiable', status: 416, headers: { 'Content-Range': 'bytes */0', 'Accept-Ranges': 'bytes' } });
+});
+
+test('planMediaResponse names the media type from the file extension', () => {
+  const expected = new Map([
+    ['/videos/a.mp4', 'video/mp4'],
+    ['/videos/a.mov', 'video/quicktime'],
+    ['/videos/a.mkv', 'video/x-matroska'],
+    ['/videos/a.webm', 'video/webm'],
+    ['/videos/a.m4v', 'video/x-m4v'],
+    ['/videos/a.avi', 'video/x-msvideo'],
+  ]);
+  const statFile = statFileFake(new Map([...expected.keys()].map((filePath) => [filePath, regularFile])));
+  for (const [filePath, contentType] of expected) {
+    const registry = createMediaTokenRegistry();
+    const plan = planMediaResponse({ url: registry.issue(filePath), headers: new Headers() }, registry, statFile);
+    assert.equal(plan.headers['Content-Type'], contentType, filePath);
+  }
+});
+
+test('planMediaResponse reports not-found for unknown, revoked and non-file targets', () => {
   const registry = createMediaTokenRegistry();
   const url = registry.issue('/videos/input.mp4');
   const statFile = statFileFake(new Map([['/videos/input.mp4', regularFile], ['/videos/folder', directoryEntry]]));
-  const request = { url, headers: new Headers() };
-  assert.equal(planMediaFetch({ url: 'flucto-media://video/deadbeef', headers: new Headers() }, registry, statFile), null);
-  assert.equal(planMediaFetch({ url: 'flucto-media://video/../../etc/passwd', headers: new Headers() }, registry, statFile), null);
-  assert.notEqual(planMediaFetch(request, registry, statFile), null);
-  assert.equal(planMediaFetch(request, registry, statFileFake(new Map())), null, 'a file deleted after issuing must 404');
+  const notFound = { kind: 'not-found' };
+  assert.deepEqual(planFor(registry, 'flucto-media://video/deadbeef', undefined, statFile), notFound);
+  assert.deepEqual(planFor(registry, 'flucto-media://video/../../etc/passwd', undefined, statFile), notFound);
+  assert.equal(planFor(registry, url, undefined, statFile).kind, 'body');
+  assert.deepEqual(planFor(registry, url, undefined, statFileFake(new Map())), notFound, 'a file deleted after issuing must 404');
   const folderUrl = registry.issue('/videos/folder');
-  assert.equal(planMediaFetch({ url: folderUrl, headers: new Headers() }, registry, statFile), null, 'only regular files are served');
+  assert.deepEqual(planFor(registry, folderUrl, undefined, statFile), notFound, 'only regular files are served');
   registry.revokeAll();
-  assert.equal(planMediaFetch(request, registry, statFile), null);
+  assert.deepEqual(planFor(registry, url, undefined, statFile), notFound);
 });
 
 test('isUsableVideoPath accepts the supported video extensions on regular files only', (t) => {

@@ -41,6 +41,7 @@ import {
   safeSend,
 } from "./security/ipcGuard.js";
 import { installMediaProtocol, registerMediaScheme } from './timelineViewer/mediaProtocol.js';
+import { DEV_CSP } from '../shared/contentSecurityPolicy.js';
 import './handlers.js';
 import './transcript/transcriptHandlers.js';
 import { getXDownloadCookiesPath, getXApiToken, getXSearchCookiesPath } from './search/xSessionHandlers.js';
@@ -103,19 +104,6 @@ const xDownloadNetwork = (url: string): { cookiesPath: string } | undefined => {
 // 가비지 컬렉션 방지를 위한 전역 변수
 let mainWindow: BrowserWindow | null = null;
 registerTrustedMainWindow(() => mainWindow, path.join(__dirname, "../../dist/index.html"));
-
-const DEV_CSP = [
-  "default-src 'self'",
-  "script-src 'self' 'unsafe-inline' http://localhost:5173",
-  "object-src 'none'",
-  "base-uri 'self'",
-  "frame-ancestors 'none'",
-  "img-src 'self' data: https:",
-  "media-src 'self' flucto-media:",
-  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-  "font-src 'self' data: https://fonts.gstatic.com",
-  "connect-src 'self' http://localhost:5173 ws://localhost:5173 https://api.github.com",
-].join('; ');
 
 let devCspInstalled = false;
 

@@ -6,8 +6,9 @@
 
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
-import { pathToFileURL } from 'node:url';
-import { net, protocol } from 'electron';
+import path from 'node:path';
+import { Readable } from 'node:stream';
+import { protocol } from 'electron';
 
 export const MEDIA_SCHEME = 'flucto-media';
 const MEDIA_HOST = 'video';
@@ -58,12 +59,22 @@ export const createMediaTokenRegistry = (): MediaTokenRegistry => {
 /** The registry the viewer IPC issues from and the installed protocol handler serves. */
 export const timelineMediaTokens = createMediaTokenRegistry();
 
-export interface MediaFetchPlan {
-  fileUrl: string;
-  headers: Headers;
-}
+/** The viewer only ever serves these; `isUsableVideoPath` rejects every other extension first. */
+const CONTENT_TYPES: Record<string, string> = {
+  '.mp4': 'video/mp4',
+  '.mov': 'video/quicktime',
+  '.mkv': 'video/x-matroska',
+  '.webm': 'video/webm',
+  '.m4v': 'video/x-m4v',
+  '.avi': 'video/x-msvideo',
+};
 
-type StatFile = (filePath: string) => { isFile(): boolean } | null;
+export type MediaResponsePlan =
+  | { kind: 'not-found' }
+  | { kind: 'unsatisfiable'; status: 416; headers: Record<string, string> }
+  | { kind: 'body'; status: 200 | 206; filePath: string; start: number; end: number; headers: Record<string, string> };
+
+type StatFile = (filePath: string) => { isFile(): boolean; size: number } | null;
 
 const statFileOrNull: StatFile = (filePath) => {
   try {
@@ -73,19 +84,66 @@ const statFileOrNull: StatFile = (filePath) => {
   }
 };
 
+/** One `bytes=a-b` / `bytes=a-` / `bytes=-n` range; anything else (including multi-range) is rejected. */
+const parseByteRange = (value: string | null, size: number): { start: number; end: number } | 'none' | 'reject' => {
+  if (value === null) return 'none';
+  const match = /^bytes=(\d*)-(\d*)$/.exec(value.trim());
+  if (!match) return 'reject';
+  const [, startText, endText] = match;
+  if (startText === '') {
+    const suffixLength = Number(endText);
+    if (endText === '' || suffixLength === 0 || size === 0) return 'reject';
+    return { start: Math.max(0, size - suffixLength), end: size - 1 };
+  }
+  const start = Number(startText);
+  if (start >= size) return 'reject';
+  const end = endText === '' ? size - 1 : Math.min(Number(endText), size - 1);
+  return end < start ? 'reject' : { start, end };
+};
+
 /**
  * Decides what a `flucto-media://` request may read: the token has to be live and the file has
- * to still be a regular file at request time. Range and the other request headers go through.
+ * to still be a regular file at request time. `<video>` seeking needs real Range answers, which
+ * `net.fetch` does not give for a `file:` URL, so the byte range is resolved here instead.
  */
-export const planMediaFetch = (
+export const planMediaResponse = (
   request: { url: string; headers: Headers },
   registry: Pick<MediaTokenRegistry, 'resolve'>,
   statFile: StatFile,
-): MediaFetchPlan | null => {
+): MediaResponsePlan => {
   const filePath = registry.resolve(request.url);
-  if (filePath === null) return null;
-  if (statFile(filePath)?.isFile() !== true) return null;
-  return { fileUrl: pathToFileURL(filePath).toString(), headers: request.headers };
+  if (filePath === null) return { kind: 'not-found' };
+  const stat = statFile(filePath);
+  if (stat?.isFile() !== true) return { kind: 'not-found' };
+  const { size } = stat;
+  const contentType = CONTENT_TYPES[path.extname(filePath).toLowerCase()] ?? 'application/octet-stream';
+  const range = parseByteRange(request.headers.get('Range'), size);
+  if (range === 'reject') {
+    return { kind: 'unsatisfiable', status: 416, headers: { 'Content-Range': `bytes */${size}`, 'Accept-Ranges': 'bytes' } };
+  }
+  if (range === 'none') {
+    return {
+      kind: 'body',
+      status: 200,
+      filePath,
+      start: 0,
+      end: size - 1,
+      headers: { 'Content-Type': contentType, 'Content-Length': String(size), 'Accept-Ranges': 'bytes' },
+    };
+  }
+  return {
+    kind: 'body',
+    status: 206,
+    filePath,
+    start: range.start,
+    end: range.end,
+    headers: {
+      'Content-Type': contentType,
+      'Content-Length': String(range.end - range.start + 1),
+      'Content-Range': `bytes ${range.start}-${range.end}/${size}`,
+      'Accept-Ranges': 'bytes',
+    },
+  };
 };
 
 /** Must run at module load, before `app.ready`. */
@@ -96,8 +154,11 @@ export const registerMediaScheme = (): void => {
 /** Must run after `app.ready`. */
 export const installMediaProtocol = (): void => {
   protocol.handle(MEDIA_SCHEME, async (request) => {
-    const plan = planMediaFetch(request, timelineMediaTokens, statFileOrNull);
-    if (!plan) return new Response(null, { status: 404 });
-    return net.fetch(plan.fileUrl, { headers: plan.headers });
+    const plan = planMediaResponse(request, timelineMediaTokens, statFileOrNull);
+    if (plan.kind === 'not-found') return new Response(null, { status: 404 });
+    if (plan.kind === 'unsatisfiable') return new Response(null, { status: plan.status, headers: plan.headers });
+    if (request.method === 'HEAD' || plan.end < plan.start) return new Response(null, { status: plan.status, headers: plan.headers });
+    const body = Readable.toWeb(fs.createReadStream(plan.filePath, { start: plan.start, end: plan.end })) as ReadableStream<Uint8Array>;
+    return new Response(body, { status: plan.status, headers: plan.headers });
   });
 };

@@ -1,17 +1,7 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
-
-const PROD_CSP = [
-  "default-src 'self'",
-  "script-src 'self'",
-  "object-src 'none'",
-  "base-uri 'self'",
-  "img-src 'self' data: https:",
-  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-  "font-src 'self' data: https://fonts.gstatic.com",
-  "connect-src 'self' https://api.github.com",
-].join('; ');
+import { PROD_CSP } from './src/shared/contentSecurityPolicy.js';
 
 // https://vitejs.dev/config/
 export default defineConfig(({ command }) => ({
