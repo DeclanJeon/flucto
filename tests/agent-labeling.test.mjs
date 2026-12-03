@@ -22,7 +22,7 @@ import {
 import { AGENT_LABELING_INSTRUCTIONS } from '../dist-electron/main/services/agentLabelingInstructions.js';
 import { CAMERA_MOTIONS, SHOT_ANGLES, SHOT_SIZES } from '../dist-electron/shared/agentLabelTypes.js';
 import { labelingStatus, mergeAgentLabels } from '../dist-electron/main/services/agentLabeling.js';
-import { writeStructuredAnalysisReport } from '../dist-electron/main/services/analysisReport.js';
+import { assignAgentScenes, writeStructuredAnalysisReport } from '../dist-electron/main/services/analysisReport.js';
 import { buildPromptBlocks, writeTimelineExports } from '../dist-electron/main/services/timelineExports.js';
 
 const baseBatch = () => ({ batchId: 'B001', labeledBy: { agent: 'pi', model: 'm' }, shots: [{ shotId: 'S001' }] });
@@ -1134,6 +1134,45 @@ test('mergeAgentLabels assigns each shot to one agent scene and falls back to SC
     assert.deepEqual(data.scenes[0].shotIds, ['S001']);
     assert.deepEqual(data.scenes[1].shotIds, ['S002']);
     assert.ok(result.labelErrors.some((error) => error.includes('SC-A002')), result.labelErrors.join('\n'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+const SCENE_RULE_PROPOSALS = [
+  { batchId: 'B001', proposal: { sceneId: 'bad id!', shotIds: ['S001'], location: null, summary: null, rationale: '쓸 수 없는 id' } },
+  { batchId: 'B001', proposal: { sceneId: 'SC-A001', shotIds: ['S001', 'S404'], location: '골목', summary: '추격', rationale: '같은 장소' } },
+  { batchId: 'B002', proposal: { sceneId: 'SC-A002', shotIds: ['S001', 'S002'], location: '옥상', summary: null, rationale: '중복 제안' } },
+];
+const SCENE_RULE_WARNINGS = [
+  'B001: scene id bad id! is not a usable analysis id; the proposal was ignored.',
+  'B001: scene SC-A001 references S404, which is not a shot of this prepare run; it was ignored.',
+  'B002: S001 already belongs to scene SC-A001; its duplicate in SC-A002 was ignored.',
+];
+
+test('assignAgentScenes reports every dropped proposal, unknown shot and duplicate membership', () => {
+  const observations = MERGE_SHOT_IDS.map((shotId) => ({ shotId, sceneId: '' }));
+  const assignment = assignAgentScenes(observations, SCENE_RULE_PROPOSALS);
+  assert.deepEqual(assignment.warnings, SCENE_RULE_WARNINGS);
+  assert.deepEqual(assignment.accepted.map((scene) => [scene.sceneId, scene.shotIds]), [['SC-A001', ['S001']], ['SC-A002', ['S002']]]);
+  assert.equal(assignment.sceneIdByShot.get('S001'), 'SC-A001');
+  assert.equal(assignment.sceneIdByShot.get('S002'), 'SC-A002');
+});
+
+test('mergeAgentLabels reports exactly the scene warnings assignAgentScenes returns', async () => {
+  const scenesOf = (batchId) => SCENE_RULE_PROPOSALS.filter((entry) => entry.batchId === batchId).map((entry) => entry.proposal);
+  const dir = writeJobDir('flucto-merge-scene-rule-', {
+    batches: {
+      B001: labelBatch('B001', [{ shotId: 'S001', shotSize: 'ms' }], scenesOf('B001')),
+      B002: labelBatch('B002', [{ shotId: 'S002', shotSize: 'ms' }], scenesOf('B002')),
+    },
+  });
+  try {
+    const result = await mergeAgentLabels(dir, { keepFrames: true, exports: [] }, {});
+    assert.deepEqual(result.labelErrors, SCENE_RULE_WARNINGS);
+    const data = readAnalysis(result);
+    validateAnalysisRun(data);
+    assert.deepEqual(data.scenes.map((scene) => [scene.id, scene.shotIds]), [['SC-A001', ['S001']], ['SC-A002', ['S002']]]);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

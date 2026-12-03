@@ -180,21 +180,59 @@ export interface AgentReportInput {
   labeledBy: Array<{ agent: string; model: string }>;
 }
 
+/** A scene proposal with the label batch it came from; `batchId` names that batch in the warnings. */
+export interface AgentSceneProposalFromBatch {
+  batchId: string | null;
+  proposal: AgentSceneProposal;
+}
+
 export interface AgentSceneAssignment {
   sceneIdByShot: Map<string, string>;
   proposalBySceneId: Map<string, AgentSceneProposal>;
+  /** The proposals as kept: unusable scene ids dropped, unknown and already-assigned shots removed. */
+  accepted: AgentSceneProposal[];
+  /** One message per dropped proposal, unknown shot reference and duplicate membership; merge reports them. */
+  warnings: string[];
 }
 
-/** First proposal wins per shot; every shot the agent left out joins a contiguous `SC-U###` run. */
-export const assignAgentScenes = (observations: ShotObservation[], proposals: AgentSceneProposal[]): AgentSceneAssignment => {
+/** `$defs.id` of schemas/analysis-run.v1.schema.json: agent scene ids must pass it to reach analysis.json. */
+const ANALYSIS_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+
+/**
+ * The one scene-membership rule: merge reports the warnings and the report groups shots by the
+ * result. First proposal wins per shot; every shot the agent left out joins a contiguous
+ * `SC-U###` run.
+ */
+export const assignAgentScenes = (observations: ShotObservation[], proposals: AgentSceneProposalFromBatch[]): AgentSceneAssignment => {
   const knownShotIds = new Set(observations.map((observation) => observation.shotId));
   const sceneIdByShot = new Map<string, string>();
   const proposalBySceneId = new Map<string, AgentSceneProposal>();
-  for (const proposal of proposals) {
-    const shotIds = proposal.shotIds.filter((shotId) => knownShotIds.has(shotId) && !sceneIdByShot.has(shotId));
+  const accepted: AgentSceneProposal[] = [];
+  const warnings: string[] = [];
+  for (const { batchId, proposal } of proposals) {
+    const prefix = batchId ? `${batchId}: ` : '';
+    if (!ANALYSIS_ID_PATTERN.test(proposal.sceneId)) {
+      warnings.push(`${prefix}scene id ${proposal.sceneId} is not a usable analysis id; the proposal was ignored.`);
+      continue;
+    }
+    const shotIds: string[] = [];
+    for (const shotId of proposal.shotIds) {
+      if (!knownShotIds.has(shotId)) {
+        warnings.push(`${prefix}scene ${proposal.sceneId} references ${shotId}, which is not a shot of this prepare run; it was ignored.`);
+        continue;
+      }
+      const assignedSceneId = sceneIdByShot.get(shotId);
+      if (assignedSceneId) {
+        warnings.push(`${prefix}${shotId} already belongs to scene ${assignedSceneId}; its duplicate in ${proposal.sceneId} was ignored.`);
+        continue;
+      }
+      sceneIdByShot.set(shotId, proposal.sceneId);
+      shotIds.push(shotId);
+    }
     if (shotIds.length === 0) continue;
-    for (const shotId of shotIds) sceneIdByShot.set(shotId, proposal.sceneId);
-    if (!proposalBySceneId.has(proposal.sceneId)) proposalBySceneId.set(proposal.sceneId, proposal);
+    const keptProposal = { ...proposal, shotIds };
+    accepted.push(keptProposal);
+    if (!proposalBySceneId.has(proposal.sceneId)) proposalBySceneId.set(proposal.sceneId, keptProposal);
   }
   let fallbackIndex = 0;
   let fallbackId: string | null = null;
@@ -211,7 +249,7 @@ export const assignAgentScenes = (observations: ShotObservation[], proposals: Ag
     }
     sceneIdByShot.set(observation.shotId, fallbackId);
   }
-  return { sceneIdByShot, proposalBySceneId };
+  return { sceneIdByShot, proposalBySceneId, accepted, warnings };
 };
 const csvColumnsFor = (rows: Array<Record<string, unknown>>): string[] => Array.from(new Set(rows.flatMap((row) => Object.keys(row))));
 const csvCell = (value: unknown): string | number => {
@@ -264,7 +302,8 @@ export const writeStructuredAnalysisReport = async (input: {
   const agentModelLabel = agent && agent.labeledBy.length > 0
     ? agent.labeledBy.map((entry) => `${entry.agent}/${entry.model}`).join(', ')
     : null;
-  const sceneAssignment = agent ? assignAgentScenes(observations, agent.scenes) : null;
+  // Merge already applied the rule to these scenes, so this run only re-derives the ids.
+  const sceneAssignment = agent ? assignAgentScenes(observations, agent.scenes.map((proposal) => ({ batchId: null, proposal }))) : null;
   const sceneIdOf = (observation: ShotObservation): string =>
     sceneAssignment?.sceneIdByShot.get(observation.shotId) ?? observation.sceneId;
   const evidence: EvidenceRecord[] = [];

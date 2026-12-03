@@ -1,13 +1,96 @@
 /**
- * Shared reads of a prepared job dir: `status` and `merge` must agree on which file
- * belongs to which batch, and the CLI asks the same prepare state whether a URL it is
- * about to download is already on disk.
+ * Shared layout, state types and reads of a prepared job dir: `prepare`, `status` and
+ * `merge` must agree on which file belongs to which batch, and the CLI asks the same
+ * prepare state whether a URL it is about to download is already on disk.
  */
 
 import fs from 'node:fs';
 import path from 'node:path';
+import type { AgentLabelBatch, CameraMotionMeasure, LabelingRequest, ShotDialogue } from '../../shared/agentLabelTypes.js';
+import type { SegmentationMode, ShotSignals, VideoProbe } from '../../shared/analysisTypes.js';
+import { validateAgentLabelBatch } from '../analysis/agentLabelValidation.js';
+import type { ShotWindow } from '../analysis/ffmpegSignals.js';
 
 export const PREPARE_STATE_FILE = 'prepare-state.json';
+export const LABELING_REQUEST_FILE = 'labeling-request.json';
+export const FRAMES_DIR = 'frames';
+export const LABELS_DIR = 'labels';
+
+/** Prepare-time options the sheets, batches and dialogue depend on; a reuse run compares them. */
+export interface PrepareOptions {
+  sceneThreshold: number;
+  batchSize: number;
+  detail: { startS: number; endS: number } | null;
+  subsPath: string | null;
+  subLang: string | null;
+}
+
+export interface PrepareState {
+  version: 1;
+  videoPath: string;
+  sourceUrl: string | null;
+  videoSha256: string;
+  probe: VideoProbe;
+  segmentation: SegmentationMode;
+  windows: ShotWindow[];
+  signals: Record<string, ShotSignals>;
+  /** Filled by the optional vidstabdetect pass; null until then. */
+  camera: Record<string, CameraMotionMeasure | null>;
+  /** The ffmpeg that ran the camera pass; null when no vidstab-capable ffmpeg was found. */
+  cameraMotionBinary: string | null;
+  dialogue: Record<string, ShotDialogue[]>;
+  dialogueSource: LabelingRequest['dialogueSource'];
+  /** Absent in job dirs prepared before this field existed; a reuse run then skips the option comparison. */
+  options?: PrepareOptions;
+  /** Replayed when a later run reuses this state. */
+  warnings: string[];
+  createdAt: string;
+}
+
+export const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+export const writeJsonFile = (filePath: string, value: unknown): void => {
+  fs.writeFileSync(filePath, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
+};
+
+/** A missing file is absent (null); an unreadable or corrupt one is an error naming the file. */
+export const readJsonFile = <T>(filePath: string): T | null => {
+  let text: string;
+  try {
+    text = fs.readFileSync(filePath, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw new Error(`${path.basename(filePath)} could not be read (${messageOf(error)}); pass --force to regenerate it.`);
+  }
+  try {
+    return JSON.parse(text) as T;
+  } catch (error) {
+    throw new Error(`${path.basename(filePath)} is corrupt (${messageOf(error)}); pass --force to regenerate it.`);
+  }
+};
+
+export type LabelBatchRead = { ok: true; batch: AgentLabelBatch } | { ok: false; errors: string[] };
+
+/** A missing batch file is absent (null); unreadable, corrupt and schema-invalid ones carry named errors. */
+export const readLabelBatchFile = (filePath: string): LabelBatchRead | null => {
+  const name = path.basename(filePath);
+  let text: string;
+  try {
+    text = fs.readFileSync(filePath, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    return { ok: false, errors: [`${name} could not be read (${messageOf(error)}); the batch was skipped.`] };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error) {
+    return { ok: false, errors: [`${name} is not valid JSON (${messageOf(error)}); the batch was skipped.`] };
+  }
+  const validation = validateAgentLabelBatch(parsed);
+  if (validation.ok) return validation;
+  return { ok: false, errors: validation.errors.map((error) => `${name} does not match the label schema: ${error}`) };
+};
 
 export interface LabelFileList {
   /** batchId → labels/<batchId>.json; only an exact-case file name counts as that batch. */
