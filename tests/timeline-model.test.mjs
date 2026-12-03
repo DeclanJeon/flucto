@@ -4,6 +4,7 @@ import {
   adjacentShot,
   barSegments,
   beatMarkers,
+  layoutBeatLabels,
   parseTimelineJson,
   shotAt,
 } from '../dist-electron/shared/timelineModel.js';
@@ -278,4 +279,57 @@ test('beatMarkers flattens the beats in time order with their position on the ba
   assert.deepEqual(markers.map((marker) => marker.leftPct), [5, 15, 70]);
   assert.deepEqual(markers[0], { shotId: 'S001', t: 0.5, tRel: 0.5, role: 'anticipation', event: '준비', leftPct: 5 });
   assert.deepEqual(beatMarkers({ ...model, shots: [], scenes: [] }), []);
+});
+
+const denseLabels = (count, stepPct, startPct = 0) => Array.from({ length: count }, (_, i) => ({ leftPct: startPct + i * stepPct, label: '접촉' }));
+
+test('layoutBeatLabels keeps a single label in lane 0 and a far-apart pair in the same lane', () => {
+  assert.deepEqual(layoutBeatLabels([], 0.3), []);
+  const [only] = layoutBeatLabels([{ leftPct: 50, label: '접촉' }], 0.3);
+  assert.equal(only.lane, 0);
+  assert.equal(only.showLabel, true);
+  const far = layoutBeatLabels([{ leftPct: 10, label: '접촉' }, { leftPct: 60, label: '반응' }], 0.3);
+  assert.deepEqual(far.map((item) => item.lane), [0, 0]);
+});
+
+test('layoutBeatLabels staggers close markers onto the second lane', () => {
+  const placed = layoutBeatLabels([{ leftPct: 50, label: '접촉' }, { leftPct: 51, label: '반응' }, { leftPct: 52.2, label: '해소' }], 0.3);
+  assert.equal(placed[0].lane, 0);
+  assert.equal(placed[1].lane, 1);
+  assert.equal(placed[1].showLabel, true);
+});
+
+test('layoutBeatLabels never overlaps two shown labels in the same lane for dense input', () => {
+  const markers = denseLabels(60, 0.9, 1);
+  const placed = layoutBeatLabels(markers, 0.3);
+  assert.equal(placed.length, markers.length);
+  for (const lane of [0, 1]) {
+    const shown = placed.filter((item) => item.lane === lane && item.showLabel).sort((a, b) => a.startPct - b.startPct);
+    for (let i = 1; i < shown.length; i += 1) assert.ok(shown[i].startPct >= shown[i - 1].endPct, `lane ${lane} labels overlap`);
+  }
+  assert.ok(placed.some((item) => !item.showLabel), 'when both lanes are taken the label is hidden');
+  assert.ok(placed.some((item) => item.lane === 1 && item.showLabel));
+});
+
+test('layoutBeatLabels is deterministic and keeps the caller order', () => {
+  const markers = [{ leftPct: 40, label: '접촉' }, { leftPct: 10, label: '예비' }, { leftPct: 40.5, label: '반응' }];
+  const first = layoutBeatLabels(markers, 0.3);
+  assert.deepEqual(layoutBeatLabels(markers, 0.3), first);
+  assert.deepEqual(layoutBeatLabels(markers.slice().reverse(), 0.3).reverse().map((item) => item.startPct), first.map((item) => item.startPct));
+  assert.ok(first[1].startPct < first[0].startPct, 'results follow the input order, not the time order');
+});
+
+test('layoutBeatLabels clamps labels inside the track at both edges', () => {
+  const [left, right] = layoutBeatLabels([{ leftPct: 0, label: '접촉' }, { leftPct: 100, label: '접촉' }], 0.3);
+  assert.equal(left.startPct, 0);
+  assert.ok(left.endPct > 0);
+  assert.equal(right.endPct, 100);
+  assert.ok(right.startPct < 100);
+  assert.ok(Math.abs((left.endPct - left.startPct) - (right.endPct - right.startPct)) < 1e-9);
+  assert.ok(left.centerPct > 0 && right.centerPct < 100);
+});
+
+test('layoutBeatLabels widens the label estimate with the text length', () => {
+  const [short, long] = layoutBeatLabels([{ leftPct: 30, label: '가' }, { leftPct: 70, label: '가나다라마바' }], 0.3);
+  assert.ok(long.endPct - long.startPct > short.endPct - short.startPct);
 });

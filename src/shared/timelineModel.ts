@@ -318,3 +318,44 @@ export const beatMarkers = (model: TimelineModel): BeatMarker[] => {
     })))
     .sort((a, b) => a.t - b.t);
 };
+
+export interface BeatLabelInput {
+  leftPct: number;
+  label: string;
+}
+
+export interface BeatLabelPlacement {
+  /** Row the label is drawn on; alternates so close markers do not share a line. */
+  lane: 0 | 1;
+  /** False only when the label would collide in both lanes; the marker keeps its aria-label and title. */
+  showLabel: boolean;
+  startPct: number;
+  endPct: number;
+  /** Where the label is centred: the marker position, moved inward at the track edges. */
+  centerPct: number;
+}
+
+const LABEL_BASE_WIDTH_PCT = 2.2;
+const LABEL_CHAR_WIDTH_PCT = 0.45;
+
+/**
+ * Stagger beat labels on two lines. Each label is placed in the first lane where it clears the previous
+ * label of that lane by minGapPct; the markers themselves are not moved. Results follow the input order.
+ */
+export const layoutBeatLabels = (markers: BeatLabelInput[], minGapPct: number): BeatLabelPlacement[] => {
+  const spans = markers.map((marker) => {
+    const width = Math.min(100, LABEL_BASE_WIDTH_PCT + LABEL_CHAR_WIDTH_PCT * [...marker.label].length);
+    const startPct = Math.min(100 - width, Math.max(0, clampPct(marker.leftPct) - width / 2));
+    return { startPct, endPct: startPct + width, centerPct: startPct + width / 2 };
+  });
+  const order = markers.map((_, index) => index).sort((a, b) => spans[a].startPct - spans[b].startPct || a - b);
+  const laneEnd: [number, number] = [-Infinity, -Infinity];
+  const lanes: Array<{ lane: 0 | 1; showLabel: boolean }> = markers.map(() => ({ lane: 0, showLabel: false }));
+  for (const index of order) {
+    const lane = ([0, 1] as const).find((candidate) => spans[index].startPct >= laneEnd[candidate] + minGapPct);
+    if (lane === undefined) continue;
+    laneEnd[lane] = spans[index].endPct;
+    lanes[index] = { lane, showLabel: true };
+  }
+  return spans.map((span, index) => ({ ...lanes[index], ...span }));
+};

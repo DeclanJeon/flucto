@@ -7,6 +7,7 @@ import {
   INFERRED_TAG,
   MISSING_VALUE,
   barAriaLabel,
+  barLeftCss,
   focusTrapTarget,
   beatAriaLabel,
   cameraMeasureText,
@@ -177,4 +178,10 @@ test('focusTrapTarget wraps Tab inside the dialog and leaves the middle alone', 
   assert.equal(focusTrapTarget(list, middle, dialog, true), null);
   assert.equal(focusTrapTarget(list, first, dialog, false), null);
   assert.equal(focusTrapTarget([], first, dialog, false), dialog);
+});
+
+test('barLeftCss keeps a minimum-width item inside the track, even a zero-length cut at the very end', () => {
+  assert.equal(barLeftCss(0), 'min(0%, calc(100% - 3px))');
+  assert.equal(barLeftCss(42.5), 'min(42.5%, calc(100% - 3px))');
+  assert.equal(barLeftCss(100), 'min(100%, calc(100% - 3px))');
 });

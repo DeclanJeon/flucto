@@ -157,3 +157,9 @@ export const focusTrapTarget = <T>(focusable: T[], active: unknown, dialog: T, s
   if (!shiftKey && active === last) return first;
   return null;
 };
+
+/** Narrowest a bar may draw; a zero-length cut still shows as a marker this wide. */
+export const BAR_MIN_WIDTH_PX = 3;
+
+/** Left edge of a bar, pulled back so a minimum-width item at the very end stays inside the clipped track. */
+export const barLeftCss = (leftPct: number): string => `min(${leftPct}%, calc(100% - ${BAR_MIN_WIDTH_PX}px))`;

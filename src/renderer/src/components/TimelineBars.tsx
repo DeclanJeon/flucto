@@ -1,7 +1,7 @@
-import { useMemo } from 'react';
-import { barSegments, beatMarkers } from '../../../shared/timelineModel';
+import { Fragment, useMemo } from 'react';
+import { barSegments, beatMarkers, layoutBeatLabels } from '../../../shared/timelineModel';
 import type { TimelineModel } from '../../../shared/timelineModel';
-import { BEAT_ROLE_MARKS, barAriaLabel, beatAriaLabel, formatTimecode, sceneBarAriaLabel, sceneBarTitle } from '../../../shared/timelineViewerFormat';
+import { BEAT_ROLE_MARKS, barAriaLabel, barLeftCss, beatAriaLabel, formatTimecode, sceneBarAriaLabel, sceneBarTitle } from '../../../shared/timelineViewerFormat';
 import type { BeatShape } from '../../../shared/timelineViewerFormat';
 
 interface TimelineBarsProps {
@@ -26,6 +26,9 @@ const SHAPE_CLASS: Record<BeatShape, string> = {
 const ROW_LABEL = 'absolute -left-11 top-1/2 w-10 -translate-y-1/2 text-right text-[10px] text-gray-400';
 const TRACK = 'relative w-full overflow-hidden rounded-lg border border-white/5 bg-black/40';
 /** Drawn inside the element: the tracks clip overflow, so an outward ring would be invisible. */
+/** Beat labels share the track below the marker row, on two staggered lines. */
+const BEAT_LABEL_TOP: Record<0 | 1, string> = { 0: 'top-[22px]', 1: 'top-[34px]' };
+const BEAT_LABEL_MIN_GAP_PCT = 0.3;
 const FOCUS_RING = 'focus:z-20 focus:outline-2 focus:-outline-offset-2 focus:outline-violet-200';
 
 export function TimelineBars({ model, currentTime, activeShotId, onSeek }: TimelineBarsProps) {
@@ -33,6 +36,10 @@ export function TimelineBars({ model, currentTime, activeShotId, onSeek }: Timel
   const scenes = useMemo(() => barSegments(model.scenes.map((scene) => ({ id: scene.sceneId, startS: scene.startS, endS: scene.endS })), durationS), [model, durationS]);
   const shots = useMemo(() => barSegments(model.shots.map((shot) => ({ id: shot.shotId, startS: shot.startS, endS: shot.endS })), durationS), [model, durationS]);
   const beats = useMemo(() => beatMarkers(model), [model]);
+  const beatLabels = useMemo(
+    () => layoutBeatLabels(beats.map((beat) => ({ leftPct: beat.leftPct, label: (BEAT_ROLE_MARKS[beat.role] ?? BEAT_ROLE_MARKS.other).short })), BEAT_LABEL_MIN_GAP_PCT),
+    [beats],
+  );
   const playheadPct = durationS > 0 ? Math.min(100, Math.max(0, (currentTime / durationS) * 100)) : 0;
 
   return (
@@ -48,14 +55,14 @@ export function TimelineBars({ model, currentTime, activeShotId, onSeek }: Timel
                 onClick={() => onSeek(scene.startS)}
                 title={sceneBarTitle(scene)}
                 aria-label={sceneBarAriaLabel(scene)}
-                style={{ left: `${scenes[index].leftPct}%`, width: `${scenes[index].widthPct}%` }}
-                className={`absolute inset-y-0 flex min-w-[3px] items-center overflow-hidden px-1.5 text-[10px] ${FOCUS_RING} ${
+                style={{ left: barLeftCss(scenes[index].leftPct), width: `${scenes[index].widthPct}%` }}
+                className={`absolute inset-y-0 flex min-w-[3px] items-center overflow-hidden text-[10px] ${FOCUS_RING} ${
                   scene.fallback
                     ? 'border border-dashed border-amber-300/60 bg-amber-300/10 text-amber-100 hover:bg-amber-300/20'
                     : 'border border-violet-300/30 bg-violet-500/25 text-violet-50 hover:bg-violet-500/40'
                 }`}
               >
-                <span className="truncate">{scene.sceneId}{scene.fallback ? ' · 자동 묶음' : ''}</span>
+                <span className="truncate px-1.5">{scene.sceneId}{scene.fallback ? ' · 자동 묶음' : ''}</span>
               </button>
             ))}
           </div>
@@ -74,14 +81,14 @@ export function TimelineBars({ model, currentTime, activeShotId, onSeek }: Timel
                   title={`${shot.shotId} · ${formatTimecode(shot.startS)}`}
                   aria-label={barAriaLabel('컷', shot.shotId, shot.startS, shot.endS)}
                   aria-current={active ? 'true' : undefined}
-                  style={{ left: `${shots[index].leftPct}%`, width: `${shots[index].widthPct}%` }}
-                  className={`absolute inset-y-0 flex min-w-[3px] items-center justify-center overflow-hidden border px-0.5 text-[10px] font-medium ${FOCUS_RING} ${
+                  style={{ left: barLeftCss(shots[index].leftPct), width: `${shots[index].widthPct}%` }}
+                  className={`absolute inset-y-0 flex min-w-[3px] items-center justify-center overflow-hidden border text-[10px] font-medium ${FOCUS_RING} ${
                     active
                       ? 'border-sky-100 bg-sky-300 text-[#0b1020]'
                       : 'border-sky-300/25 bg-sky-500/20 text-sky-50 hover:bg-sky-500/40'
                   }`}
                 >
-                  <span className="truncate">{shot.shotId}</span>
+                  <span className="truncate px-0.5">{shot.shotId}</span>
                 </button>
               );
             })}
@@ -90,23 +97,33 @@ export function TimelineBars({ model, currentTime, activeShotId, onSeek }: Timel
 
         <div className="relative">
           <span className={ROW_LABEL}>비트</span>
-          <div className={`${TRACK} h-9`}>
+          <div className={`${TRACK} h-[3.25rem]`}>
             {beats.length === 0 && <span className="absolute inset-0 flex items-center justify-center text-[10px] text-gray-600">비트 없음</span>}
             {beats.map((beat, index) => {
               const mark = BEAT_ROLE_MARKS[beat.role] ?? BEAT_ROLE_MARKS.other;
+              const placement = beatLabels[index];
               return (
-                <button
-                  key={`${beat.shotId}-${beat.t}-${index}`}
-                  type="button"
-                  onClick={() => onSeek(beat.t)}
-                  title={`${mark.short} · ${formatTimecode(beat.t)} · ${beat.event}`}
-                  aria-label={beatAriaLabel(beat)}
-                  style={{ left: `${beat.leftPct}%` }}
-                  className={`absolute top-0 flex h-full -translate-x-1/2 flex-col items-center justify-center gap-0.5 rounded px-1 hover:bg-white/10 ${FOCUS_RING}`}
-                >
-                  <span className={SHAPE_CLASS[mark.shape]} aria-hidden="true" />
-                  <span className="text-[9px] leading-none text-gray-300">{mark.short}</span>
-                </button>
+                <Fragment key={`${beat.shotId}-${beat.t}-${index}`}>
+                  <button
+                    type="button"
+                    onClick={() => onSeek(beat.t)}
+                    title={`${mark.short} · ${formatTimecode(beat.t)} · ${beat.event}`}
+                    aria-label={beatAriaLabel(beat)}
+                    style={{ left: `${beat.leftPct}%` }}
+                    className={`absolute top-0 flex h-full -translate-x-1/2 flex-col items-center justify-start rounded px-1 pt-1.5 hover:bg-white/10 ${FOCUS_RING}`}
+                  >
+                    <span className={SHAPE_CLASS[mark.shape]} aria-hidden="true" />
+                  </button>
+                  {placement.showLabel && (
+                    <span
+                      className={`pointer-events-none absolute -translate-x-1/2 whitespace-nowrap text-[9px] leading-none text-gray-300 ${BEAT_LABEL_TOP[placement.lane]}`}
+                      style={{ left: `${placement.centerPct}%` }}
+                      aria-hidden="true"
+                    >
+                      {mark.short}
+                    </span>
+                  )}
+                </Fragment>
               );
             })}
           </div>
