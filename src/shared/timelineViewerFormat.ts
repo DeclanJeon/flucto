@@ -9,6 +9,16 @@ import type { TimelineShotLabel } from './timelineModel.js';
 /** What a field with no value shows, so a row is never visually blank. */
 export const MISSING_VALUE = '—';
 
+/** Short word that marks one inferred value inside a line of text; whole sections carry EVIDENCE_BADGES.inferred. */
+export const INFERRED_TAG = '추정';
+
+/** How each kind of evidence is named in the panel. Every agent-written value must carry the inferred badge. */
+export const EVIDENCE_BADGES = {
+  inferred: `에이전트 ${INFERRED_TAG}값 (INFERRED)`,
+  observed: '측정값 (OBSERVED)',
+  sourceConfirmed: '자막 (SOURCE_CONFIRMED)',
+} as const;
+
 /** Marker shapes available to beat markers; the shape and the short text carry the role, not colour alone. */
 export type BeatShape = 'diamond' | 'triangle' | 'circle' | 'square' | 'bar' | 'ring' | 'cross';
 
@@ -40,6 +50,27 @@ export const formatShotDuration = (startS: number, endS: number): string => `${M
 export const barAriaLabel = (kind: string, id: string, startS: number, endS: number): string =>
   `${kind} ${id}, ${formatTimecode(startS)}–${formatTimecode(endS)}`;
 
+interface SceneBarText {
+  sceneId: string;
+  startS: number;
+  endS: number;
+  fallback: boolean;
+  location: string | null;
+  summary: string | null;
+}
+
+/** The scene's location and summary come from the agent, so both are tagged inferred wherever they are shown. */
+const sceneInferredParts = (scene: SceneBarText): string[] => [
+  ...(scene.fallback ? ['자동 묶음'] : []),
+  ...(scene.location?.trim() ? [`${INFERRED_TAG} 장소 ${scene.location.trim()}`] : []),
+  ...(scene.summary?.trim() ? [`${INFERRED_TAG} 요약 ${scene.summary.trim()}`] : []),
+];
+
+export const sceneBarTitle = (scene: SceneBarText): string => [scene.sceneId, ...sceneInferredParts(scene)].join(' · ');
+
+export const sceneBarAriaLabel = (scene: SceneBarText): string =>
+  [barAriaLabel('씬', scene.sceneId, scene.startS, scene.endS), ...sceneInferredParts(scene)].join(', ');
+
 export const beatAriaLabel = (beat: { role: BeatRole; t: number; event: string }): string =>
   `비트 ${BEAT_ROLE_MARKS[beat.role]?.short ?? BEAT_ROLE_MARKS.other.short}, ${formatTimecode(beat.t)}, ${beat.event.trim() || MISSING_VALUE}`;
 
@@ -65,6 +96,10 @@ export interface LabelRow {
 
 const text = (value: string | null | undefined): string => (value ?? '').trim() || MISSING_VALUE;
 const list = (values: string[] | undefined): string => (values ?? []).map((value) => value.trim()).filter(Boolean).join(', ') || MISSING_VALUE;
+const yesNo = (value: boolean | null | undefined): string => (value === null || value === undefined ? MISSING_VALUE : value ? '예' : '아니오');
+/** The agent's own number, which nothing calibrated it against; the row says so instead of letting it read as accuracy. */
+const confidenceText = (value: number | null | undefined): string =>
+  typeof value === 'number' && Number.isFinite(value) ? `${value.toFixed(2)} (보정 안 된 자기 보고)` : MISSING_VALUE;
 
 /**
  * The label fields the detail panel lists, in display order. An unlabelled shot gets the same rows
@@ -74,10 +109,15 @@ export const shotLabelRows = (label: TimelineShotLabel | null): LabelRow[] => {
   const lighting = [label?.lightingType, label?.lightDirection].map((value) => (value ?? '').trim()).filter(Boolean).join(' · ');
   return [
     { key: 'segment', name: '구간', value: text(label?.segment) },
+    { key: 'beatRole', name: '컷 역할', value: text(label?.beatRole) },
+    { key: 'threatInFrame', name: '위협 노출', value: text(label?.threatInFrame) },
     { key: 'shotSize', name: '샷 크기', value: text(label?.shotSize) },
     { key: 'angle', name: '앵글', value: text(label?.angle) },
     { key: 'cameraMotion', name: '카메라 움직임', value: text(label?.cameraMotion) },
     { key: 'composition', name: '구도', value: text(label?.composition) },
+    { key: 'screenDirection', name: '화면 방향', value: text(label?.screenDirection) },
+    { key: 'zone', name: '구역', value: text(label?.zone) },
+    { key: 'lineup', name: '정면 정렬 구도', value: yesNo(label?.lineup) },
     { key: 'lighting', name: '조명', value: lighting || MISSING_VALUE },
     { key: 'palette', name: '색감', value: text(label?.palette) },
     { key: 'location', name: '장소', value: text(label?.location) },
@@ -86,5 +126,6 @@ export const shotLabelRows = (label: TimelineShotLabel | null): LabelRow[] => {
     { key: 'props', name: '소품', value: list(label?.props) },
     { key: 'directionNotes', name: '연출 메모', value: text(label?.directionNotes) },
     { key: 'narrativeFunction', name: '서사 기능', value: text(label?.narrativeFunction) },
+    { key: 'confidence', name: '모델 보고 신뢰도', value: confidenceText(label?.confidence) },
   ];
 };

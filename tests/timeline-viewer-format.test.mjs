@@ -3,12 +3,16 @@ import test from 'node:test';
 import {
   BEAT_ROLE_MARKS,
   CAMERA_SIGN_HINT,
+  EVIDENCE_BADGES,
+  INFERRED_TAG,
   MISSING_VALUE,
   barAriaLabel,
   beatAriaLabel,
   cameraMeasureText,
   formatShotDuration,
   formatTimecode,
+  sceneBarAriaLabel,
+  sceneBarTitle,
   shotLabelRows,
 } from '../dist-electron/shared/timelineViewerFormat.js';
 
@@ -67,6 +71,51 @@ test('cameraMeasureText spells out the direction each sign means', () => {
   assert.match(CAMERA_SIGN_HINT, /오른쪽/);
 });
 
+test('every evidence badge names its kind in words, and inferred scene text carries the 추정 tag', () => {
+  assert.match(EVIDENCE_BADGES.inferred, /INFERRED/);
+  assert.match(EVIDENCE_BADGES.inferred, new RegExp(INFERRED_TAG));
+  assert.match(EVIDENCE_BADGES.observed, /OBSERVED/);
+  assert.match(EVIDENCE_BADGES.sourceConfirmed, /SOURCE_CONFIRMED/);
+  assert.equal(new Set(Object.values(EVIDENCE_BADGES)).size, 3);
+
+  const scene = { sceneId: 'SC-A001', startS: 0, endS: 12, fallback: false, location: '골목', summary: '추격' };
+  assert.equal(sceneBarTitle(scene), `SC-A001 · ${INFERRED_TAG} 장소 골목 · ${INFERRED_TAG} 요약 추격`);
+  assert.equal(
+    sceneBarAriaLabel(scene),
+    `씬 SC-A001, 00:00:00.000–00:00:12.000, ${INFERRED_TAG} 장소 골목, ${INFERRED_TAG} 요약 추격`,
+  );
+
+  const bare = { sceneId: 'SC-U001', startS: 12, endS: 14, fallback: true, location: null, summary: null };
+  assert.equal(sceneBarTitle(bare), 'SC-U001 · 자동 묶음');
+  assert.equal(sceneBarAriaLabel(bare), '씬 SC-U001, 00:00:12.000–00:00:14.000, 자동 묶음');
+});
+
+test('shotLabelRows shows the DES-12 fields and marks confidence as an uncalibrated self-report', () => {
+  const rows = shotLabelRows({
+    shotId: 'S003',
+    beatRole: 'counter',
+    threatInFrame: 'full',
+    lineup: false,
+    zone: 'near',
+    screenDirection: 'left-to-right',
+    confidence: 0.8,
+  });
+  const byKey = Object.fromEntries(rows.map((row) => [row.key, row.value]));
+  for (const key of ['beatRole', 'threatInFrame', 'lineup', 'zone', 'screenDirection', 'confidence']) {
+    assert.ok(key in byKey, `the detail panel must show ${key}`);
+  }
+  assert.equal(byKey.beatRole, 'counter');
+  assert.equal(byKey.threatInFrame, 'full');
+  assert.equal(byKey.lineup, '아니오');
+  assert.equal(byKey.zone, 'near');
+  assert.equal(byKey.screenDirection, 'left-to-right');
+  assert.match(byKey.confidence, /0\.80/);
+  assert.match(byKey.confidence, /보정/, 'the model-reported confidence must say it is not calibrated');
+  assert.match(rows.find((row) => row.key === 'confidence').name, /신뢰도/);
+  assert.equal(shotLabelRows({ shotId: 'S004', lineup: true }).find((row) => row.key === 'lineup').value, '예');
+  assert.equal(shotLabelRows({ shotId: 'S004', confidence: null }).find((row) => row.key === 'confidence').value, MISSING_VALUE);
+});
+
 test('shotLabelRows keeps one row per field and fills missing values with a dash', () => {
   const rows = shotLabelRows({
     shotId: 'S003',
@@ -87,8 +136,9 @@ test('shotLabelRows keeps one row per field and fills missing values with a dash
   });
   const byKey = Object.fromEntries(rows.map((row) => [row.key, row.value]));
   assert.deepEqual(rows.map((row) => row.key), [
-    'segment', 'shotSize', 'angle', 'cameraMotion', 'composition', 'lighting', 'palette',
-    'location', 'environment', 'background', 'props', 'directionNotes', 'narrativeFunction',
+    'segment', 'beatRole', 'threatInFrame', 'shotSize', 'angle', 'cameraMotion', 'composition',
+    'screenDirection', 'zone', 'lineup', 'lighting', 'palette',
+    'location', 'environment', 'background', 'props', 'directionNotes', 'narrativeFunction', 'confidence',
   ]);
   assert.equal(byKey.shotSize, 'mcu');
   assert.equal(byKey.lighting, 'hard · back');
@@ -100,6 +150,6 @@ test('shotLabelRows keeps one row per field and fills missing values with a dash
 
 test('shotLabelRows returns the same rows with dashes for an unlabelled shot', () => {
   const rows = shotLabelRows(null);
-  assert.equal(rows.length, 13);
+  assert.equal(rows.length, 19);
   assert.ok(rows.every((row) => row.value === MISSING_VALUE));
 });

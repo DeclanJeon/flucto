@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom';
 import { AlertTriangle, FolderOpen, GanttChart, Loader2, RotateCcw, VideoOff } from 'lucide-react';
 import { ShotDetail } from './ShotDetail';
 import { TimelineBars } from './TimelineBars';
+import { TimelineErrorBoundary } from './TimelineErrorBoundary';
 import { useTimelineViewer } from './useTimelineViewer';
 
 interface TimelineViewerProps {
@@ -96,7 +97,7 @@ export function TimelineViewer({ inline = false }: TimelineViewerProps) {
           )}
 
           {model && (
-            <>
+            <TimelineErrorBoundary resetKey={model}>
               {videoAvailable && videoUrl ? (
                 <video
                   ref={videoRef}
@@ -135,7 +136,7 @@ export function TimelineViewer({ inline = false }: TimelineViewerProps) {
               </div>
 
               <ShotDetail shot={currentShot} scene={scene} onSeek={seek} />
-            </>
+            </TimelineErrorBoundary>
           )}
         </div>
       </section>

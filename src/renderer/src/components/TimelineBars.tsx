@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import { barSegments, beatMarkers } from '../../../shared/timelineModel';
 import type { TimelineModel } from '../../../shared/timelineModel';
-import { BEAT_ROLE_MARKS, barAriaLabel, beatAriaLabel, formatTimecode } from '../../../shared/timelineViewerFormat';
+import { BEAT_ROLE_MARKS, barAriaLabel, beatAriaLabel, formatTimecode, sceneBarAriaLabel, sceneBarTitle } from '../../../shared/timelineViewerFormat';
 import type { BeatShape } from '../../../shared/timelineViewerFormat';
 
 interface TimelineBarsProps {
@@ -46,8 +46,8 @@ export function TimelineBars({ model, currentTime, activeShotId, onSeek }: Timel
                 key={scene.sceneId}
                 type="button"
                 onClick={() => onSeek(scene.startS)}
-                title={`${scene.sceneId}${scene.fallback ? ' · 자동 묶음' : ''}${scene.summary ? ` · ${scene.summary}` : ''}`}
-                aria-label={`${barAriaLabel('씬', scene.sceneId, scene.startS, scene.endS)}${scene.fallback ? ', 자동 묶음' : ''}`}
+                title={sceneBarTitle(scene)}
+                aria-label={sceneBarAriaLabel(scene)}
                 style={{ left: `${scenes[index].leftPct}%`, width: `${scenes[index].widthPct}%` }}
                 className={`absolute inset-y-0 flex items-center overflow-hidden px-1.5 text-[10px] ${FOCUS_RING} ${
                   scene.fallback
