@@ -10,8 +10,6 @@ export const TIMELINE_JSON_FILE = 'timeline.json';
 export const TIMELINE_EVIDENCE = { labels: 'INFERRED', dialogue: 'SOURCE_CONFIRMED', cameraMotion: 'OBSERVED' } as const;
 
 /** Narrowest bar width (percent) a cut gets, so a one-frame cut stays clickable. */
-export const MIN_BAR_WIDTH_PCT = 0.4;
-const PCT_EPSILON = 1e-9;
 
 export interface TimelineBeat extends AgentBeat {
   /** Seconds from the start of the shot. */
@@ -128,7 +126,7 @@ const checkCharacters = (characters: unknown, owner: string, errors: string[]): 
 
 /** Checks every label field the viewer renders, so a hand-edited file cannot crash the panel mid-render. */
 const checkLabel = (label: unknown, owner: string, errors: string[]): void => {
-  if (label === null || label === undefined) return;
+  if (label === null) return;
   if (!isRecord(label)) {
     errors.push(`${owner}: label must be an object or null.`);
     return;
@@ -292,42 +290,18 @@ export const adjacentShot = (model: TimelineModel, shotId: string, delta: -1 | 1
 const clampPct = (value: number): number => Math.min(100, Math.max(0, value));
 
 /**
- * Bar geometry in percent of the duration. A cut narrower than MIN_BAR_WIDTH_PCT is widened
- * to it and the wider cuts give up the difference, so the widths never add up to more than 100
- * and no bar reaches past the right edge. Bars are then laid out left to right: a cut that
- * continues the previous one starts where that one ended, so a widened cut pushes its
- * neighbours right instead of being drawn over by them.
+ * Bar geometry in percent of the duration, at the true time position: left = start / duration,
+ * width = length / duration, both clamped to the track. There is no minimum width here, so the
+ * bars stay aligned with the playhead and the beat markers; the viewer widens very short bars
+ * visually with CSS.
  */
 export const barSegments = (items: BarItem[], durationS: number): BarSegment[] => {
   if (!(durationS > 0) || !Number.isFinite(durationS)) return items.map((item) => ({ id: item.id, leftPct: 0, widthPct: 0 }));
-  const rawWidths = items.map((item) => clampPct(((Math.min(item.endS, durationS) - Math.max(item.startS, 0)) / durationS) * 100));
-  const narrow = rawWidths.map((width) => width < MIN_BAR_WIDTH_PCT);
-  const narrowCount = narrow.filter(Boolean).length;
-  const wideTotal = rawWidths.reduce((sum, width, index) => (narrow[index] ? sum : sum + width), 0);
-  const roomForWide = 100 - narrowCount * MIN_BAR_WIDTH_PCT;
-  let widths: number[];
-  if (roomForWide <= 0) {
-    widths = rawWidths.map(() => 100 / items.length);
-  } else {
-    const wideScale = wideTotal > roomForWide + PCT_EPSILON ? roomForWide / wideTotal : 1;
-    widths = rawWidths.map((width, index) => (narrow[index] ? MIN_BAR_WIDTH_PCT : width * wideScale));
-  }
-  const lefts: number[] = [];
-  let cursor = 0;
-  items.forEach((item, index) => {
-    const previous = items[index - 1];
-    const contiguous = previous !== undefined && item.startS <= previous.endS + PCT_EPSILON;
-    const wanted = contiguous ? cursor : Math.max(clampPct((item.startS / durationS) * 100), cursor);
-    const left = Math.min(wanted, 100 - widths[index]);
-    lefts.push(left);
-    cursor = left + widths[index];
+  return items.map((item) => {
+    const leftPct = clampPct((item.startS / durationS) * 100);
+    const rightPct = clampPct((item.endS / durationS) * 100);
+    return { id: item.id, leftPct, widthPct: Math.max(0, rightPct - leftPct) };
   });
-  // A bar pushed off the right edge pulls its predecessors left; the widths total at most 100, so this stays inside the track.
-  for (let index = items.length - 2; index >= 0; index -= 1) {
-    const maxLeft = lefts[index + 1] - widths[index];
-    if (lefts[index] > maxLeft) lefts[index] = Math.max(0, maxLeft);
-  }
-  return items.map((item, index) => ({ id: item.id, leftPct: lefts[index], widthPct: widths[index] }));
 };
 
 /** Every accepted beat of every shot as one time-ordered list with its position on the timeline bar. */

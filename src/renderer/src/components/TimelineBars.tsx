@@ -49,7 +49,7 @@ export function TimelineBars({ model, currentTime, activeShotId, onSeek }: Timel
                 title={sceneBarTitle(scene)}
                 aria-label={sceneBarAriaLabel(scene)}
                 style={{ left: `${scenes[index].leftPct}%`, width: `${scenes[index].widthPct}%` }}
-                className={`absolute inset-y-0 flex items-center overflow-hidden px-1.5 text-[10px] ${FOCUS_RING} ${
+                className={`absolute inset-y-0 flex min-w-[3px] items-center overflow-hidden px-1.5 text-[10px] ${FOCUS_RING} ${
                   scene.fallback
                     ? 'border border-dashed border-amber-300/60 bg-amber-300/10 text-amber-100 hover:bg-amber-300/20'
                     : 'border border-violet-300/30 bg-violet-500/25 text-violet-50 hover:bg-violet-500/40'
@@ -75,7 +75,7 @@ export function TimelineBars({ model, currentTime, activeShotId, onSeek }: Timel
                   aria-label={barAriaLabel('컷', shot.shotId, shot.startS, shot.endS)}
                   aria-current={active ? 'true' : undefined}
                   style={{ left: `${shots[index].leftPct}%`, width: `${shots[index].widthPct}%` }}
-                  className={`absolute inset-y-0 flex items-center justify-center overflow-hidden border px-0.5 text-[10px] font-medium ${FOCUS_RING} ${
+                  className={`absolute inset-y-0 flex min-w-[3px] items-center justify-center overflow-hidden border px-0.5 text-[10px] font-medium ${FOCUS_RING} ${
                     active
                       ? 'border-sky-100 bg-sky-300 text-[#0b1020]'
                       : 'border-sky-300/25 bg-sky-500/20 text-sky-50 hover:bg-sky-500/40'

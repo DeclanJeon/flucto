@@ -143,3 +143,17 @@ export const shotLabelRows = (label: TimelineShotLabel | null): LabelRow[] => {
     { key: 'confidence', name: '모델 보고 신뢰도', value: confidenceText(label?.confidence) },
   ];
 };
+
+/**
+ * Where Tab should go to stay inside a dialog: the first element when Tab leaves the last one,
+ * the last when Shift+Tab leaves the first (or the dialog itself), the dialog when nothing inside
+ * can take focus, and null when the browser's own Tab order is fine.
+ */
+export const focusTrapTarget = <T>(focusable: T[], active: unknown, dialog: T, shiftKey: boolean): T | null => {
+  if (focusable.length === 0) return dialog;
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  if (shiftKey && (active === first || active === dialog)) return last;
+  if (!shiftKey && active === last) return first;
+  return null;
+};

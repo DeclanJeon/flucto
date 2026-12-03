@@ -58,6 +58,15 @@ test('parseTimelineJson rejects non-objects and the wrong version', () => {
   assert.match(parseErrors(buildModel({ version: 2 })), /version/);
 });
 
+test('parseTimelineJson rejects a label that is neither an object nor null', () => {
+  const base = buildModel();
+  for (const label of [undefined, 'text', 3, []]) {
+    const result = parseTimelineJson({ ...base, shots: base.shots.map((entry, index) => (index === 0 ? { ...entry, label } : entry)) });
+    assert.equal(result.ok, false, `label ${String(label)}`);
+  }
+  assert.match(parseErrors({ ...base, shots: base.shots.map((entry, index) => (index === 0 ? { ...entry, label: undefined } : entry)) }), /label must be an object or null/);
+});
+
 test('parseTimelineJson rejects non-finite numbers and inverted ranges', () => {
   assert.match(parseErrors(buildModel({ source: { ...buildModel().source, durationS: Number.NaN } })), /durationS/);
   const nonFinite = buildModel();
@@ -186,63 +195,75 @@ test('barSegments maps ranges to percentages of the duration', () => {
   assert.ok(Math.abs(segments[1].widthPct - 75) < 1e-9);
 });
 
-test('barSegments clamps to 0-100, keeps tiny cuts clickable and never exceeds 100 in total', () => {
+test('barSegments places every bar at its true time position', () => {
+  const segments = barSegments([
+    { id: 'a', startS: 0, endS: 4.999 },
+    { id: 'tiny', startS: 4.999, endS: 5 },
+    { id: 'b', startS: 5, endS: 10 },
+  ], 10);
+  assert.ok(Math.abs(segments[0].leftPct - 0) < 1e-9);
+  assert.ok(Math.abs(segments[1].leftPct - 49.99) < 1e-9);
+  assert.ok(Math.abs(segments[1].widthPct - 0.01) < 1e-9, 'no minimum width in the model');
+  assert.ok(Math.abs(segments[2].leftPct - 50) < 1e-9);
+  assert.ok(Math.abs(segments[2].widthPct - 50) < 1e-9);
+});
+
+test('barSegments clamps to 0-100 and a bar never extends past 100', () => {
   const clamped = barSegments([{ id: 'x', startS: -5, endS: 20 }], 10);
   assert.equal(clamped[0].leftPct, 0);
   assert.equal(clamped[0].widthPct, 100);
 
-  const tiny = barSegments([
-    { id: 'a', startS: 0, endS: 4.999 },
-    { id: 'tiny', startS: 4.999, endS: 5 },
-    { id: 'b', startS: 5, endS: 10 },
-  ], 10);
-  assert.ok(tiny[1].widthPct >= 0.4 - 1e-9, `tiny cut width ${tiny[1].widthPct}`);
-  assert.ok(tiny.reduce((sum, segment) => sum + segment.widthPct, 0) <= 100 + 1e-9);
-
-  const tail = barSegments([{ id: 'a', startS: 0, endS: 9.9999 }, { id: 'tail', startS: 9.9999, endS: 10 }], 10);
-  assert.ok(tail[1].widthPct >= 0.4 - 1e-9);
-  assert.ok(tail[1].leftPct + tail[1].widthPct <= 100 + 1e-9);
-
-  const crowded = barSegments(Array.from({ length: 500 }, (_, index) => ({ id: `s${index}`, startS: index / 50, endS: (index + 1) / 50 })), 10);
-  assert.ok(crowded.reduce((sum, segment) => sum + segment.widthPct, 0) <= 100 + 1e-9);
-  for (const segment of crowded) assert.ok(segment.leftPct >= 0 && segment.leftPct + segment.widthPct <= 100 + 1e-9);
+  const late = barSegments([{ id: 'late', startS: 8, endS: 20 }, { id: 'beyond', startS: 15, endS: 20 }], 10);
+  assert.ok(Math.abs(late[0].leftPct - 80) < 1e-9);
+  assert.ok(Math.abs(late[0].widthPct - 20) < 1e-9);
+  assert.equal(late[1].leftPct, 100);
+  assert.equal(late[1].widthPct, 0);
 });
 
-test('barSegments never lets one bar start before the previous one ends', () => {
-  const noOverlap = (segments, label) => {
-    for (const [index, segment] of segments.entries()) {
-      assert.ok(segment.leftPct >= -1e-9, `${label}: ${segment.id} starts at ${segment.leftPct}`);
-      assert.ok(segment.leftPct + segment.widthPct <= 100 + 1e-9, `${label}: ${segment.id} ends past 100`);
-      const previous = segments[index - 1];
-      if (previous) assert.ok(previous.leftPct + previous.widthPct <= segment.leftPct + 1e-9, `${label}: ${segment.id} overlaps ${previous.id}`);
-    }
-  };
+test('barSegments gives zero-length items zero width at their own position', () => {
+  const zero = barSegments([{ id: 'a', startS: 0, endS: 9 }, { id: 'zero', startS: 10, endS: 10 }, { id: 'mid', startS: 5, endS: 5 }], 10);
+  assert.equal(zero[1].widthPct, 0);
+  assert.equal(zero[1].leftPct, 100);
+  assert.equal(zero[2].widthPct, 0);
+  assert.equal(zero[2].leftPct, 50);
+});
 
-  const tiny = barSegments([
-    { id: 'a', startS: 0, endS: 4.999 },
-    { id: 'tiny', startS: 4.999, endS: 5 },
-    { id: 'b', startS: 5, endS: 10 },
-  ], 10);
-  noOverlap(tiny, 'tiny');
-  assert.ok(tiny[1].widthPct >= 0.4 - 1e-9);
-  assert.ok(tiny[1].leftPct >= 49.5, `the widened cut keeps its place in time (${tiny[1].leftPct})`);
+test('barSegments keeps contiguous bars sorted, non-overlapping and within 100 in total', () => {
+  const crowded = barSegments(Array.from({ length: 500 }, (_, index) => ({ id: `s${index}`, startS: index / 50, endS: (index + 1) / 50 })), 10);
+  assert.ok(crowded.reduce((sum, segment) => sum + segment.widthPct, 0) <= 100 + 1e-6);
+  crowded.forEach((segment, index) => {
+    assert.ok(segment.leftPct >= 0 && segment.leftPct + segment.widthPct <= 100 + 1e-6);
+    const previous = crowded[index - 1];
+    if (previous) assert.ok(previous.leftPct + previous.widthPct <= segment.leftPct + 1e-6, `${segment.id} overlaps ${previous.id}`);
+  });
+});
 
-  const zeroLength = barSegments([
-    { id: 'a', startS: 0, endS: 9 },
-    { id: 'zero', startS: 10, endS: 10 },
-  ], 10);
-  noOverlap(zeroLength, 'zero length');
-  assert.ok(zeroLength[1].widthPct >= 0.4 - 1e-9, 'a zero-length cut still gets the minimum width');
+test('barSegments lines up with the playhead: fifty 1 s cuts then ten 55 s cuts in 600 s', () => {
+  const durationS = 600;
+  const items = [
+    ...Array.from({ length: 50 }, (_, index) => ({ id: `short${index}`, startS: index, endS: index + 1 })),
+    ...Array.from({ length: 10 }, (_, index) => ({ id: `long${index}`, startS: 50 + index * 55, endS: 50 + (index + 1) * 55 })),
+  ];
+  const segments = barSegments(items, durationS);
+  const playheadPct = (50 / durationS) * 100;
+  const containing = items.findIndex((item) => item.startS <= 50 && 50 < item.endS);
+  assert.equal(items[containing].id, 'long0');
+  assert.ok(Math.abs(segments[containing].leftPct - 8.3333333) < 1e-5, `left ${segments[containing].leftPct}`);
+  assert.ok(Math.abs(segments[containing].leftPct - playheadPct) < 1e-9);
+  items.forEach((item, index) => {
+    assert.ok(Math.abs(segments[index].leftPct - (item.startS / durationS) * 100) < 1e-9, `${item.id} left`);
+    assert.ok(Math.abs(segments[index].widthPct - ((item.endS - item.startS) / durationS) * 100) < 1e-9, `${item.id} width`);
+  });
+  assert.ok(segments.reduce((sum, segment) => sum + segment.widthPct, 0) <= 100 + 1e-6);
+  segments.forEach((segment, index) => {
+    const previous = segments[index - 1];
+    if (previous) assert.ok(previous.leftPct + previous.widthPct <= segment.leftPct + 1e-9);
+  });
+});
 
-  const gapped = barSegments([
-    { id: 'a', startS: 0, endS: 1 },
-    { id: 'b', startS: 6, endS: 7 },
-  ], 10);
-  noOverlap(gapped, 'gapped');
-  assert.ok(Math.abs(gapped[1].leftPct - 60) < 1e-9, 'a cut after a gap keeps its real position');
-
-  const manyCuts = barSegments(Array.from({ length: 600 }, (_, index) => ({ id: `s${index}`, startS: index / 60, endS: (index + 1) / 60 })), 10);
-  noOverlap(manyCuts, '600 cuts');
+test('barSegments keeps a bar after a gap at its real position', () => {
+  const gapped = barSegments([{ id: 'a', startS: 0, endS: 1 }, { id: 'b', startS: 6, endS: 7 }], 10);
+  assert.ok(Math.abs(gapped[1].leftPct - 60) < 1e-9);
 });
 
 test('barSegments tolerates a zero duration', () => {

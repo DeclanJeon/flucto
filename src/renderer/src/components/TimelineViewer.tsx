@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
-import { videoFallbackNotice } from '../../../shared/timelineViewerFormat';
+import { focusTrapTarget, videoFallbackNotice } from '../../../shared/timelineViewerFormat';
 import { createPortal } from 'react-dom';
 import { AlertTriangle, FolderOpen, GanttChart, Loader2, RotateCcw, VideoOff } from 'lucide-react';
 import { ShotDetail } from './ShotDetail';
@@ -52,21 +52,10 @@ export function TimelineViewer({ inline = false }: TimelineViewerProps) {
   const onDialogKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
     if (event.key !== 'Tab' || !dialogRef.current) return;
     const focusable = [...dialogRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)].filter((element) => element.offsetParent !== null);
-    if (focusable.length === 0) {
-      event.preventDefault();
-      dialogRef.current.focus();
-      return;
-    }
-    const first = focusable[0];
-    const last = focusable[focusable.length - 1];
-    const active = document.activeElement;
-    if (event.shiftKey && (active === first || active === dialogRef.current)) {
-      event.preventDefault();
-      last.focus();
-    } else if (!event.shiftKey && active === last) {
-      event.preventDefault();
-      first.focus();
-    }
+    const target = focusTrapTarget(focusable, document.activeElement, dialogRef.current, event.shiftKey);
+    if (!target) return;
+    event.preventDefault();
+    target.focus();
   };
 
   /** Arrow keys move between cuts; Space plays only while the body itself has focus, so the native video controls keep theirs. */

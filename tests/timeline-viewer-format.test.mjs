@@ -7,6 +7,7 @@ import {
   INFERRED_TAG,
   MISSING_VALUE,
   barAriaLabel,
+  focusTrapTarget,
   beatAriaLabel,
   cameraMeasureText,
   formatShotDuration,
@@ -163,4 +164,17 @@ test('shotLabelRows returns the same rows with dashes for an unlabelled shot', (
   const rows = shotLabelRows(null);
   assert.equal(rows.length, 19);
   assert.ok(rows.every((row) => row.value === MISSING_VALUE));
+});
+
+test('focusTrapTarget wraps Tab inside the dialog and leaves the middle alone', () => {
+  const dialog = { name: 'dialog' };
+  const [first, middle, last] = [{ name: 'first' }, { name: 'middle' }, { name: 'last' }];
+  const list = [first, middle, last];
+  assert.equal(focusTrapTarget(list, last, dialog, false), first);
+  assert.equal(focusTrapTarget(list, first, dialog, true), last);
+  assert.equal(focusTrapTarget(list, dialog, dialog, true), last);
+  assert.equal(focusTrapTarget(list, middle, dialog, false), null);
+  assert.equal(focusTrapTarget(list, middle, dialog, true), null);
+  assert.equal(focusTrapTarget(list, first, dialog, false), null);
+  assert.equal(focusTrapTarget([], first, dialog, false), dialog);
 });
