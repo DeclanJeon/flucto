@@ -235,7 +235,7 @@ test('loadTimelineJob reads timeline.json and reports the source video when it i
   const { dir, videoPath } = makeJobDir(t, { videoName: 'clip.mov' });
   const job = loadTimelineJob(dir);
   assert.equal(job.videoMissing, false);
-  assert.equal(job.videoPath, videoPath);
+  assert.equal(job.videoPath, fs.realpathSync(videoPath), 'the viewer serves the resolved real path (macOS /var -> /private/var)');
   assert.equal(job.model.source.videoName, 'clip.mov');
   assert.equal(job.model.shots.length, 1);
 });
