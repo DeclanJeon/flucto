@@ -768,6 +768,49 @@ test('writeStructuredAnalysisReport turns agent labels, beats, dialogue and scen
   }
 });
 
+test('the agent-mode report CSVs disarm spreadsheet formulas while the legacy ones keep their bytes', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-agent-csv-formula-'));
+  try {
+    const videoPath = path.join(dir, 'input.mp4');
+    fs.writeFileSync(videoPath, 'test-video-placeholder');
+    const taxonomyRows = [{
+      techniqueId: 'T1', craftDomain: 'camera', lifecycleStage: 'production', titleKo: '클로즈업', titleEn: 'close-up',
+      definition: 'd', whenToUse: 'w', howToApply: '=HYPERLINK("http://evil","run")', pitfalls: '@risk',
+      anchorTermsKo: [], anchorTermsEn: [], signalHints: [], sourceBook: 'b', sourceLocator: 'l',
+      evidenceLevel: 'SOURCE_CONFIRMED', taxonomyVersion: '1',
+    }];
+    const observation = {
+      videoPath, videoName: 'input.mp4', shotId: 'S001', sceneId: 'SC001', index: 0,
+      startS: 0, endS: 1.5, durationS: 1.5, startTimecode: '00:00:00.000', endTimecode: '00:00:01.500',
+      cutType: 'HARD-CUT', outgoingBoundaryCandidate: null, signals: mergeSignals(), labels: {},
+      matchedTechniqueIds: ['T1'], matchedEvidence: [], unmatchedAnchors: [], analysisStatus: 'labeled',
+    };
+    const run = async (outputDir, agent) => {
+      await writeStructuredAnalysisReport({
+        request: { videoPath, craftDir: dir, outputDir, budget: { maxFramesPerShot: 0, maxApiCalls: 0 }, vision: { enabled: false, provider: null }, sceneThreshold: 0.3 },
+        probe: { path: videoPath, durationS: 3, width: 320, height: 240, fps: 10, hasAudio: false },
+        observations: [observation], taxonomyRows, segmentationMode: { mode: 'full', reason: null },
+        startedAt: new Date(0).toISOString(),
+        ...(agent ? { agent } : {}),
+      });
+      return readCsvText(path.join(outputDir, 'technique_applications.csv')).slice(1).split('\r\n');
+    };
+    const agentLines = await run(path.join(dir, 'agent'), {
+      labels: new Map([['S001', { shotId: 'S001', shotSize: 'ms' }]]),
+      scenes: [], dialogue: {}, camera: {},
+      dialogueSource: { kind: 'none', language: null, automatic: null },
+      labeledBy: [{ agent: 'pi', model: 'test-vision' }],
+    });
+    assert.ok(agentLines[1].includes("\"'=HYPERLINK("), agentLines[1]);
+
+    const legacyLines = await run(path.join(dir, 'legacy'), null);
+    assert.ok(legacyLines[1].includes('"=HYPERLINK('), legacyLines[1]);
+    assert.ok(!legacyLines[1].includes("'=HYPERLINK("), 'the legacy CSVs keep their exact bytes');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('mergeAgentLabels rejects an unknown shotId and an out-of-range beat while merging the rest', async () => {
   const dir = writeJobDir('flucto-merge-errors-', {
     batches: {
