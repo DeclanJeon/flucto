@@ -177,7 +177,7 @@ const bestDisplacement = (prev: GrayFrame, next: GrayFrame, x0: number, y0: numb
   }
   const interior = Math.abs(best.sx) < SEARCH_RADIUS && Math.abs(best.sy) < SEARCH_RADIUS;
   if (!interior) return { sx: best.sx, sy: best.sy };
-  const at = (sx: number, sy: number): number => blockSad(prev, next, x0, y0, sx, sy) ;
+  const at = (sx: number, sy: number): number => blockSad(prev, next, x0, y0, sx, sy);
   const offsetX = subPixel(at(best.sx - 1, best.sy), best.sad, at(best.sx + 1, best.sy));
   const offsetY = subPixel(at(best.sx, best.sy - 1), best.sad, at(best.sx, best.sy + 1));
   return { sx: best.sx + offsetX, sy: best.sy + offsetY };
