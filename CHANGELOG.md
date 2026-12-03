@@ -1,5 +1,32 @@
 # Changelog
 
+## [1.27.0](https://github.com/DeclanJeon/flucto/compare/v1.26.0...v1.27.0) (2026-12-03)
+
+### Features
+
+* **analysis:** analyze merge/status와 리포트 통합 ([5488742](https://github.com/DeclanJeon/flucto/commit/5488742a1914c421e8a6509af272568587b06fd8))
+* **analysis:** analyze prepare 서비스 ([c852ab2](https://github.com/DeclanJeon/flucto/commit/c852ab26e85134b7088d6f0fbed11f60d8e7fec8))
+* **analysis:** vidstab 기반 카메라 움직임 측정 ([486ad69](https://github.com/DeclanJeon/flucto/commit/486ad6990d14f4fce45e5a0f57d07b27343cee45))
+* **analysis:** 에이전트 라벨 타입·스키마·검증 추가 ([99e5eb9](https://github.com/DeclanJeon/flucto/commit/99e5eb9d112cccc8c228c33bd0c587aba393d9a3))
+* **analysis:** 움직임 기반 컷 프레임 선택 ([5600e76](https://github.com/DeclanJeon/flucto/commit/5600e76632d9366361a6b0bc7bfb069171648c09))
+* **analysis:** 자막 큐를 컷에 정렬 ([18d279d](https://github.com/DeclanJeon/flucto/commit/18d279d0e454eb7e52bc5b2c533b27111992b70e))
+* **analysis:** 타임라인·비트·대사·DES-12 내보내기 ([2a745c9](https://github.com/DeclanJeon/flucto/commit/2a745c951a114af98b5a195e533b05bee45cd7b0))
+* **analysis:** 타임코드 컨택트 시트 생성 ([9b48ae7](https://github.com/DeclanJeon/flucto/commit/9b48ae7e2aa739e1d83a2e393957d2d6e428e52a))
+* **cli:** analyze prepare/merge/status 하위 명령 ([e4b4998](https://github.com/DeclanJeon/flucto/commit/e4b49984e35d488f634962da2fa3a12724d78fc7))
+
+### Bug Fixes
+
+* **analysis:** CSV 수식 방지와 매니페스트 보완 ([7445081](https://github.com/DeclanJeon/flucto/commit/7445081d1b0e14bb39cc369093763c345a32d0e5))
+* **analysis:** merge가 저장된 원본 해시를 사용 ([b4218de](https://github.com/DeclanJeon/flucto/commit/b4218de85af9c253dfd1128540e2d464075bdbe2))
+* **analysis:** prepare 재개·강제 재생성 안정성 보강 ([ef9313b](https://github.com/DeclanJeon/flucto/commit/ef9313b9ec69b8ee9f461c67e76281e283a0efbf))
+* **analysis:** prepare 폴더 보호와 재개 안정성 ([e854317](https://github.com/DeclanJeon/flucto/commit/e8543175592e583c6c194774696e79e38f411756))
+* **analysis:** 라벨 어휘·null 규칙과 지침 정비 ([b774e6e](https://github.com/DeclanJeon/flucto/commit/b774e6e212e3d0397059fb094e00b832532667e5))
+* **analysis:** 시트 헤더 최소 폭과 이스케이프 렌더 검증 ([72b732f](https://github.com/DeclanJeon/flucto/commit/72b732f0e360f66dd1c218c0a520b3d4562570b5))
+* **analysis:** 원본 비율에 맞춘 시트 타일 크기 ([515d546](https://github.com/DeclanJeon/flucto/commit/515d5466c2ffd065e63302237eb1d937107ab7af))
+* **analysis:** 정지 컷 프레임 균등 분포와 경계 가드 ([3644796](https://github.com/DeclanJeon/flucto/commit/3644796764300e9c2f8bb0903ec258ede4ce60f1))
+* **analysis:** 카메라 움직임 비율 보정과 vidstab ffmpeg 대체 경로 ([52310d5](https://github.com/DeclanJeon/flucto/commit/52310d55ae50d82099c1c81e9a7517b52244a948))
+* **cli:** analyze 하위 명령 dry-run 거부와 status 보강 ([ac28727](https://github.com/DeclanJeon/flucto/commit/ac287273fbb6bef9db725a687901f8b1769b15b6))
+
 ## [1.26.0](https://github.com/DeclanJeon/flucto/compare/v1.25.2...v1.26.0) (2026-11-30)
 
 ### Features
