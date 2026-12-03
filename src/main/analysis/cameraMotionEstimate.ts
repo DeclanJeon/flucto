@@ -28,6 +28,8 @@ const MIN_ESTIMATE_WIDTH_PX = 32;
 const BLOCK_SIZE = 16;
 const SEARCH_RADIUS = 8;
 const SAMPLE_STRIDE = 2;
+/** Sub-pixel offsets under this are jitter, not motion. */
+const SUB_PIXEL_DEADZONE_PX = 0.12;
 /** Fields nearer the centre than this turn the radial ratio into noise (same rule as the trf reader). */
 const MIN_RADIAL_RADIUS_PX = 16;
 /** Block centres as fractions of the usable frame, so no block touches the border it searches into. */
@@ -159,6 +161,8 @@ const subPixel = (left: number, center: number, right: number): number => {
   const denominator = left - 2 * center + right;
   if (!(denominator > 0)) return 0;
   const offset = (0.5 * (left - right)) / denominator;
+  // Below this the curvature is noise: keeping it would turn a still shot into a slow drift.
+  if (Math.abs(offset) < SUB_PIXEL_DEADZONE_PX) return 0;
   return Math.abs(offset) <= 0.5 ? offset : 0;
 };
 
