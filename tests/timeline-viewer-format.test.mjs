@@ -13,6 +13,7 @@ import {
   formatTimecode,
   sceneBarAriaLabel,
   sceneBarTitle,
+  videoFallbackNotice,
   shotLabelRows,
 } from '../dist-electron/shared/timelineViewerFormat.js';
 
@@ -88,6 +89,16 @@ test('every evidence badge names its kind in words, and inferred scene text carr
   const bare = { sceneId: 'SC-U001', startS: 12, endS: 14, fallback: true, location: null, summary: null };
   assert.equal(sceneBarTitle(bare), 'SC-U001 · 자동 묶음');
   assert.equal(sceneBarAriaLabel(bare), '씬 SC-U001, 00:00:12.000–00:00:14.000, 자동 묶음');
+});
+
+test('videoFallbackNotice separates a file that cannot be decoded from a file that is gone', () => {
+  const missing = videoFallbackNotice(false);
+  const unplayable = videoFallbackNotice(true);
+  assert.match(missing.title, /찾을 수 없습니다/);
+  assert.match(unplayable.title, /재생할 수 없습니다/);
+  assert.match(unplayable.title, /코덱/, 'a decode failure must not read as a missing file');
+  assert.notEqual(missing.title, unplayable.title);
+  assert.ok(missing.detail.length > 0 && unplayable.detail.length > 0);
 });
 
 test('shotLabelRows shows the DES-12 fields and marks confidence as an uncalibrated self-report', () => {

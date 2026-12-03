@@ -45,6 +45,20 @@ export const formatTimecode = (seconds: number): string => {
   return `${pad(whole / 3600, 2)}:${pad((whole % 3600) / 60, 2)}:${pad(whole % 60, 2)}.${String(ms === 1000 ? 0 : ms).padStart(3, '0')}`;
 };
 
+/**
+ * What the viewer shows in place of the player. A file it cannot decode is a different problem
+ * from a file that moved, and saying so keeps the user from re-picking the same file in a loop.
+ */
+export const videoFallbackNotice = (playbackFailed: boolean): { title: string; detail: string } => (playbackFailed
+  ? {
+    title: '영상을 재생할 수 없습니다(코덱/형식)',
+    detail: '파일은 있지만 이 형식을 재생할 수 없습니다. mp4(H.264)로 변환한 파일을 골라 주세요. 타임라인과 라벨은 그대로 볼 수 있습니다.',
+  }
+  : {
+    title: '원본 영상을 찾을 수 없습니다',
+    detail: '타임라인과 라벨은 그대로 볼 수 있고, 클릭하면 재생 위치만 움직입니다.',
+  });
+
 export const formatShotDuration = (startS: number, endS: number): string => `${Math.max(0, endS - startS).toFixed(2)}초`;
 
 export const barAriaLabel = (kind: string, id: string, startS: number, endS: number): string =>

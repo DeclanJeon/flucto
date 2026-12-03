@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { videoFallbackNotice } from '../../../shared/timelineViewerFormat';
 import { createPortal } from 'react-dom';
 import { AlertTriangle, FolderOpen, GanttChart, Loader2, RotateCcw, VideoOff } from 'lucide-react';
 import { ShotDetail } from './ShotDetail';
@@ -12,13 +13,16 @@ interface TimelineViewerProps {
 }
 
 const TOOLBAR_BUTTON = 'flex shrink-0 items-center gap-2 rounded-xl border border-white/10 px-3 py-2 text-xs text-gray-200 hover:bg-white/10 disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-violet-300';
+const FOCUSABLE_SELECTOR = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), video[controls], [tabindex]:not([tabindex="-1"])';
 
 /** Reads a job folder's timeline.json and plays it back: video, three timeline rows and the shot detail. */
 export function TimelineViewer({ inline = false }: TimelineViewerProps) {
   const [open, setOpen] = useState(false);
   const bodyRef = useRef<HTMLDivElement | null>(null);
+  const dialogRef = useRef<HTMLElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
   const {
-    videoRef, jobDir, model, videoUrl, videoAvailable, durationWarning, error, loading,
+    videoRef, jobDir, model, videoUrl, videoAvailable, videoFailed, durationWarning, error, loading,
     currentTime, playing, currentShot, pickJob, reloadJob, seek, stepShot, togglePlay, selectVideo,
     checkVideoDuration, reset, setCurrentTime, setPlaying, setVideoFailed,
   } = useTimelineViewer();
@@ -32,12 +36,38 @@ export function TimelineViewer({ inline = false }: TimelineViewerProps) {
       if (event.key === 'Escape') setOpen(false);
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    dialogRef.current?.focus();
+    // Closing must put the keyboard back where it came from, not at the top of the page.
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      triggerRef.current?.focus();
+    };
   }, [open, reset]);
 
   useEffect(() => {
     if (open && model) bodyRef.current?.focus();
   }, [open, model]);
+
+  /** Tab stays inside the dialog while it is open, so the keyboard cannot wander into the page behind it. */
+  const onDialogKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
+    if (event.key !== 'Tab' || !dialogRef.current) return;
+    const focusable = [...dialogRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)].filter((element) => element.offsetParent !== null);
+    if (focusable.length === 0) {
+      event.preventDefault();
+      dialogRef.current.focus();
+      return;
+    }
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    const active = document.activeElement;
+    if (event.shiftKey && (active === first || active === dialogRef.current)) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && active === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  };
 
   /** Arrow keys move between cuts; Space plays only while the body itself has focus, so the native video controls keep theirs. */
   const onBodyKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -57,6 +87,8 @@ export function TimelineViewer({ inline = false }: TimelineViewerProps) {
   };
 
   const scene = model && currentShot ? model.scenes.find((item) => item.sceneId === currentShot.sceneId) ?? null : null;
+  // A video the picker accepted but Chromium cannot decode must not read as a missing file.
+  const fallbackNotice = videoFallbackNotice(Boolean(videoUrl) && videoFailed);
 
   const modal = open ? (
     <div
@@ -66,7 +98,15 @@ export function TimelineViewer({ inline = false }: TimelineViewerProps) {
         if (event.target === event.currentTarget) setOpen(false);
       }}
     >
-      <section role="dialog" aria-modal="true" aria-labelledby="timeline-viewer-title" className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-3xl border border-white/10 bg-[#151518] text-gray-100 shadow-2xl">
+      <section
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="timeline-viewer-title"
+        tabIndex={-1}
+        onKeyDown={onDialogKeyDown}
+        className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-3xl border border-white/10 bg-[#151518] text-gray-100 shadow-2xl focus:outline-none"
+      >
         <header className="flex shrink-0 flex-wrap items-start justify-between gap-3 border-b border-white/10 px-5 py-4">
           <div className="min-w-0">
             <p className="text-xs uppercase tracking-[0.2em] text-violet-300">Timeline viewer</p>
@@ -113,8 +153,8 @@ export function TimelineViewer({ inline = false }: TimelineViewerProps) {
               ) : (
                 <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed border-amber-300/40 bg-amber-300/5 px-4 py-6 text-center">
                   <VideoOff size={20} className="text-amber-200" aria-hidden="true" />
-                  <p className="text-sm font-semibold text-amber-100">원본 영상을 찾을 수 없습니다</p>
-                  <p className="text-[11px] leading-5 text-gray-400">타임라인과 라벨은 그대로 볼 수 있고, 클릭하면 재생 위치만 움직입니다.</p>
+                  <p className="text-sm font-semibold text-amber-100">{fallbackNotice.title}</p>
+                  <p className="text-[11px] leading-5 text-gray-400">{fallbackNotice.detail}</p>
                   <p className="max-w-full truncate text-[11px] text-gray-500" title={model.source.videoPath}>{model.source.videoPath}</p>
                   <button type="button" onClick={() => void selectVideo()} className={TOOLBAR_BUTTON}><FolderOpen size={14} aria-hidden="true" />영상 다시 선택</button>
                 </div>
@@ -145,6 +185,7 @@ export function TimelineViewer({ inline = false }: TimelineViewerProps) {
 
   const triggerButton = (
     <button
+      ref={triggerRef}
       type="button"
       onClick={() => setOpen(true)}
       title="타임라인 뷰어"
