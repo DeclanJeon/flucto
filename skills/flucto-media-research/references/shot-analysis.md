@@ -43,8 +43,10 @@ flucto analyze prepare 'https://…' --allow-download --sub-lang ko -o ./job --j
   - `angle`: `low|eye|high|top|pov|ots|dutch|other`
   - `cameraMotion`: `static|track|handheld|whip|push|pull|orbit|crane|tilt|pan|zoom|other`
   - `segment`: `action|release|setpiece|dialogue|establishing|other`, `beats[].role`: `anticipation|launch|contact|reaction|trace|release|other`
+  - `threatInFrame`: `none|shadow|part|full`(위협이 화면에 안 보임/그림자만/일부/전부 보임, 불리언 아님), `beatRole`: `setup|attack|crisis|counter|reaction|aftermath|emotion`(이 컷이 주고받기 한 바퀴에서 맡은 역할, 컷 단위; `beats[].role`과 별개)
+  - `lineup`은 `true|false`
   - 목록에 없는 값은 `other`로 적고 설명은 `directionNotes`에 한국어로 쓴다. 자유 서술(`event`, `directionNotes`, `summary` 등)은 한국어를 쓴다.
-  - `action_shots.csv`는 DES-12 어휘만 받으므로 `other`와 `zoom`은 그 파일에서 `UNKNOWN`으로 나간다(`timeline.csv`에는 원래 값 그대로).
+  - `action_shots.csv`는 DES-12 어휘만 받으므로 `other`와 `zoom`은 그 파일에서 `UNKNOWN`으로 나간다(`timeline.csv`에는 원래 값 그대로). 같은 파일에서 `segment`의 `dialogue`는 `release`로, `establishing`·`other`는 `UNKNOWN`으로, `lineup`은 `yes|no`로 나간다.
 
 ### 3. 배치별 라벨링 (한 번에 한 배치)
 

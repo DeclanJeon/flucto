@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -762,6 +762,111 @@ test('prepare → agent labels → merge writes an agent-labelled analysis.json 
     assert.equal(second.success, true, 'a second merge with frames and the source video gone must still succeed');
     assert.equal(second.labeledShots, 2);
     assert.equal(readJson(second.analysisJsonPath).source.sha256, data.source.sha256);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+const actionLintPath = process.env.FLUCTO_ACTION_LINT?.trim();
+const actionLintSkip = prepareSkip || (actionLintPath && fs.existsSync(actionLintPath) ? false : 'Set FLUCTO_ACTION_LINT to an existing action_lint.py to run the DES-12 lint.');
+
+test('prepare → labels in the DES-12 vocabulary → merge --export action-shots writes lint-readable cells', {
+  skip: prepareSkip,
+}, async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-action-vocab-'));
+  try {
+    const videoPath = writeColorVideo(path.join(root, 'three shots.mp4'), ['black', 'white', 'red']);
+    const outputDir = path.join(root, 'job');
+    const prepared = await prepareAgentLabeling(prepareInput(videoPath, outputDir), { ffmpegPath });
+    assert.equal(prepared.shotCount, 3);
+    const request = readJson(prepared.requestPath);
+    const at = (index, offset) => Number((request.shots[index].startS + offset).toFixed(3));
+    fs.writeFileSync(path.join(request.labelsDir, 'B001.json'), JSON.stringify({
+      batchId: 'B001',
+      labeledBy: { agent: 'pi', model: 'test-vision' },
+      shots: [
+        {
+          shotId: 'S001', segment: 'dialogue', zone: 'Z1', screenDirection: 'L>R', shotSize: 'cu', angle: 'eye', cameraMotion: 'static',
+          threatInFrame: 'none', beatRole: 'emotion', lineup: false, beats: [],
+        },
+        {
+          shotId: 'S002', segment: 'action', zone: 'Z1', screenDirection: 'L>R', shotSize: 'ms', angle: 'low', cameraMotion: 'pan',
+          threatInFrame: 'part', beatRole: 'attack', lineup: true,
+          beats: [
+            { t: at(1, 0.2), event: '자세를 낮춤', role: 'anticipation' },
+            { t: at(1, 0.5), event: '도약', role: 'launch' },
+            { t: at(1, 0.8), event: '타격', role: 'contact' },
+            { t: at(1, 1.1), event: '쓰러짐', role: 'reaction' },
+          ],
+        },
+        {
+          shotId: 'S003', segment: 'establishing', shotSize: 'ws', angle: 'high', cameraMotion: 'crane',
+          threatInFrame: 'full', beatRole: 'setup', lineup: null, beats: [],
+        },
+      ],
+    }), 'utf8');
+
+    const { mergeAgentLabels } = await import('../dist-electron/main/services/agentLabeling.js');
+    const merged = await mergeAgentLabels(outputDir, { keepFrames: false, exports: ['action-shots'] }, {});
+    assert.equal(merged.success, true);
+    assert.deepEqual(merged.labelErrors, []);
+
+    const csvPath = path.join(outputDir, 'action_shots.csv');
+    const lines = fs.readFileSync(csvPath, 'utf8').slice(1).split('\r\n');
+    assert.equal(lines[0], 'cut,t_start,t_end,segment,zone,screen_dir,shot_size,angle,camera_move,threat_in_frame,beat_role,cause_chain,lineup');
+    const cell = (line) => line.split(',');
+    assert.deepEqual(cell(lines[1]).slice(3), ['release', 'Z1', 'L>R', 'cu', 'eye', 'static', 'none', 'emotion', 'UNKNOWN', 'no']);
+    const action = cell(lines[2]);
+    assert.deepEqual(action.slice(3, 11), ['action', 'Z1', 'L>R', 'ms', 'low', 'pan', 'part', 'attack']);
+    assert.equal(action[11], '자세를 낮춤 > 도약 > 타격 > 쓰러짐');
+    assert.equal(action[12], 'yes');
+    assert.deepEqual(cell(lines[3]).slice(3), ['UNKNOWN', 'UNKNOWN', 'UNKNOWN', 'ws', 'high', 'crane', 'full', 'setup', 'UNKNOWN', 'UNKNOWN']);
+
+    const timeline = fs.readFileSync(path.join(outputDir, 'timeline.csv'), 'utf8').slice(1).split('\r\n');
+    const header = timeline[0].split(',');
+    assert.equal(header[header.indexOf('segment') + 1], 'beat_role');
+    assert.equal(timeline[2].split(',')[header.indexOf('threat_in_frame')], 'part');
+    assert.equal(timeline[2].split(',')[header.indexOf('beat_role')], 'attack');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('action_shots.csv from labels in the DES-12 vocabulary raises no AL00 finding in action_lint.py', {
+  skip: actionLintSkip,
+}, async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-action-lint-'));
+  try {
+    const videoPath = writeColorVideo(path.join(root, 'three shots.mp4'), ['black', 'white', 'red']);
+    const outputDir = path.join(root, 'job');
+    const prepared = await prepareAgentLabeling(prepareInput(videoPath, outputDir), { ffmpegPath });
+    const request = readJson(prepared.requestPath);
+    const at = (index, offset) => Number((request.shots[index].startS + offset).toFixed(3));
+    const label = (index, fields, beats = []) => ({
+      shotId: `S00${index + 1}`, zone: 'Z1', screenDirection: 'L>R', lineup: false, beats, ...fields,
+    });
+    fs.writeFileSync(path.join(request.labelsDir, 'B001.json'), JSON.stringify({
+      batchId: 'B001',
+      labeledBy: { agent: 'pi', model: 'test-vision' },
+      shots: [
+        label(0, { segment: 'dialogue', shotSize: 'cu', angle: 'eye', cameraMotion: 'static', threatInFrame: 'none', beatRole: 'setup' }),
+        label(1, { segment: 'action', shotSize: 'ecu', angle: 'low', cameraMotion: 'handheld', threatInFrame: 'part', beatRole: 'attack' }, [
+          { t: at(1, 0.2), event: '자세를 낮춤', role: 'anticipation' },
+          { t: at(1, 0.5), event: '도약', role: 'launch' },
+          { t: at(1, 0.8), event: '타격', role: 'contact' },
+          { t: at(1, 1.1), event: '쓰러짐', role: 'reaction' },
+        ]),
+        label(2, { segment: 'action', shotSize: 'ws', angle: 'high', cameraMotion: 'pan', threatInFrame: 'full', beatRole: 'aftermath' }),
+      ],
+    }), 'utf8');
+
+    const { mergeAgentLabels } = await import('../dist-electron/main/services/agentLabeling.js');
+    await mergeAgentLabels(outputDir, { keepFrames: false, exports: ['action-shots'] }, {});
+    const lint = spawnSync('python3', [actionLintPath, '--shots', path.join(outputDir, 'action_shots.csv')], { encoding: 'utf8' });
+    assert.equal(lint.error, undefined, String(lint.error));
+    assert.notEqual(lint.status, 2, lint.stderr);
+    const vocabularyErrors = lint.stdout.split(/\r?\n/).filter((line) => line.startsWith('AL00'));
+    assert.deepEqual(vocabularyErrors, [], lint.stdout);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

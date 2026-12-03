@@ -150,7 +150,7 @@ const agentLabelKeys = [
   'shotSize', 'angle', 'composition', 'cameraMotion', 'cameraAxis', 'lensFeel', 'transitionIn', 'technique',
   'lightingType', 'lightDirection', 'palette', 'contrast', 'characters', 'location', 'environment', 'timeOfDay',
   'background', 'props', 'directionNotes', 'narrativeFunction', 'screenDirection', 'zone', 'segment',
-  'threatInFrame', 'lineup', 'unseen',
+  'threatInFrame', 'beatRole', 'lineup', 'unseen',
 ] as const;
 const AGENT_CLAIM_REASON = 'Agent vision interpretation of the rendered contact sheet; uncalibrated and not a verified production fact.';
 const CAMERA_MEASURE_REASON = 'vidstabdetect measurement of global image motion at the 480 px analysis width (pan > 0: content moves left, camera pans right; tilt > 0: content moves up, camera tilts down; zoom > 0: zooming in). It cannot tell a camera move from large subject motion, and a fast pan can leak into the zoom value (pan→zoom cross-talk).';

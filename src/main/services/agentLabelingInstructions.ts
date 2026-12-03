@@ -2,7 +2,7 @@
  * Instructions embedded in labeling-request.json. The calling agent reads this
  * text (Korean) and labels the contact sheets with its own vision model.
  */
-import { CAMERA_MOTIONS, SHOT_ANGLES, SHOT_SIZES } from '../../shared/agentLabelTypes.js';
+import { CAMERA_MOTIONS, SHOT_ANGLES, SHOT_BEAT_ROLES, SHOT_SIZES, THREAT_LEVELS } from '../../shared/agentLabelTypes.js';
 
 export const AGENT_LABELING_INSTRUCTIONS = [
   '당신은 이 영상의 컷(shot) 라벨러입니다. 아래 절차를 그대로 따르세요.',
@@ -19,15 +19,18 @@ export const AGENT_LABELING_INSTRUCTIONS = [
   '   시트의 hasTimecodes가 false면(글꼴이 없어 타임코드를 못 새긴 경우) 타일에 박힌 글자 대신',
   '   sheets[].tiles[].t 값을 그 타일의 절대 초로 쓰세요.',
   '   컷 구간 [startS, endS] 밖의 t는 merge 단계에서 거부됩니다.',
-  '4) 값 언어: 열거형(shotSize, angle, segment, beats[].role, cameraMotion 등)은 아래 영문 코드 중 하나로만 적고,',
+  '4) 값 언어: 열거형(shotSize, angle, segment, beatRole, threatInFrame, beats[].role, cameraMotion 등)은 아래 영문 코드 중 하나로만 적고,',
   '   자유 서술(event, expression, directionNotes, summary 등)은 한국어로 적습니다.',
   `   shotSize는 ${SHOT_SIZES.join('|')},`,
   `   angle은 ${SHOT_ANGLES.join('|')},`,
   `   cameraMotion은 ${CAMERA_MOTIONS.join('|')},`,
   '   segment는 action|release|setpiece|dialogue|establishing|other,',
-  '   beats[].role은 anticipation|launch|contact|reaction|trace|release|other 중 하나입니다.',
+  `   threatInFrame은 ${THREAT_LEVELS.join('|')} (위협이 화면에 안 보임/그림자만/일부/전부 보임을 뜻하며 true/false가 아닙니다),`,
+  `   beatRole은 ${SHOT_BEAT_ROLES.join('|')} (이 컷이 주고받기 한 바퀴에서 맡은 역할이며 컷 단위 값입니다),`,
+  '   lineup은 true/false 불리언(인물·사물이 정렬되어 보이는지),',
+  '   beats[].role은 anticipation|launch|contact|reaction|trace|release|other 중 하나입니다(비트 단위 값이며 beatRole과 다릅니다).',
   '   목록에 없는 값은 other로 적고 필요하면 directionNotes에 한국어로 설명하세요.',
-  '5) 보이지 않는 것: 시트에서 확인할 수 없는 단일 값(shotSize, angle, segment, confidence 등)은 추측하지 말고 null,',
+  '5) 보이지 않는 것: 시트에서 확인할 수 없는 단일 값(shotSize, angle, segment, beatRole, threatInFrame, confidence 등)은 추측하지 말고 null,',
   '   목록 항목(technique, props, characters, beats, unseen)은 빈 배열 []로 두세요.',
   '   그리고 무엇을 보지 못했는지 unseen[]에 적으세요. confidence는 0~1 사이 숫자이거나 null입니다.',
   '6) 인물: 실존 인물의 신원을 이름으로 특정하지 마세요. characters[].ref는 "남성1", "빨간옷"처럼',

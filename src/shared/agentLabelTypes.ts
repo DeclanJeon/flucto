@@ -11,9 +11,16 @@ export const SHOT_SIZES = ['macro', 'ecu', 'cu', 'mcu', 'ms', 'fs', 'ws', 'ews',
 export const SHOT_ANGLES = ['low', 'eye', 'high', 'top', 'pov', 'ots', 'dutch', 'other'] as const;
 export const CAMERA_MOTIONS = ['static', 'track', 'handheld', 'whip', 'push', 'pull', 'orbit', 'crane', 'tilt', 'pan', 'zoom', 'other'] as const;
 
+/** DES-12 threat-in-frame levels: whether the threat appears none / as a shadow / partly / fully. */
+export const THREAT_LEVELS = ['none', 'shadow', 'part', 'full'] as const;
+/** DES-12 role of this cut in the call-and-response round (shot level; AgentBeat.role is the per-beat role). */
+export const SHOT_BEAT_ROLES = ['setup', 'attack', 'crisis', 'counter', 'reaction', 'aftermath', 'emotion'] as const;
+
 export type ShotSize = typeof SHOT_SIZES[number];
 export type ShotAngle = typeof SHOT_ANGLES[number];
 export type CameraMotion = typeof CAMERA_MOTIONS[number];
+export type ThreatLevel = typeof THREAT_LEVELS[number];
+export type ShotBeatRole = typeof SHOT_BEAT_ROLES[number];
 
 export interface AgentBeat {
   t: number;
@@ -56,7 +63,8 @@ export interface AgentShotLabel {
   screenDirection?: string | null;
   zone?: string | null;
   segment?: ShotSegment | null;
-  threatInFrame?: boolean | null;
+  threatInFrame?: ThreatLevel | null;
+  beatRole?: ShotBeatRole | null;
   lineup?: boolean | null;
   beats?: AgentBeat[];
   /** 0–1 as the agent reported it; null when it could not judge. */

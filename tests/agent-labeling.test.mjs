@@ -21,7 +21,7 @@ import {
   summarizeCameraMotion,
 } from '../dist-electron/main/analysis/cameraMotion.js';
 import { AGENT_LABELING_INSTRUCTIONS } from '../dist-electron/main/services/agentLabelingInstructions.js';
-import { CAMERA_MOTIONS, SHOT_ANGLES, SHOT_SIZES } from '../dist-electron/shared/agentLabelTypes.js';
+import { CAMERA_MOTIONS, SHOT_ANGLES, SHOT_BEAT_ROLES, SHOT_SIZES, THREAT_LEVELS } from '../dist-electron/shared/agentLabelTypes.js';
 import { labelingStatus, mergeAgentLabels } from '../dist-electron/main/services/agentLabeling.js';
 import { assignAgentScenes, writeStructuredAnalysisReport } from '../dist-electron/main/services/analysisReport.js';
 import { buildPromptBlocks, writeTimelineExports } from '../dist-electron/main/services/timelineExports.js';
@@ -92,6 +92,26 @@ test('validateAgentLabelBatch holds shotSize, angle and cameraMotion to the lowe
   }
 });
 
+test('validateAgentLabelBatch holds threatInFrame to the DES-12 levels and beatRole to the cut-level roles', () => {
+  for (const [field, good, bad] of [['threatInFrame', 'part', 'partial'], ['beatRole', 'counter', 'contact']]) {
+    const accepted = baseBatch();
+    accepted.shots[0][field] = good;
+    assert.equal(validateAgentLabelBatch(accepted).ok, true, `${field}=${good}`);
+    const rejected = baseBatch();
+    rejected.shots[0][field] = bad;
+    const result = validateAgentLabelBatch(rejected);
+    assert.equal(result.ok, false, `${field}=${bad}`);
+    assert.ok(result.errors.some((error) => error.includes(field)), result.errors.join('\n'));
+  }
+  const nulls = baseBatch();
+  nulls.shots[0].threatInFrame = null;
+  nulls.shots[0].beatRole = null;
+  assert.equal(validateAgentLabelBatch(nulls).ok, true);
+  const falseValue = baseBatch();
+  falseValue.shots[0].threatInFrame = false;
+  assert.equal(validateAgentLabelBatch(falseValue).ok, false, 'booleans are no longer accepted');
+});
+
 test('validateAgentLabelBatch accepts null for every enum field and bounds confidence to 0..1', () => {
   const unsure = baseBatch();
   unsure.shots[0] = {
@@ -115,7 +135,9 @@ test('the label schema enums and the shared vocabulary constants stay identical'
   assert.deepEqual(enumOf('shotSize'), [...SHOT_SIZES]);
   assert.deepEqual(enumOf('angle'), [...SHOT_ANGLES]);
   assert.deepEqual(enumOf('cameraMotion'), [...CAMERA_MOTIONS]);
-  for (const field of ['shotSize', 'angle', 'cameraMotion', 'segment']) {
+  assert.deepEqual(enumOf('threatInFrame'), [...THREAT_LEVELS]);
+  assert.deepEqual(enumOf('beatRole'), [...SHOT_BEAT_ROLES]);
+  for (const field of ['shotSize', 'angle', 'cameraMotion', 'segment', 'threatInFrame', 'beatRole']) {
     assert.ok(schema.$defs.shot.properties[field].enum.includes(null), `${field} must allow null`);
   }
 });
@@ -124,6 +146,10 @@ test('the labeling instructions give the enum vocabulary, the null rule, scene i
   assert.ok(AGENT_LABELING_INSTRUCTIONS.includes(SHOT_SIZES.join('|')), AGENT_LABELING_INSTRUCTIONS);
   assert.ok(AGENT_LABELING_INSTRUCTIONS.includes(SHOT_ANGLES.join('|')));
   assert.ok(AGENT_LABELING_INSTRUCTIONS.includes(CAMERA_MOTIONS.join('|')));
+  assert.ok(AGENT_LABELING_INSTRUCTIONS.includes(THREAT_LEVELS.join('|')));
+  assert.ok(AGENT_LABELING_INSTRUCTIONS.includes(SHOT_BEAT_ROLES.join('|')));
+  assert.match(AGENT_LABELING_INSTRUCTIONS, /threatInFrame은 .*위협이 화면에/);
+  assert.match(AGENT_LABELING_INSTRUCTIONS, /beatRole은 .*주고받기/);
   assert.match(AGENT_LABELING_INSTRUCTIONS, /빈 배열 \[\]/, 'lists must be [] rather than null');
   assert.match(AGENT_LABELING_INSTRUCTIONS, /confidence는 0~1/);
   assert.match(AGENT_LABELING_INSTRUCTIONS, /sheets\[\]\.tiles\[\]\.t/, 'a sheet without timecodes needs the tile times');
@@ -808,7 +834,7 @@ test('writeStructuredAnalysisReport turns agent labels, beats, dialogue and scen
       startedAt: new Date(0).toISOString(),
       agent: {
         labels: new Map([['S001', {
-          shotId: 'S001', shotSize: 'ms', angle: null, threatInFrame: false, props: ['가방'], confidence: 4,
+          shotId: 'S001', shotSize: 'ms', angle: null, threatInFrame: 'shadow', beatRole: 'attack', props: ['가방'], confidence: 4,
           beats: [{ t: 1.2, event: '착지', role: 'release' }, { t: 0.4, event: '도약', role: 'launch' }],
         }]]),
         scenes: [{ sceneId: 'SC-A001', shotIds: ['S001'], location: '골목', summary: '추격 시작', rationale: '같은 장소' }],
@@ -825,7 +851,9 @@ test('writeStructuredAnalysisReport turns agent labels, beats, dialogue and scen
     assert.equal(labeled.claims.shotSize.value, 'ms');
     assert.equal(labeled.claims.shotSize.confidence, null, 'confidence outside 0..1 is dropped');
     assert.equal(labeled.claims.angle.evidenceLevel, 'UNKNOWN');
-    assert.equal(labeled.claims.threatInFrame.value, false);
+    assert.equal(labeled.claims.threatInFrame.value, 'shadow');
+    assert.equal(labeled.claims.beatRole.value, 'attack');
+    assert.equal(labeled.claims.beatRole.evidenceLevel, 'INFERRED');
     assert.deepEqual(labeled.claims.props.value, ['가방']);
     assert.deepEqual(labeled.claims.beats.value, [
       { t: 0.4, tRel: 0.4, event: '도약', role: 'launch' },
@@ -1382,7 +1410,7 @@ test('labelingStatus lists the batch without a label file and the invalid ones',
 const timelineShot = (shotId, startS, endS, label = null, extra = {}) => ({ shotId, sceneId: 'SC-A001', startS, endS, label, dialogue: [], camera: null, ...extra });
 const readCsvText = (file) => fs.readFileSync(file, 'utf8');
 const ACTION_SHOT_HEADER = 'cut,t_start,t_end,segment,zone,screen_dir,shot_size,angle,camera_move,threat_in_frame,beat_role,cause_chain,lineup';
-const TIMELINE_HEADER = 'shot_id,scene_id,start_s,end_s,duration_s,segment,shot_size,angle,composition,camera_motion,camera_axis,lens_feel,transition_in,technique,'
+const TIMELINE_HEADER = 'shot_id,scene_id,start_s,end_s,duration_s,segment,beat_role,shot_size,angle,composition,camera_motion,camera_axis,lens_feel,transition_in,technique,'
   + 'lighting_type,light_direction,palette,contrast,characters,location,environment,time_of_day,background,props,direction_notes,narrative_function,screen_direction,zone,'
   + 'threat_in_frame,lineup,confidence,beat_count,measured_pan_px_s,measured_tilt_px_s,measured_zoom_trend,dialogue_text';
 
@@ -1418,7 +1446,7 @@ test('writeTimelineExports writes DES-12 action_shots.csv with UNKNOWN for missi
   try {
     const shots = [
       timelineShot('S001', 0, 1.5, {
-        shotId: 'S001', segment: 'action', zone: 'Z1', screenDirection: 'L>R', shotSize: 'ms', angle: 'low', cameraMotion: 'pan', threatInFrame: true, lineup: false,
+        shotId: 'S001', segment: 'action', zone: 'Z1', screenDirection: 'L>R', shotSize: 'ms', angle: 'low', cameraMotion: 'pan', threatInFrame: 'part', beatRole: 'attack', lineup: false,
         beats: [{ t: 0.9, event: '타격', role: 'contact' }, { t: 0.4, event: '도약', role: 'launch' }],
       }),
       timelineShot('S002', 1.5, 3),
@@ -1429,7 +1457,7 @@ test('writeTimelineExports writes DES-12 action_shots.csv with UNKNOWN for missi
     assert.ok(raw.startsWith(`\uFEFF${ACTION_SHOT_HEADER}\r\n`), 'UTF-8 BOM, exact header, CRLF');
     assert.ok(!raw.replace(/\r\n/g, '').includes('\n'), 'every line break is CRLF');
     const lines = raw.slice(1).split('\r\n');
-    assert.equal(lines[1], 'S001,0,1.5,action,Z1,L>R,ms,low,pan,true,launch>contact,도약 > 타격,false');
+    assert.equal(lines[1], 'S001,0,1.5,action,Z1,L>R,ms,low,pan,part,attack,도약 > 타격,no');
     assert.equal(lines[2], 'S002,1.5,3,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN,UNKNOWN');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -1440,14 +1468,52 @@ test('writeTimelineExports maps labels outside the DES-12 vocabulary to UNKNOWN 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-timeline-des12-'));
   try {
     const shots = [timelineShot('S001', 0, 1.5, {
-      shotId: 'S001', segment: 'action', zone: 'Z1', screenDirection: 'L>R', shotSize: 'other', angle: 'other', cameraMotion: 'zoom', threatInFrame: false, lineup: false,
+      shotId: 'S001', segment: 'action', zone: 'Z1', screenDirection: 'L>R', shotSize: 'other', angle: 'other', cameraMotion: 'zoom', threatInFrame: 'none', lineup: true,
     })];
     writeTimelineExports(dir, { shots, scenes: [], segmentation: { mode: 'full', reason: null } }, ['action-shots']);
     const action = readCsvText(path.join(dir, 'action_shots.csv')).slice(1).split('\r\n');
-    assert.equal(action[1], 'S001,0,1.5,action,Z1,L>R,UNKNOWN,UNKNOWN,UNKNOWN,false,UNKNOWN,UNKNOWN,false');
+    assert.equal(action[1], 'S001,0,1.5,action,Z1,L>R,UNKNOWN,UNKNOWN,UNKNOWN,none,UNKNOWN,UNKNOWN,yes');
     const timeline = readCsvText(path.join(dir, 'timeline.csv')).slice(1).split('\r\n');
     assert.ok(timeline[1].includes(',other,other,'), timeline[1]);
     assert.ok(timeline[1].includes(',zoom,'), 'timeline.csv keeps the value the agent wrote');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('writeTimelineExports maps segment, beat role, threat and lineup into the DES-12 cells of action_shots.csv', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-timeline-vocab-'));
+  try {
+    const cells = (label) => timelineShot('S001', 0, 1, { shotId: 'S001', zone: 'Z1', screenDirection: 'L>R', ...label });
+    const cases = [
+      [{ segment: 'dialogue' }, 3, 'release'],
+      [{ segment: 'setpiece' }, 3, 'setpiece'],
+      [{ segment: 'release' }, 3, 'release'],
+      [{ segment: 'establishing' }, 3, 'UNKNOWN'],
+      [{ segment: 'other' }, 3, 'UNKNOWN'],
+      [{ segment: null }, 3, 'UNKNOWN'],
+      [{ threatInFrame: 'shadow' }, 9, 'shadow'],
+      [{ threatInFrame: 'full' }, 9, 'full'],
+      [{ threatInFrame: null }, 9, 'UNKNOWN'],
+      [{ beatRole: 'crisis' }, 10, 'crisis'],
+      [{ beatRole: null }, 10, 'UNKNOWN'],
+      [{ beats: [{ t: 0.5, event: '타격', role: 'contact' }] }, 10, 'UNKNOWN'],
+      [{ lineup: true }, 12, 'yes'],
+      [{ lineup: false }, 12, 'no'],
+      [{ lineup: null }, 12, 'UNKNOWN'],
+    ];
+    for (const [label, column, expected] of cases) {
+      writeTimelineExports(dir, { shots: [cells(label)], scenes: [], segmentation: { mode: 'full', reason: null } }, ['action-shots']);
+      const row = readCsvText(path.join(dir, 'action_shots.csv')).slice(1).split('\r\n')[1].split(',');
+      assert.equal(row[column], expected, JSON.stringify(label));
+    }
+    writeTimelineExports(dir, { shots: [cells({ segment: 'dialogue', threatInFrame: 'part', beatRole: 'reaction' })], scenes: [], segmentation: { mode: 'full', reason: null } }, []);
+    const timeline = readCsvText(path.join(dir, 'timeline.csv')).slice(1).split('\r\n');
+    const header = timeline[0].split(',');
+    const row = timeline[1].split(',');
+    assert.equal(row[header.indexOf('segment')], 'dialogue', 'timeline.csv keeps the written segment');
+    assert.equal(row[header.indexOf('beat_role')], 'reaction');
+    assert.equal(row[header.indexOf('threat_in_frame')], 'part');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

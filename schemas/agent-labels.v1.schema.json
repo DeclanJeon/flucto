@@ -338,9 +338,24 @@
           ]
         },
         "threatInFrame": {
-          "type": [
-            "boolean",
-            "null"
+          "enum": [
+            "none",
+            "shadow",
+            "part",
+            "full",
+            null
+          ]
+        },
+        "beatRole": {
+          "enum": [
+            "setup",
+            "attack",
+            "crisis",
+            "counter",
+            "reaction",
+            "aftermath",
+            "emotion",
+            null
           ]
         },
         "lineup": {
