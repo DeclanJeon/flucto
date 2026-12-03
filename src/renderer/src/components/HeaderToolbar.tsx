@@ -2,6 +2,7 @@ import React from 'react';
 import { Activity, FolderOpen, History, Settings2 } from 'lucide-react';
 import { GitHubStarButton } from './GitHubStarButton';
 import { CraftAnalysisPanel } from './CraftAnalysisPanel';
+import { TimelineViewer } from './TimelineViewer';
 import { CodexVisionSettings } from './CodexVisionSettings';
 import { UpdateSettings } from './UpdateSettings';
 
@@ -80,6 +81,7 @@ export const HeaderToolbar: React.FC<HeaderToolbarProps> = ({
         </button>
         <GitHubStarButton owner="DeclanJeon" repo="flucto" />
         <CraftAnalysisPanel inline />
+        <TimelineViewer inline />
         <CodexVisionSettings inline />
         <UpdateSettings inline />
         <button

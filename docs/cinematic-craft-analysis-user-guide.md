@@ -81,6 +81,19 @@ Camera-motion measurement uses ffmpeg `vidstabdetect`. The bundled FFmpeg lacks 
 
 Limits: label quality depends on the agent's model and is not benchmarked; sheets show a handful of sampled frames per shot, so fast events can be missed (use `--detail`). Prompt blocks are drafts. Dialogue is reference material, not text to copy. Prepare warns when a video has more than 300 shots. Dialogue cues come only from captions you supply or the platform provides; Flucto does no speech-to-text here.
 
+## 데스크톱 타임라인 뷰어
+
+Once `flucto analyze merge` has written `timeline.json`, open the timeline button (`타임라인 뷰어`) in the app header and choose the job folder with `작업 폴더 열기`. The viewer reads only that folder's `timeline.json` and plays the video it names.
+
+![타임라인 뷰어로 연 작업 폴더](assets/timeline-viewer/loaded-900.png)
+
+- Three rows: scenes (a scene that merge synthesized is marked `자동 묶음`), cuts (the cut at the playhead is highlighted) and beat markers (a shape plus a short role word, so colour is never the only cue). Clicking a bar or a marker seeks there, `←`/`→` move to the previous/next cut, and `Space` plays or pauses while the panel body has focus, leaving the native video controls their own keys.
+- The detail panel follows the playhead. Label fields carry the badge `에이전트 추정값 (INFERRED)`, measured camera motion `측정값 (OBSERVED)` and caption dialogue `자막 (SOURCE_CONFIRMED)`. Fields the agent left empty show `—`, and a cut with no label at all is marked `라벨 없음`.
+- If the source video was moved or deleted, the viewer shows `원본 영상을 찾을 수 없습니다` with an `영상 다시 선택` button and the timeline still works (clicks then move the playhead only). A replacement whose length differs from the analysed length by more than one second is warned about, not rejected.
+- Problems such as a folder without `timeline.json` are shown in an alert box inside the panel.
+
+The screenshots in `docs/assets/timeline-viewer/` were taken against fixture data with a generated test-pattern video.
+
 ## Data contract and current limits
 
 - **Not release-ready yet:** `ffprobe` must be available beside the selected `ffmpeg`. Pinned sources cover Windows x64, Linux x64/arm64, and macOS x64/arm64. Cross-platform package validation passed on Windows, Linux, and macOS (macOS package smoke on Intel), while real-video FFmpeg/FFprobe analysis was exercised on Linux x64 only. GPL redistribution/source review remains open. Run `flucto doctor --json`; a successful build does not prove the analysis prerequisites are installed.
