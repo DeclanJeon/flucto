@@ -20,15 +20,26 @@ export const clipboard = {
   writeText() {},
 };
 
+/** Every channel the loaded main modules registered, so a test can invoke a handler the way Electron would. */
+export const registeredIpcHandlers = new Map();
+
 export const ipcMain = {
-  handle() {},
+  handle(channel, listener) { registeredIpcHandlers.set(channel, listener); },
   on() {},
-  removeHandler() {},
+  removeHandler(channel) { registeredIpcHandlers.delete(channel); },
 };
 
 export const dialog = {
   showErrorBox() {},
   showMessageBox: async () => ({ response: 0 }),
+  // A test that drives a picker replaces this with its own answer.
+  showOpenDialog: async () => ({ canceled: true, filePaths: [] }),
+};
+
+export const safeStorage = {
+  isEncryptionAvailable: () => false,
+  encryptString: (value) => Buffer.from(value, 'utf8'),
+  decryptString: (buffer) => Buffer.from(buffer).toString('utf8'),
 };
 
 export const shell = {
@@ -45,7 +56,9 @@ export const net = {
   fetch: async () => new Response(null, { status: 404 }),
 };
 
-export class BrowserWindow {}
+export class BrowserWindow {
+  static getAllWindows() { return []; }
+}
 export class Notification {}
 
-export default { app, clipboard, ipcMain, dialog, shell, protocol, net, BrowserWindow, Notification };
+export default { app, clipboard, ipcMain, dialog, safeStorage, shell, protocol, net, BrowserWindow, Notification };

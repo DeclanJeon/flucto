@@ -107,7 +107,7 @@ const parseByteRange = (value: string | null, size: number): { start: number; en
  * `net.fetch` does not give for a `file:` URL, so the byte range is resolved here instead.
  */
 export const planMediaResponse = (
-  request: { url: string; headers: Headers },
+  request: Pick<MediaRequest, 'url' | 'headers'>,
   registry: Pick<MediaTokenRegistry, 'resolve'>,
   statFile: StatFile,
 ): MediaResponsePlan => {
@@ -146,6 +146,33 @@ export const planMediaResponse = (
   };
 };
 
+export interface MediaRequest {
+  url: string;
+  method?: string;
+  headers: Headers;
+}
+
+export interface MediaResponseDeps {
+  statFile: StatFile;
+  createReadStream: (filePath: string, options: { start: number; end: number }) => Readable;
+}
+
+const defaultMediaResponseDeps: MediaResponseDeps = { statFile: statFileOrNull, createReadStream: fs.createReadStream };
+
+/** The whole `protocol.handle` answer for one `flucto-media://` request, so tests can drive it without Electron. */
+export const respondToMediaRequest = (
+  request: MediaRequest,
+  registry: Pick<MediaTokenRegistry, 'resolve'>,
+  deps: MediaResponseDeps = defaultMediaResponseDeps,
+): Response => {
+  const plan = planMediaResponse(request, registry, deps.statFile);
+  if (plan.kind === 'not-found') return new Response(null, { status: 404 });
+  if (plan.kind === 'unsatisfiable') return new Response(null, { status: plan.status, headers: plan.headers });
+  if (request.method === 'HEAD' || plan.end < plan.start) return new Response(null, { status: plan.status, headers: plan.headers });
+  const body = Readable.toWeb(deps.createReadStream(plan.filePath, { start: plan.start, end: plan.end })) as ReadableStream<Uint8Array>;
+  return new Response(body, { status: plan.status, headers: plan.headers });
+};
+
 /** Must run at module load, before `app.ready`. */
 export const registerMediaScheme = (): void => {
   protocol.registerSchemesAsPrivileged([{ ...MEDIA_SCHEME_PRIVILEGES, privileges: { ...MEDIA_SCHEME_PRIVILEGES.privileges } }]);
@@ -153,12 +180,5 @@ export const registerMediaScheme = (): void => {
 
 /** Must run after `app.ready`. */
 export const installMediaProtocol = (): void => {
-  protocol.handle(MEDIA_SCHEME, async (request) => {
-    const plan = planMediaResponse(request, timelineMediaTokens, statFileOrNull);
-    if (plan.kind === 'not-found') return new Response(null, { status: 404 });
-    if (plan.kind === 'unsatisfiable') return new Response(null, { status: plan.status, headers: plan.headers });
-    if (request.method === 'HEAD' || plan.end < plan.start) return new Response(null, { status: plan.status, headers: plan.headers });
-    const body = Readable.toWeb(fs.createReadStream(plan.filePath, { start: plan.start, end: plan.end })) as ReadableStream<Uint8Array>;
-    return new Response(body, { status: plan.status, headers: plan.headers });
-  });
+  protocol.handle(MEDIA_SCHEME, (request) => respondToMediaRequest(request, timelineMediaTokens));
 };

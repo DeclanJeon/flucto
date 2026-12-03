@@ -24,7 +24,7 @@ import {
   handleTrustedIpc,
   safeSend,
 } from './security/ipcGuard.js';
-import { isUsableVideoPath, loadTimelineJob, VIDEO_FILE_EXTENSIONS } from './timelineViewer/timelineJob.js';
+import { loadTimelineJob, resolveUsableVideoPath, VIDEO_FILE_EXTENSIONS } from './timelineViewer/timelineJob.js';
 import { timelineMediaTokens } from './timelineViewer/mediaProtocol.js';
 import type { TimelineJobResult } from '../shared/timelineModel.js';
 import type { AppUpdateEvent, GitHubStarResult, GitHubStarState, NetworkStatusEvent } from '../shared/types.js';
@@ -194,15 +194,23 @@ handleTrustedIpc('start-craft-analysis', async (event, raw: unknown) => {
   });
 });
 
+let pickedTimelineJobDir: string | null = null;
+// One message for every refused path: the renderer must not learn from it whether a path exists.
+const TIMELINE_JOB_NOT_PICKED = '먼저 작업 폴더를 선택하세요.';
 handleTrustedIpc('pick-timeline-job-directory', async () => {
   const result = await dialog.showOpenDialog({ properties: ['openDirectory'] });
-  return result.canceled ? null : result.filePaths[0] ?? null;
+  const picked = result.canceled ? null : result.filePaths[0] ?? null;
+  // A cancelled pick keeps the folder already open, so "다시 불러오기" still works.
+  if (picked) pickedTimelineJobDir = path.resolve(picked);
+  return picked;
 });
 handleTrustedIpc('load-timeline-job', (_event, raw: unknown): TimelineJobResult => {
-  if (typeof raw !== 'string' || !raw.trim()) throw new Error('타임라인 작업 폴더를 선택하세요.');
+  if (typeof raw !== 'string' || !raw.trim() || pickedTimelineJobDir === null || path.resolve(raw) !== pickedTimelineJobDir) {
+    throw new Error(TIMELINE_JOB_NOT_PICKED);
+  }
   // Opening another job must take the previous video away from the renderer.
   timelineMediaTokens.revokeAll();
-  const job = loadTimelineJob(raw);
+  const job = loadTimelineJob(pickedTimelineJobDir);
   return {
     model: job.model,
     videoUrl: job.videoPath ? timelineMediaTokens.issue(job.videoPath) : null,
@@ -212,8 +220,9 @@ handleTrustedIpc('load-timeline-job', (_event, raw: unknown): TimelineJobResult 
 handleTrustedIpc('select-timeline-video', async (): Promise<string | null> => {
   const result = await dialog.showOpenDialog({ properties: ['openFile'], filters: VIDEO_FILE_FILTERS });
   const picked = result.canceled ? null : result.filePaths[0] ?? null;
-  if (!picked || !isUsableVideoPath(picked)) return null;
-  return timelineMediaTokens.issue(path.resolve(picked));
+  const videoPath = picked ? resolveUsableVideoPath(picked) : null;
+  if (!videoPath) return null;
+  return timelineMediaTokens.issue(videoPath);
 });
 
 handleTrustedIpc('get-github-star-state', async (): Promise<GitHubStarState> => {

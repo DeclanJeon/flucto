@@ -3,8 +3,8 @@ import test from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { loadTimelineJob, isUsableVideoPath, VIDEO_FILE_EXTENSIONS } from '../dist-electron/main/timelineViewer/timelineJob.js';
-import { MEDIA_SCHEME, MEDIA_SCHEME_PRIVILEGES, createMediaTokenRegistry, planMediaResponse } from '../dist-electron/main/timelineViewer/mediaProtocol.js';
+import { loadTimelineJob, isUsableVideoPath, resolveUsableVideoPath, VIDEO_FILE_EXTENSIONS } from '../dist-electron/main/timelineViewer/timelineJob.js';
+import { MEDIA_SCHEME, MEDIA_SCHEME_PRIVILEGES, createMediaTokenRegistry, planMediaResponse, respondToMediaRequest } from '../dist-electron/main/timelineViewer/mediaProtocol.js';
 
 const timelineModel = (videoPath) => ({
   version: 1,
@@ -179,6 +179,56 @@ test('isUsableVideoPath accepts the supported video extensions on regular files 
   assert.equal(isUsableVideoPath(dir), false);
   assert.equal(isUsableVideoPath(path.join(dir, 'missing.mp4')), false);
   assert.equal(isUsableVideoPath(''), false);
+});
+
+test('a video extension on a symlink is judged on the real file it points at', (t) => {
+  const { dir, videoPath } = makeJobDir(t);
+  const notVideo = path.join(dir, 'payload.sqlite');
+  fs.writeFileSync(notVideo, 'secret-bytes');
+  const disguised = path.join(dir, 'disguised.mp4');
+  fs.symlinkSync(notVideo, disguised);
+  assert.equal(isUsableVideoPath(disguised), false, 'a symlink named .mp4 must not make a non-video file playable');
+  assert.equal(resolveUsableVideoPath(disguised), null);
+
+  const alias = path.join(dir, 'alias.mp4');
+  fs.symlinkSync(videoPath, alias);
+  assert.equal(isUsableVideoPath(alias), true);
+  assert.equal(resolveUsableVideoPath(alias), fs.realpathSync(videoPath), 'the served path is the real file, not the link');
+  assert.equal(resolveUsableVideoPath(path.join(dir, 'missing.mp4')), null);
+});
+
+test('respondToMediaRequest streams the requested bytes, answers HEAD without a body and 404s a revoked token', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-timeline-media-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const filePath = path.join(dir, 'clip.mp4');
+  const bytes = Buffer.from('0123456789abcdef');
+  fs.writeFileSync(filePath, bytes);
+  const registry = createMediaTokenRegistry();
+  const url = registry.issue(filePath);
+
+  const whole = await respondToMediaRequest({ url, method: 'GET', headers: new Headers() }, registry);
+  assert.equal(whole.status, 200);
+  assert.equal(whole.headers.get('content-length'), '16');
+  assert.equal(Buffer.from(await whole.arrayBuffer()).toString(), bytes.toString());
+
+  const ranged = await respondToMediaRequest({ url, method: 'GET', headers: new Headers({ Range: 'bytes=4-7' }) }, registry);
+  assert.equal(ranged.status, 206);
+  assert.equal(ranged.headers.get('content-range'), 'bytes 4-7/16');
+  assert.equal(Buffer.from(await ranged.arrayBuffer()).toString(), '4567');
+
+  const head = await respondToMediaRequest({ url, method: 'HEAD', headers: new Headers() }, registry);
+  assert.equal(head.status, 200);
+  assert.equal(head.headers.get('content-length'), '16');
+  assert.equal((await head.arrayBuffer()).byteLength, 0, 'HEAD must not carry a body');
+
+  const unsatisfiable = await respondToMediaRequest({ url, method: 'GET', headers: new Headers({ Range: 'bytes=99-' }) }, registry);
+  assert.equal(unsatisfiable.status, 416);
+  assert.equal(unsatisfiable.headers.get('content-range'), 'bytes */16');
+
+  registry.revokeAll();
+  const revoked = await respondToMediaRequest({ url, method: 'GET', headers: new Headers() }, registry);
+  assert.equal(revoked.status, 404);
+  assert.equal((await revoked.arrayBuffer()).byteLength, 0);
 });
 
 test('loadTimelineJob reads timeline.json and reports the source video when it is still there', (t) => {

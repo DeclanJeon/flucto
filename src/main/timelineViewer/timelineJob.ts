@@ -26,13 +26,29 @@ const statOrNull = (target: string): fs.Stats | null => {
   }
 };
 
-/** True only for an existing regular file with a supported video extension. */
-export const isUsableVideoPath = (filePath: string): boolean => {
-  if (!filePath) return false;
-  const extension = path.extname(filePath).slice(1).toLowerCase();
-  if (!(VIDEO_FILE_EXTENSIONS as readonly string[]).includes(extension)) return false;
-  return statOrNull(path.resolve(filePath))?.isFile() === true;
+const realPathOrNull = (target: string): string | null => {
+  try {
+    return fs.realpathSync(target);
+  } catch {
+    return null;
+  }
 };
+
+/**
+ * The real file to serve for `filePath`, or null when it is not a playable video. The extension is
+ * judged on the resolved path, so a symlink named `x.mp4` cannot pass a non-video file off as one.
+ */
+export const resolveUsableVideoPath = (filePath: string): string | null => {
+  if (!filePath) return null;
+  const real = realPathOrNull(path.resolve(filePath));
+  if (real === null) return null;
+  const extension = path.extname(real).slice(1).toLowerCase();
+  if (!(VIDEO_FILE_EXTENSIONS as readonly string[]).includes(extension)) return null;
+  return statOrNull(real)?.isFile() === true ? real : null;
+};
+
+/** True only for an existing regular file with a supported video extension. */
+export const isUsableVideoPath = (filePath: string): boolean => resolveUsableVideoPath(filePath) !== null;
 
 /** Loads `<dir>/timeline.json`; a moved or unplayable source video is reported, not an error. */
 export const loadTimelineJob = (dir: string): TimelineJob => {
@@ -56,7 +72,6 @@ export const loadTimelineJob = (dir: string): TimelineJob => {
   const parsed = parseTimelineJson(raw);
   if (!parsed.ok) throw new Error(`${TIMELINE_JSON_FILE} 형식이 올바르지 않습니다:\n${parsed.errors.join('\n')}`);
 
-  const videoPath = parsed.model.source.videoPath;
-  const usable = isUsableVideoPath(videoPath);
-  return { model: parsed.model, videoPath: usable ? path.resolve(videoPath) : null, videoMissing: !usable };
+  const videoPath = resolveUsableVideoPath(parsed.model.source.videoPath);
+  return { model: parsed.model, videoPath, videoMissing: videoPath === null };
 };
