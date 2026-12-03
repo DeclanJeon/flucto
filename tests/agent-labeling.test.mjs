@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { deadPid } from './dead-pid.mjs';
 import { buildMotionProfileArgs, containsDiskFrameOutput } from '../dist-electron/main/analysis/avCommands.js';
 import { framesBudgetFor, selectMotionFrameTimes, uniformFrameTimes } from '../dist-electron/main/analysis/framePlan.js';
 import { readMotionProfile } from '../dist-electron/main/analysis/ffmpegSignals.js';
@@ -563,12 +564,13 @@ test('ensureDirReadyForPrepare accepts an empty dir, the labels/ a run creates a
 test('ensureDirReadyForPrepare names --force for an interrupted prepare and clears its dead frames.tmp dir', async () => {
   const { ensureDirReadyForPrepare } = await import('../dist-electron/main/services/agentLabeling.js');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-prepare-interrupted-'));
+  const stalePid = deadPid();
   try {
     // A prepare killed after the frames/ swap but before prepare-state.json was written.
     fs.mkdirSync(path.join(dir, 'frames'));
     fs.writeFileSync(path.join(dir, 'frames', 'S001.jpg'), 'sheet', 'utf8');
     fs.mkdirSync(path.join(dir, `frames.tmp-${process.pid}`));
-    fs.mkdirSync(path.join(dir, 'frames.tmp-999999'));
+    fs.mkdirSync(path.join(dir, `frames.tmp-${stalePid}`));
     fs.writeFileSync(path.join(dir, 'labeling-request.json'), '{"version":1,"batches":[]}', 'utf8');
     fs.mkdirSync(path.join(dir, 'labels'));
     fs.writeFileSync(path.join(dir, 'labels', 'B001.json'), '{"batchId":"B001"}', 'utf8');
@@ -577,7 +579,7 @@ test('ensureDirReadyForPrepare names --force for an interrupted prepare and clea
       () => ensureDirReadyForPrepare(dir, { sourceUrl: null, force: false }),
       (error) => /--force/.test(error.message) && /frames/.test(error.message),
     );
-    assert.ok(!fs.existsSync(path.join(dir, 'frames.tmp-999999')), 'a frames.tmp dir of a dead pid is removed');
+    assert.ok(!fs.existsSync(path.join(dir, `frames.tmp-${stalePid}`)), 'a frames.tmp dir of a dead pid is removed');
     assert.ok(fs.existsSync(path.join(dir, `frames.tmp-${process.pid}`)), 'a live pid still owns its frames.tmp dir');
 
     ensureDirReadyForPrepare(dir, { sourceUrl: null, force: true });
@@ -628,11 +630,12 @@ test('ensureDirReadyForPrepare never treats a foreign frames/ as prepare-owned, 
 test('ensureDirReadyForPrepare recognises prepare-shaped frames/ and frames.tmp-<pid>/ and ignores look-alikes', async () => {
   const { ensureDirReadyForPrepare } = await import('../dist-electron/main/services/agentLabeling.js');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-prepare-owned-frames-'));
+  const stalePid = deadPid();
   try {
     fs.mkdirSync(path.join(dir, 'frames'));
     fs.writeFileSync(path.join(dir, 'frames', 'S001.jpg'), 'sheet', 'utf8');
-    fs.mkdirSync(path.join(dir, 'frames.tmp-999999'));
-    fs.writeFileSync(path.join(dir, 'frames.tmp-999999', 'S002.jpg'), 'sheet', 'utf8');
+    fs.mkdirSync(path.join(dir, `frames.tmp-${stalePid}`));
+    fs.writeFileSync(path.join(dir, `frames.tmp-${stalePid}`, 'S002.jpg'), 'sheet', 'utf8');
     assert.throws(
       () => ensureDirReadyForPrepare(dir, { sourceUrl: null, force: false }),
       (error) => /pass --force/.test(error.message),
@@ -680,15 +683,34 @@ test('ensureDirReadyForPrepare owns labeling-request.json only when it has prepa
   }
 });
 
+test('ensureDirReadyForPrepare treats a regular file named labels as foreign, even with --force', async () => {
+  const { ensureDirReadyForPrepare } = await import('../dist-electron/main/services/agentLabeling.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-prepare-labels-file-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'labels'), 'user notes', 'utf8');
+    for (const force of [false, true]) {
+      assert.throws(
+        () => ensureDirReadyForPrepare(dir, { sourceUrl: null, force }),
+        (error) => /labels/.test(error.message) && !/pass --force/.test(error.message),
+        `force=${force}`,
+      );
+    }
+    assert.equal(fs.readFileSync(path.join(dir, 'labels'), 'utf8'), 'user notes');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('ensureDirReadyForPrepare leaves a prepared dir alone but still prunes its dead frames.tmp dirs', async () => {
   const { ensureDirReadyForPrepare } = await import('../dist-electron/main/services/agentLabeling.js');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-prepare-prepared-'));
+  const stalePid = deadPid();
   try {
     fs.writeFileSync(path.join(dir, 'prepare-state.json'), '{}', 'utf8');
     fs.writeFileSync(path.join(dir, 'analysis.json'), '{}', 'utf8');
-    fs.mkdirSync(path.join(dir, 'frames.tmp-999999'));
+    fs.mkdirSync(path.join(dir, `frames.tmp-${stalePid}`));
     ensureDirReadyForPrepare(dir, { sourceUrl: null, force: false });
-    assert.ok(!fs.existsSync(path.join(dir, 'frames.tmp-999999')));
+    assert.ok(!fs.existsSync(path.join(dir, `frames.tmp-${stalePid}`)));
     assert.ok(fs.existsSync(path.join(dir, 'analysis.json')));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { deadPid } from './dead-pid.mjs';
 import { renderContactSheet, resolveSheetFont, tileSizeFor } from '../dist-electron/main/analysis/contactSheet.js';
 import { hasVidstab, measureShotCameraMotion, resolveVidstabFfmpeg } from '../dist-electron/main/analysis/cameraMotion.js';
 import { prepareAgentLabeling } from '../dist-electron/main/services/agentLabeling.js';
@@ -375,7 +376,7 @@ test('prepareAgentLabeling recovers a dir an interrupted run left without prepar
     const labelPath = path.join(outputDir, 'labels', 'B001.json');
     fs.writeFileSync(labelPath, 'kept by the agent', 'utf8');
     fs.rmSync(path.join(outputDir, 'prepare-state.json'));
-    fs.mkdirSync(path.join(outputDir, 'frames.tmp-999999'), { recursive: true });
+    fs.mkdirSync(path.join(outputDir, `frames.tmp-${deadPid()}`), { recursive: true });
 
     await assert.rejects(
       () => prepareAgentLabeling(prepareInput(videoPath, outputDir), { ffmpegPath }),

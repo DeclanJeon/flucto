@@ -53,8 +53,8 @@ import {
   labelingStatus,
   mergeAgentLabels,
   prepareAgentLabeling,
+  reusablePreparedDownload,
 } from '../main/services/agentLabeling.js';
-import { reusablePreparedDownload } from '../main/services/agentLabelFiles.js';
 import { resolveVisionProviderConfig } from '../main/services/visionProvider.js';
 import type { AnalysisProgress, AnalysisRequest } from '../shared/analysisTypes.js';
 import type { TranscriptMarkdownResponse, TranscriptRequest } from '../shared/types.js';

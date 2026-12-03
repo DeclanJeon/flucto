@@ -204,7 +204,7 @@ const looksLikeInterruptedPrepareOutput = (dir: string, name: string): boolean =
 
 /**
  * Entries a prepare run may find in its own `-o` dir. A first run only owns what it creates
- * itself (the empty labels/) and the source/ the CLI downloaded into; a `--force` run also
+ * itself (the empty labels/ directory) and the source/ the CLI downloaded into; a `--force` run also
  * owns everything an interrupted run leaves behind, and replaces it. A `frames/` or request
  * file that does not look like prepare's output is foreign and blocks even with `--force`.
  * labels/ is never deleted.
@@ -212,9 +212,10 @@ const looksLikeInterruptedPrepareOutput = (dir: string, name: string): boolean =
 const isPrepareOwnedEntry = (dir: string, name: string, sourceUrl: string | null, force: boolean): boolean => {
   if (name === SOURCE_DIR) return sourceUrl !== null;
   if (name === LABELS_DIR) {
-    if (force) return true;
+    // A regular file named labels is the user's, not prepare's folder.
     try {
-      return fs.readdirSync(path.join(dir, LABELS_DIR)).length === 0;
+      if (!fs.lstatSync(path.join(dir, LABELS_DIR)).isDirectory()) return false;
+      return force || fs.readdirSync(path.join(dir, LABELS_DIR)).length === 0;
     } catch {
       return false;
     }
