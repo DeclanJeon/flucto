@@ -53,15 +53,18 @@ import {
 import { selectMotionFrameTimes, uniformFrameTimes } from '../analysis/framePlan.js';
 import type { CaptionNetworkOptions } from '../net/captionNetwork.js';
 import { extractTranscript, parseCaptionFile } from '../transcript/captionExtractor.js';
+import { PREPARE_STATE_FILE } from './agentLabelFiles.js';
 import { AGENT_LABELING_INSTRUCTIONS } from './agentLabelingInstructions.js';
 import { assignAgentScenes, writeStructuredAnalysisReport } from './analysisReport.js';
 import { matchTechniques, segmentFromProbeAndRows, shotIdFor } from './cinematicAnalysis.js';
 import { loadCraftTaxonomy } from './craftTaxonomy.js';
 import { writeTimelineExports, type TimelineExportData, type TimelineShot } from './timelineExports.js';
 
-export const PREPARE_STATE_FILE = 'prepare-state.json';
+export { PREPARE_STATE_FILE };
 export const LABELING_REQUEST_FILE = 'labeling-request.json';
 export const FRAMES_DIR = 'frames';
+/** Each prepare renders into `frames.tmp-<pid>` before swapping it into `frames/`. */
+const FRAMES_TMP_PREFIX = `${FRAMES_DIR}.tmp-`;
 export const LABELS_DIR = 'labels';
 /** Where `analyze prepare <url> -o <dir>` downloads the source before prepare runs. */
 const SOURCE_DIR = 'source';
@@ -236,23 +239,51 @@ const chunkTimes = (times: number[], perSheet: number): number[][] => {
 const sheetPathFor = (framesDir: string, shotId: string, sheetIndex: number): string =>
   path.join(framesDir, sheetIndex === 0 ? `${shotId}.jpg` : `${shotId}-${sheetIndex + 1}.jpg`);
 
-/** The only entries a first prepare may find in its own `-o` dir: the empty labels/ it creates and the source/ the CLI downloaded into. */
-const isPrepareOwnedEntry = (dir: string, name: string, sourceUrl: string | null): boolean => {
+/**
+ * Entries a prepare run may find in its own `-o` dir. A first run only owns what it creates
+ * itself (the empty labels/) and the source/ the CLI downloaded into; a `--force` run also
+ * owns everything an interrupted run leaves behind, and replaces it. labels/ is never deleted.
+ */
+const isPrepareOwnedEntry = (dir: string, name: string, sourceUrl: string | null, force: boolean): boolean => {
+  if (name === SOURCE_DIR) return sourceUrl !== null;
   if (name === LABELS_DIR) {
+    if (force) return true;
     try {
       return fs.readdirSync(path.join(dir, LABELS_DIR)).length === 0;
     } catch {
       return false;
     }
   }
-  return name === SOURCE_DIR && sourceUrl !== null;
+  if (name === FRAMES_DIR || name.startsWith(FRAMES_TMP_PREFIX) || name === LABELING_REQUEST_FILE) return force;
+  return false;
+};
+
+/** A `frames.tmp-<pid>` of a prepare that is still running belongs to that run; every other one is debris. */
+const isPidAlive = (pid: number): boolean => {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    // EPERM means the process exists but belongs to another user.
+    return (error as NodeJS.ErrnoException).code !== 'ESRCH';
+  }
+};
+
+const removeStaleFrameTmpDirs = (dir: string, entries: string[], force: boolean): void => {
+  for (const name of entries) {
+    if (!name.startsWith(FRAMES_TMP_PREFIX)) continue;
+    if (!force && isPidAlive(Number(name.slice(FRAMES_TMP_PREFIX.length)))) continue;
+    fs.rmSync(path.join(dir, name), { recursive: true, force: true });
+  }
 };
 
 /**
- * Without prepare-state.json the folder is not a flucto job dir: prepare would replace its
- * `frames/` and write analysis files over same-named files. Refuse it instead.
+ * Clears the `frames.tmp-*` an interrupted prepare left behind and refuses a dir that holds
+ * foreign files: without prepare-state.json the folder is not a flucto job dir, so prepare
+ * would replace its `frames/` and write analysis files over same-named files.
  */
-const assertDirIsFreeForPrepare = (dir: string, sourceUrl: string | null): void => {
+export const ensureDirReadyForPrepare = (dir: string, options: { sourceUrl: string | null; force: boolean }): void => {
   let entries: string[];
   try {
     entries = fs.readdirSync(dir);
@@ -260,11 +291,19 @@ const assertDirIsFreeForPrepare = (dir: string, sourceUrl: string | null): void 
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
     throw error;
   }
-  const blocking = entries.filter((name) => !isPrepareOwnedEntry(dir, name, sourceUrl)).sort();
+  removeStaleFrameTmpDirs(dir, entries, options.force);
+  if (entries.includes(PREPARE_STATE_FILE)) return;
+  const remaining = fs.readdirSync(dir);
+  const blocking = remaining.filter((name) => !isPrepareOwnedEntry(dir, name, options.sourceUrl, options.force)).sort();
   if (blocking.length === 0) return;
+  // Only prepare's own leftovers are recoverable; a user's files need a different -o dir.
+  const interrupted = !options.force && blocking.every((name) => isPrepareOwnedEntry(dir, name, options.sourceUrl, true));
   throw new Error(
     `${dir} is not empty (${blocking.slice(0, 5).join(', ')}${blocking.length > 5 ? ', …' : ''}) and has no ${PREPARE_STATE_FILE}: `
-    + `prepare replaces ${FRAMES_DIR}/ and writes its own files here. Choose an empty or new -o directory.`,
+    + `prepare replaces ${FRAMES_DIR}/ and writes its own files here. `
+    + (interrupted
+      ? `An interrupted prepare run leaves exactly these entries: pass --force to replace them (${LABELS_DIR}/ is never deleted), or choose an empty or new -o directory.`
+      : 'Choose an empty or new -o directory.'),
   );
 };
 
@@ -454,7 +493,7 @@ export const prepareAgentLabeling = async (
     subsPath: input.subsPath ?? null,
     subLang: input.subLang ?? null,
   };
-  if (!fs.existsSync(statePath)) assertDirIsFreeForPrepare(dir, input.sourceUrl ?? null);
+  ensureDirReadyForPrepare(dir, { sourceUrl: input.sourceUrl ?? null, force: input.force });
   fs.mkdirSync(labelsDir, { recursive: true });
 
   const progress = (stage: AnalysisProgress['stage'], shotsTotal: number, shotsDone: number, message?: string): void => {

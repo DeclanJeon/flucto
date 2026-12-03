@@ -630,6 +630,20 @@ test('CLI analyze status reports pending, incomplete, invalid batches and ignore
   assert.match(text.stderr, /B001-fixed\.json/, 'notices go to stderr like the other info lines');
 });
 
+test('CLI analyze prepare <url> checks the -o directory before it downloads anything', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const cli = path.resolve('dist-electron/cli/index.js');
+  const dir = makeTempDir();
+  fs.writeFileSync(path.join(dir, 'notes.md'), 'user file', 'utf8');
+  const run = spawnSync(process.execPath, [
+    '--import', './tests/electron-stub-loader.mjs', cli,
+    'analyze', 'prepare', 'https://www.youtube.com/watch?v=neverFetched', '--allow-download', '-o', dir, '--json',
+  ], { encoding: 'utf8' });
+  assert.equal(run.status, 5, run.stderr);
+  assert.match(JSON.parse(run.stdout).error, /notes\.md/);
+  assert.deepEqual(fs.readdirSync(dir), ['notes.md'], 'the guard runs before the download creates source/');
+});
+
 test('CLI analyze merge and status exit 5 naming prepare-state.json when the dir is not prepared', async () => {
   const { spawnSync } = await import('node:child_process');
   const cli = path.resolve('dist-electron/cli/index.js');

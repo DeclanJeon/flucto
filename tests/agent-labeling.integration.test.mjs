@@ -363,6 +363,34 @@ test('prepareAgentLabeling refuses a non-empty dir that was never prepared and l
   }
 });
 
+test('prepareAgentLabeling recovers a dir an interrupted run left without prepare-state.json', {
+  skip: prepareSkip,
+}, async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-prepare-interrupted-'));
+  try {
+    const videoPath = writeColorVideo(path.join(root, 'v.mp4'), ['black', 'white', 'red']);
+    const outputDir = path.join(root, 'job');
+    await prepareAgentLabeling(prepareInput(videoPath, outputDir), { ffmpegPath });
+    // Interrupted after the frames/ swap but before prepare-state.json was written, with a dead run's tmp dir left over.
+    const labelPath = path.join(outputDir, 'labels', 'B001.json');
+    fs.writeFileSync(labelPath, 'kept by the agent', 'utf8');
+    fs.rmSync(path.join(outputDir, 'prepare-state.json'));
+    fs.mkdirSync(path.join(outputDir, 'frames.tmp-999999'), { recursive: true });
+
+    await assert.rejects(
+      () => prepareAgentLabeling(prepareInput(videoPath, outputDir), { ffmpegPath }),
+      (error) => /--force/.test(error.message),
+    );
+    const forced = await prepareAgentLabeling(prepareInput(videoPath, outputDir, { force: true }), { ffmpegPath });
+    assert.equal(forced.shotCount, 3);
+    assert.equal(fs.readFileSync(labelPath, 'utf8'), 'kept by the agent', 'prepare never deletes labels/');
+    assert.deepEqual(fs.readdirSync(outputDir).filter((name) => name.startsWith('frames.tmp-')), []);
+    assert.ok(fs.existsSync(path.join(outputDir, 'prepare-state.json')));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('prepareAgentLabeling warns about stale label files when it regenerates, and merge repeats the warning', {
   skip: prepareSkip,
 }, async () => {

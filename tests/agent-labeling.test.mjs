@@ -524,6 +524,88 @@ test('clampFrameTimes never places a frame before the shot start, even for a sho
   assert.deepEqual(clampFrameTimes([0.5], 1, 1.01, 10, 10), [1]);
 });
 
+test('ensureDirReadyForPrepare accepts an empty dir, the labels/ a run creates and the downloaded source/', async () => {
+  const { ensureDirReadyForPrepare } = await import('../dist-electron/main/services/agentLabeling.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-prepare-guard-unit-'));
+  try {
+    ensureDirReadyForPrepare(path.join(dir, 'missing'), { sourceUrl: null, force: false });
+    ensureDirReadyForPrepare(dir, { sourceUrl: null, force: false });
+    fs.mkdirSync(path.join(dir, 'labels'));
+    ensureDirReadyForPrepare(dir, { sourceUrl: null, force: false });
+    fs.mkdirSync(path.join(dir, 'source'));
+    fs.writeFileSync(path.join(dir, 'source', 'video.mp4'), 'downloaded', 'utf8');
+    ensureDirReadyForPrepare(dir, { sourceUrl: 'https://example.test/v', force: false });
+    assert.throws(
+      () => ensureDirReadyForPrepare(dir, { sourceUrl: null, force: false }),
+      /source/,
+      'source/ belongs to a prepare run only when this run downloads into it',
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('ensureDirReadyForPrepare names --force for an interrupted prepare and clears its dead frames.tmp dir', async () => {
+  const { ensureDirReadyForPrepare } = await import('../dist-electron/main/services/agentLabeling.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-prepare-interrupted-'));
+  try {
+    // A prepare killed after the frames/ swap but before prepare-state.json was written.
+    fs.mkdirSync(path.join(dir, 'frames'));
+    fs.writeFileSync(path.join(dir, 'frames', 'S001.jpg'), 'sheet', 'utf8');
+    fs.mkdirSync(path.join(dir, `frames.tmp-${process.pid}`));
+    fs.mkdirSync(path.join(dir, 'frames.tmp-999999'));
+    fs.writeFileSync(path.join(dir, 'labeling-request.json'), '{}', 'utf8');
+    fs.mkdirSync(path.join(dir, 'labels'));
+    fs.writeFileSync(path.join(dir, 'labels', 'B001.json'), '{"batchId":"B001"}', 'utf8');
+
+    assert.throws(
+      () => ensureDirReadyForPrepare(dir, { sourceUrl: null, force: false }),
+      (error) => /--force/.test(error.message) && /frames/.test(error.message),
+    );
+    assert.ok(!fs.existsSync(path.join(dir, 'frames.tmp-999999')), 'a frames.tmp dir of a dead pid is removed');
+    assert.ok(fs.existsSync(path.join(dir, `frames.tmp-${process.pid}`)), 'a live pid still owns its frames.tmp dir');
+
+    ensureDirReadyForPrepare(dir, { sourceUrl: null, force: true });
+    assert.ok(!fs.existsSync(path.join(dir, `frames.tmp-${process.pid}`)), 'force clears every frames.tmp dir');
+    assert.equal(fs.readFileSync(path.join(dir, 'labels', 'B001.json'), 'utf8'), '{"batchId":"B001"}', 'labels/ is never deleted');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('ensureDirReadyForPrepare keeps refusing a foreign dir and points at an empty -o directory', async () => {
+  const { ensureDirReadyForPrepare } = await import('../dist-electron/main/services/agentLabeling.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-prepare-foreign-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'notes.md'), 'user file', 'utf8');
+    for (const force of [false, true]) {
+      assert.throws(
+        () => ensureDirReadyForPrepare(dir, { sourceUrl: null, force }),
+        (error) => /notes\.md/.test(error.message) && /-o/.test(error.message) && !/pass --force/.test(error.message),
+        `force=${force}`,
+      );
+    }
+    assert.deepEqual(fs.readdirSync(dir), ['notes.md']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('ensureDirReadyForPrepare leaves a prepared dir alone but still prunes its dead frames.tmp dirs', async () => {
+  const { ensureDirReadyForPrepare } = await import('../dist-electron/main/services/agentLabeling.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-prepare-prepared-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'prepare-state.json'), '{}', 'utf8');
+    fs.writeFileSync(path.join(dir, 'analysis.json'), '{}', 'utf8');
+    fs.mkdirSync(path.join(dir, 'frames.tmp-999999'));
+    ensureDirReadyForPrepare(dir, { sourceUrl: null, force: false });
+    assert.ok(!fs.existsSync(path.join(dir, 'frames.tmp-999999')));
+    assert.ok(fs.existsSync(path.join(dir, 'analysis.json')));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('batchShotIds cuts consecutive shot ids into B001, B002, …', async () => {
   const { batchShotIds } = await import('../dist-electron/main/services/agentLabeling.js');
   const shotIds = Array.from({ length: 5 }, (_, index) => `S${String(index + 1).padStart(3, '0')}`);

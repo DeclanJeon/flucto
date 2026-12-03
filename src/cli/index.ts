@@ -49,10 +49,12 @@ import {
 } from '../main/services/cinematicAnalysis.js';
 import {
   PREPARE_STATE_FILE,
+  ensureDirReadyForPrepare,
   labelingStatus,
   mergeAgentLabels,
   prepareAgentLabeling,
 } from '../main/services/agentLabeling.js';
+import { reusablePreparedDownload } from '../main/services/agentLabelFiles.js';
 import { resolveVisionProviderConfig } from '../main/services/visionProvider.js';
 import type { AnalysisProgress, AnalysisRequest } from '../shared/analysisTypes.js';
 import type { TranscriptMarkdownResponse, TranscriptRequest } from '../shared/types.js';
@@ -848,17 +850,6 @@ interface AnalyzeSource {
   jobDir: string | null;
 }
 
-/** URL of a previous `analyze prepare` run in `jobDir` whose downloaded video is still on disk. */
-const reusablePreparedDownload = (jobDir: string, sourceUrl: string): string | null => {
-  try {
-    const state = JSON.parse(fs.readFileSync(path.join(jobDir, PREPARE_STATE_FILE), 'utf8')) as { sourceUrl?: unknown; videoPath?: unknown };
-    if (state.sourceUrl === sourceUrl && typeof state.videoPath === 'string' && fs.existsSync(state.videoPath)) return state.videoPath;
-  } catch {
-    // No usable earlier state: download again.
-  }
-  return null;
-};
-
 /**
  * Validates the analyze input, checks the binaries it needs and downloads URL inputs.
  * `fixedJobDir` is used instead of a fresh job dir for URL downloads (`analyze prepare -o <dir>`);
@@ -1014,6 +1005,13 @@ const runAnalyzePrepare = async (options: CliOptions): Promise<number> => {
   try {
     const target = options.positional[1].trim();
     const explicitDir = options.outputDirExplicit && options.outputDir ? path.resolve(options.outputDir) : undefined;
+    // A URL would download into <dir>/source/ first; the job dir has to be usable before that.
+    if (explicitDir) {
+      ensureDirReadyForPrepare(explicitDir, {
+        sourceUrl: /^https:\/\//i.test(target) ? target : null,
+        force: options.force,
+      });
+    }
     const source = await resolveAnalyzeSource(options, { target, ...(explicitDir ? { fixedJobDir: explicitDir } : {}) });
     const outputDir = source.jobDir
       ?? explicitDir
