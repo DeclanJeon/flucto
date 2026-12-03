@@ -569,7 +569,7 @@ test('ensureDirReadyForPrepare names --force for an interrupted prepare and clea
     fs.writeFileSync(path.join(dir, 'frames', 'S001.jpg'), 'sheet', 'utf8');
     fs.mkdirSync(path.join(dir, `frames.tmp-${process.pid}`));
     fs.mkdirSync(path.join(dir, 'frames.tmp-999999'));
-    fs.writeFileSync(path.join(dir, 'labeling-request.json'), '{}', 'utf8');
+    fs.writeFileSync(path.join(dir, 'labeling-request.json'), '{"version":1,"batches":[]}', 'utf8');
     fs.mkdirSync(path.join(dir, 'labels'));
     fs.writeFileSync(path.join(dir, 'labels', 'B001.json'), '{"batchId":"B001"}', 'utf8');
 
@@ -601,6 +601,80 @@ test('ensureDirReadyForPrepare keeps refusing a foreign dir and points at an emp
       );
     }
     assert.deepEqual(fs.readdirSync(dir), ['notes.md']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('ensureDirReadyForPrepare never treats a foreign frames/ as prepare-owned, even with force', async () => {
+  const { ensureDirReadyForPrepare } = await import('../dist-electron/main/services/agentLabeling.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-prepare-foreign-frames-'));
+  try {
+    fs.mkdirSync(path.join(dir, 'frames'));
+    fs.writeFileSync(path.join(dir, 'frames', 'render_0001.png'), 'user image', 'utf8');
+    for (const force of [false, true]) {
+      assert.throws(
+        () => ensureDirReadyForPrepare(dir, { sourceUrl: null, force }),
+        (error) => /frames/.test(error.message) && /-o/.test(error.message) && !/pass --force/.test(error.message),
+        `force=${force}`,
+      );
+    }
+    assert.equal(fs.readFileSync(path.join(dir, 'frames', 'render_0001.png'), 'utf8'), 'user image');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('ensureDirReadyForPrepare recognises prepare-shaped frames/ and frames.tmp-<pid>/ and ignores look-alikes', async () => {
+  const { ensureDirReadyForPrepare } = await import('../dist-electron/main/services/agentLabeling.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-prepare-owned-frames-'));
+  try {
+    fs.mkdirSync(path.join(dir, 'frames'));
+    fs.writeFileSync(path.join(dir, 'frames', 'S001.jpg'), 'sheet', 'utf8');
+    fs.mkdirSync(path.join(dir, 'frames.tmp-999999'));
+    fs.writeFileSync(path.join(dir, 'frames.tmp-999999', 'S002.jpg'), 'sheet', 'utf8');
+    assert.throws(
+      () => ensureDirReadyForPrepare(dir, { sourceUrl: null, force: false }),
+      (error) => /pass --force/.test(error.message),
+    );
+    ensureDirReadyForPrepare(dir, { sourceUrl: null, force: true });
+    fs.rmSync(path.join(dir, 'frames'), { recursive: true });
+
+    fs.mkdirSync(path.join(dir, 'frames.tmp-abc'));
+    fs.writeFileSync(path.join(dir, 'frames.tmp-abc', 'keep.txt'), 'user file', 'utf8');
+    fs.mkdirSync(path.join(dir, 'frames.tmp-999998'));
+    fs.writeFileSync(path.join(dir, 'frames.tmp-999998', 'keep.txt'), 'user file', 'utf8');
+    for (const force of [false, true]) {
+      assert.throws(
+        () => ensureDirReadyForPrepare(dir, { sourceUrl: null, force }),
+        (error) => /frames\.tmp-abc/.test(error.message) && !/pass --force/.test(error.message),
+        `force=${force}`,
+      );
+    }
+    assert.equal(fs.readFileSync(path.join(dir, 'frames.tmp-abc', 'keep.txt'), 'utf8'), 'user file');
+    assert.equal(fs.readFileSync(path.join(dir, 'frames.tmp-999998', 'keep.txt'), 'utf8'), 'user file');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('ensureDirReadyForPrepare owns labeling-request.json only when it has prepare\'s shape', async () => {
+  const { ensureDirReadyForPrepare } = await import('../dist-electron/main/services/agentLabeling.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-prepare-foreign-request-'));
+  try {
+    for (const content of ['{}', 'not json', '{"version":2,"batches":[]}', '{"version":1}']) {
+      fs.writeFileSync(path.join(dir, 'labeling-request.json'), content, 'utf8');
+      for (const force of [false, true]) {
+        assert.throws(
+          () => ensureDirReadyForPrepare(dir, { sourceUrl: null, force }),
+          (error) => /labeling-request\.json/.test(error.message) && !/pass --force/.test(error.message),
+          `${content} force=${force}`,
+        );
+      }
+      assert.equal(fs.readFileSync(path.join(dir, 'labeling-request.json'), 'utf8'), content);
+    }
+    fs.writeFileSync(path.join(dir, 'labeling-request.json'), '{"version":1,"batches":[]}', 'utf8');
+    ensureDirReadyForPrepare(dir, { sourceUrl: null, force: true });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

@@ -239,10 +239,43 @@ const chunkTimes = (times: number[], perSheet: number): number[][] => {
 const sheetPathFor = (framesDir: string, shotId: string, sheetIndex: number): string =>
   path.join(framesDir, sheetIndex === 0 ? `${shotId}.jpg` : `${shotId}-${sheetIndex + 1}.jpg`);
 
+const SHEET_FILE_PATTERN = /^S\d{3,}(-\d+)?\.jpg$/;
+const FRAMES_TMP_DIR_PATTERN = /^frames\.tmp-\d+$/;
+
+/** Prepare's own sheet folder holds nothing but `S###[-n].jpg`; anything else is the user's. */
+const isSheetFolder = (folderPath: string): boolean => {
+  try {
+    const folderEntries = fs.readdirSync(folderPath, { withFileTypes: true });
+    return folderEntries.every((entry) => entry.isFile() && SHEET_FILE_PATTERN.test(entry.name));
+  } catch {
+    return false;
+  }
+};
+
+const isPrepareRequestFile = (filePath: string): boolean => {
+  try {
+    const parsed: unknown = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    if (typeof parsed !== 'object' || parsed === null) return false;
+    const candidate = parsed as { version?: unknown; batches?: unknown };
+    return candidate.version === 1 && Array.isArray(candidate.batches);
+  } catch {
+    return false;
+  }
+};
+
+/** `frames/`, `frames.tmp-<digits>/` and labeling-request.json count as prepare's only when they look like its output. */
+const looksLikeInterruptedPrepareOutput = (dir: string, name: string): boolean => {
+  if (name === FRAMES_DIR || FRAMES_TMP_DIR_PATTERN.test(name)) return isSheetFolder(path.join(dir, name));
+  if (name === LABELING_REQUEST_FILE) return isPrepareRequestFile(path.join(dir, name));
+  return false;
+};
+
 /**
  * Entries a prepare run may find in its own `-o` dir. A first run only owns what it creates
  * itself (the empty labels/) and the source/ the CLI downloaded into; a `--force` run also
- * owns everything an interrupted run leaves behind, and replaces it. labels/ is never deleted.
+ * owns everything an interrupted run leaves behind, and replaces it. A `frames/` or request
+ * file that does not look like prepare's output is foreign and blocks even with `--force`.
+ * labels/ is never deleted.
  */
 const isPrepareOwnedEntry = (dir: string, name: string, sourceUrl: string | null, force: boolean): boolean => {
   if (name === SOURCE_DIR) return sourceUrl !== null;
@@ -254,8 +287,7 @@ const isPrepareOwnedEntry = (dir: string, name: string, sourceUrl: string | null
       return false;
     }
   }
-  if (name === FRAMES_DIR || name.startsWith(FRAMES_TMP_PREFIX) || name === LABELING_REQUEST_FILE) return force;
-  return false;
+  return force && looksLikeInterruptedPrepareOutput(dir, name);
 };
 
 /** A `frames.tmp-<pid>` of a prepare that is still running belongs to that run; every other one is debris. */
@@ -272,7 +304,7 @@ const isPidAlive = (pid: number): boolean => {
 
 const removeStaleFrameTmpDirs = (dir: string, entries: string[], force: boolean): void => {
   for (const name of entries) {
-    if (!name.startsWith(FRAMES_TMP_PREFIX)) continue;
+    if (!FRAMES_TMP_DIR_PATTERN.test(name) || !isSheetFolder(path.join(dir, name))) continue;
     if (!force && isPidAlive(Number(name.slice(FRAMES_TMP_PREFIX.length)))) continue;
     fs.rmSync(path.join(dir, name), { recursive: true, force: true });
   }
