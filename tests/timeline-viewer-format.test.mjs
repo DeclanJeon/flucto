@@ -8,6 +8,7 @@ import {
   MISSING_VALUE,
   barAriaLabel,
   barLeftCss,
+  beatMarkerShiftCss,
   focusTrapTarget,
   beatAriaLabel,
   cameraMeasureText,
@@ -178,6 +179,15 @@ test('focusTrapTarget wraps Tab inside the dialog and leaves the middle alone', 
   assert.equal(focusTrapTarget(list, middle, dialog, true), null);
   assert.equal(focusTrapTarget(list, first, dialog, false), null);
   assert.equal(focusTrapTarget([], first, dialog, false), dialog);
+});
+
+test('beatMarkerShiftCss pulls a marker on the first or last frame fully inside the clipped track', () => {
+  assert.equal(beatMarkerShiftCss(0), 'translateX(0)');
+  assert.equal(beatMarkerShiftCss(100), 'translateX(-100%)');
+  assert.equal(beatMarkerShiftCss(0.6), 'translateX(-50%)');
+  assert.equal(beatMarkerShiftCss(99.4), 'translateX(-50%)');
+  assert.equal(beatMarkerShiftCss(50), 'translateX(-50%)');
+  assert.equal(beatMarkerShiftCss(Number.NaN), 'translateX(-50%)');
 });
 
 test('barLeftCss keeps a minimum-width item inside the track, even a zero-length cut at the very end', () => {

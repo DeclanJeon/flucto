@@ -163,3 +163,14 @@ export const BAR_MIN_WIDTH_PX = 3;
 
 /** Left edge of a bar, pulled back so a minimum-width item at the very end stays inside the clipped track. */
 export const barLeftCss = (leftPct: number): string => `min(${leftPct}%, calc(100% - ${BAR_MIN_WIDTH_PX}px))`;
+
+/**
+ * Horizontal shift for a beat marker, which sits at its exact time and is normally centred on it.
+ * The track clips overflow, so a marker on the first or last frame is pulled inside by its own width
+ * instead of being drawn half outside; every other marker stays centred.
+ */
+export const beatMarkerShiftCss = (leftPct: number): string => {
+  if (Number.isFinite(leftPct) && leftPct <= 0) return 'translateX(0)';
+  if (Number.isFinite(leftPct) && leftPct >= 100) return 'translateX(-100%)';
+  return 'translateX(-50%)';
+};

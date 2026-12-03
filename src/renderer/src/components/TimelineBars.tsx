@@ -1,7 +1,7 @@
 import { Fragment, useMemo } from 'react';
 import { barSegments, beatMarkers, layoutBeatLabels } from '../../../shared/timelineModel';
 import type { TimelineModel } from '../../../shared/timelineModel';
-import { BEAT_ROLE_MARKS, barAriaLabel, barLeftCss, beatAriaLabel, formatTimecode, sceneBarAriaLabel, sceneBarTitle } from '../../../shared/timelineViewerFormat';
+import { BEAT_ROLE_MARKS, barAriaLabel, barLeftCss, beatAriaLabel, beatMarkerShiftCss, formatTimecode, sceneBarAriaLabel, sceneBarTitle } from '../../../shared/timelineViewerFormat';
 import type { BeatShape } from '../../../shared/timelineViewerFormat';
 
 interface TimelineBarsProps {
@@ -109,8 +109,8 @@ export function TimelineBars({ model, currentTime, activeShotId, onSeek }: Timel
                     onClick={() => onSeek(beat.t)}
                     title={`${mark.short} · ${formatTimecode(beat.t)} · ${beat.event}`}
                     aria-label={beatAriaLabel(beat)}
-                    style={{ left: `${beat.leftPct}%` }}
-                    className={`absolute top-0 flex h-full -translate-x-1/2 flex-col items-center justify-start rounded px-1 pt-1.5 hover:bg-white/10 ${FOCUS_RING}`}
+                    style={{ left: `${beat.leftPct}%`, transform: beatMarkerShiftCss(beat.leftPct) }}
+                    className={`absolute top-0 flex h-full flex-col items-center justify-start rounded px-1 pt-1.5 hover:bg-white/10 ${FOCUS_RING}`}
                   >
                     <span className={SHAPE_CLASS[mark.shape]} aria-hidden="true" />
                   </button>
