@@ -88,9 +88,11 @@ Once `flucto analyze merge` has written `timeline.json`, open the timeline butto
 ![타임라인 뷰어로 연 작업 폴더](assets/timeline-viewer/loaded-900.png)
 
 - Three rows: scenes (a scene that merge synthesized is marked `자동 묶음`), cuts (the cut at the playhead is highlighted) and beat markers (a shape plus a short role word, so colour is never the only cue). Clicking a bar or a marker seeks there, `←`/`→` move to the previous/next cut, and `Space` plays or pauses while the panel body has focus, leaving the native video controls their own keys.
-- The detail panel follows the playhead. Label fields carry the badge `에이전트 추정값 (INFERRED)`, measured camera motion `측정값 (OBSERVED)` and caption dialogue `자막 (SOURCE_CONFIRMED)`. Fields the agent left empty show `—`, and a cut with no label at all is marked `라벨 없음`.
-- If the source video was moved or deleted, the viewer shows `원본 영상을 찾을 수 없습니다` with an `영상 다시 선택` button and the timeline still works (clicks then move the playhead only). A replacement whose length differs from the analysed length by more than one second is warned about, not rejected.
-- Problems such as a folder without `timeline.json` are shown in an alert box inside the panel.
+- The detail panel follows the playhead. Every agent-written section — labels, 인물, 비트 and 확인 못한 항목 — carries the badge `에이전트 추정값 (INFERRED)`, measured camera motion carries `측정값 (OBSERVED)` and caption dialogue `자막 (SOURCE_CONFIRMED)`. A scene's location and summary are agent guesses too, so they carry a `추정` tag in the header and in the scene bar's tooltip. Fields the agent left empty show `—`, and a cut with no label at all is marked `라벨 없음`.
+- The label grid also lists the DES-12 fields `컷 역할`(`beatRole`), `위협 노출`(`threatInFrame`), `정면 정렬 구도`(`lineup`), `구역`(`zone`), `화면 방향`(`screenDirection`) and `모델 보고 신뢰도`(`confidence`). The confidence number is the model's own report and nothing calibrated it, which the row says in full.
+- If the source video was moved or deleted, the viewer shows `원본 영상을 찾을 수 없습니다` with an `영상 다시 선택` button and the timeline still works (clicks then move the playhead only). If the file is there but the player cannot decode it, the message is `영상을 재생할 수 없습니다(코덱/형식)` instead, so re-picking the same file is not the suggested fix. A replacement whose length differs from the analysed length by more than one second is warned about, not rejected.
+- Problems such as a folder without `timeline.json` are shown in an alert box inside the panel. A `timeline.json` that is malformed in a way the viewer cannot draw is caught the same way (`화면을 그리는 중 오류가 발생했습니다`) instead of blanking the app.
+- The viewer only opens the folder you picked with `작업 폴더 열기`; any other path is refused with `먼저 작업 폴더를 선택하세요`.
 
 The screenshots in `docs/assets/timeline-viewer/` were taken against fixture data with a generated test-pattern video.
 
