@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.27.1](https://github.com/DeclanJeon/flucto/compare/v1.27.0...v1.27.1) (2026-12-03)
+
+### Bug Fixes
+
+* **analysis:** labels 파일 오인 방지와 pid 테스트 안정화 ([9732ea9](https://github.com/DeclanJeon/flucto/commit/9732ea97926ddcf003f3a74ffbcedf171f95e736))
+* **analysis:** 라벨 파일 판정 통일과 detail 시트 상한 ([8b88db4](https://github.com/DeclanJeon/flucto/commit/8b88db42519dd0c8e787c34260cb11c003b27198))
+* **analysis:** 에이전트 모드 리포트 CSV 수식 방지 ([a1ca9c7](https://github.com/DeclanJeon/flucto/commit/a1ca9c76414c9e9a24081fb5f2cec44d8193a016))
+* **analysis:** 외부 frames 폴더를 prepare 소유로 오인하지 않도록 보호 ([31fd7a7](https://github.com/DeclanJeon/flucto/commit/31fd7a7256d250cf8f8b42d3996c4a48914a94c6))
+* **analysis:** 중단된 prepare 복구와 URL 다운로드 전 폴더 검사 ([95ab5c3](https://github.com/DeclanJeon/flucto/commit/95ab5c37117ca4acd4ba5eb22f0289c6ce000fda))
+
 ## [1.27.0](https://github.com/DeclanJeon/flucto/compare/v1.26.0...v1.27.0) (2026-12-03)
 
 ### Features
