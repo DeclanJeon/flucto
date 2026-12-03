@@ -562,6 +562,18 @@ test('CLI analyze prepare/merge/status parse subcommands, flags and usage errors
   assert.equal(status.keepFrames, false);
   assert.deepEqual(status.exports, []);
 
+  const withoutOutputDir = parseCliArgs(['analyze', 'prepare', './ref.mp4']);
+  assert.equal(withoutOutputDir.outputDirExplicit, false);
+  process.env.FLUCTO_OUTPUT_DIR = '/tmp/env-output';
+  try {
+    const fromEnv = parseCliArgs(['analyze', 'prepare', './ref.mp4']);
+    assert.equal(fromEnv.outputDir, '/tmp/env-output');
+    assert.equal(fromEnv.outputDirExplicit, false, 'FLUCTO_OUTPUT_DIR is a base dir, not an explicit job dir');
+    assert.equal(parseCliArgs(['analyze', 'prepare', './ref.mp4', '--out', '/tmp/job']).outputDirExplicit, true);
+  } finally {
+    delete process.env.FLUCTO_OUTPUT_DIR;
+  }
+
   assert.throws(() => parseCliArgs(['analyze', 'prepare']), CliUsageError);
   assert.throws(() => parseCliArgs(['analyze', 'merge']), CliUsageError);
   assert.throws(() => parseCliArgs(['analyze', 'prepare', 'https://www.youtube.com/watch?v=abc']), /--allow-download/);

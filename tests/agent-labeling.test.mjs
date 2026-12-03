@@ -1131,6 +1131,27 @@ test('mergeAgentLabels fails with a message naming prepare-state.json when the d
   }
 });
 
+test('reusablePreparedDownload reuses the recorded file only for the same url', async () => {
+  const { reusablePreparedDownload } = await import('../dist-electron/main/services/agentLabelFiles.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-prepared-download-'));
+  try {
+    const url = 'https://example.test/watch?v=abc';
+    const videoPath = path.join(dir, 'source', 'video.mp4');
+    fs.mkdirSync(path.dirname(videoPath), { recursive: true });
+    fs.writeFileSync(videoPath, 'downloaded', 'utf8');
+    const writeState = (state) => fs.writeFileSync(path.join(dir, 'prepare-state.json'), JSON.stringify(state), 'utf8');
+
+    assert.equal(reusablePreparedDownload(dir, url), null, 'no prepare-state.json yet');
+    writeState({ sourceUrl: url, videoPath });
+    assert.equal(reusablePreparedDownload(dir, url), videoPath);
+    assert.equal(reusablePreparedDownload(dir, 'https://example.test/watch?v=other'), null);
+    fs.rmSync(videoPath);
+    assert.equal(reusablePreparedDownload(dir, url), null, 'the recorded download is gone');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('labelingStatus reports a batch file that leaves its own shots unlabeled and files merge ignores', () => {
   const dir = writeJobDir('flucto-status-partial-', {
     batches: { B001: labelBatch('B001', [{ shotId: 'S001', shotSize: 'ms' }]), B002: labelBatch('B002', []) },
