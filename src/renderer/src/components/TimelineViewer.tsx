@@ -36,11 +36,12 @@ export function TimelineViewer({ inline = false }: TimelineViewerProps) {
       if (event.key === 'Escape') setOpen(false);
     };
     window.addEventListener('keydown', onKeyDown);
+    const trigger = triggerRef.current;
     dialogRef.current?.focus();
     // Closing must put the keyboard back where it came from, not at the top of the page.
     return () => {
       window.removeEventListener('keydown', onKeyDown);
-      triggerRef.current?.focus();
+      trigger?.focus();
     };
   }, [open, reset]);
 
