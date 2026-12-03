@@ -36,7 +36,16 @@ export const shell = {
   openPath: async () => '',
 };
 
+export const protocol = {
+  registerSchemesAsPrivileged() {},
+  handle() {},
+};
+
+export const net = {
+  fetch: async () => new Response(null, { status: 404 }),
+};
+
 export class BrowserWindow {}
 export class Notification {}
 
-export default { app, clipboard, ipcMain, dialog, shell, BrowserWindow, Notification };
+export default { app, clipboard, ipcMain, dialog, shell, protocol, net, BrowserWindow, Notification };

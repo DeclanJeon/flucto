@@ -24,6 +24,9 @@ import {
   handleTrustedIpc,
   safeSend,
 } from './security/ipcGuard.js';
+import { isUsableVideoPath, loadTimelineJob, VIDEO_FILE_EXTENSIONS } from './timelineViewer/timelineJob.js';
+import { timelineMediaTokens } from './timelineViewer/mediaProtocol.js';
+import type { TimelineJobResult } from '../shared/timelineModel.js';
 import type { AppUpdateEvent, GitHubStarResult, GitHubStarState, NetworkStatusEvent } from '../shared/types.js';
 
 const NETWORK_STATUS_CHANNEL = 'network-status-change';
@@ -82,8 +85,9 @@ const CRAFT_ANALYSIS_PROGRESS_CHANNEL = 'craft-analysis-progress';
 let pickedVideoPath: string | null = null;
 let pickedCraftDir: string | null = null;
 let pickedOutputBaseDir: string | null = null;
+const VIDEO_FILE_FILTERS = [{ name: 'Video', extensions: [...VIDEO_FILE_EXTENSIONS] }];
 handleTrustedIpc('pick-analysis-video', async () => {
-  const result = await dialog.showOpenDialog({ properties: ['openFile'], filters: [{ name: 'Video', extensions: ['mp4', 'mov', 'mkv', 'webm', 'm4v', 'avi'] }] });
+  const result = await dialog.showOpenDialog({ properties: ['openFile'], filters: VIDEO_FILE_FILTERS });
   pickedVideoPath = result.canceled ? null : result.filePaths[0] ?? null;
   return pickedVideoPath;
 });
@@ -188,6 +192,28 @@ handleTrustedIpc('start-craft-analysis', async (event, raw: unknown) => {
       safeSend(event.sender, CRAFT_ANALYSIS_PROGRESS_CHANNEL, progress);
     },
   });
+});
+
+handleTrustedIpc('pick-timeline-job-directory', async () => {
+  const result = await dialog.showOpenDialog({ properties: ['openDirectory'] });
+  return result.canceled ? null : result.filePaths[0] ?? null;
+});
+handleTrustedIpc('load-timeline-job', (_event, raw: unknown): TimelineJobResult => {
+  if (typeof raw !== 'string' || !raw.trim()) throw new Error('타임라인 작업 폴더를 선택하세요.');
+  // Opening another job must take the previous video away from the renderer.
+  timelineMediaTokens.revokeAll();
+  const job = loadTimelineJob(raw);
+  return {
+    model: job.model,
+    videoUrl: job.videoPath ? timelineMediaTokens.issue(job.videoPath) : null,
+    videoMissing: job.videoMissing,
+  };
+});
+handleTrustedIpc('select-timeline-video', async (): Promise<string | null> => {
+  const result = await dialog.showOpenDialog({ properties: ['openFile'], filters: VIDEO_FILE_FILTERS });
+  const picked = result.canceled ? null : result.filePaths[0] ?? null;
+  if (!picked || !isUsableVideoPath(picked)) return null;
+  return timelineMediaTokens.issue(path.resolve(picked));
 });
 
 handleTrustedIpc('get-github-star-state', async (): Promise<GitHubStarState> => {

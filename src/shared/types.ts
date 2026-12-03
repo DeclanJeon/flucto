@@ -1,4 +1,5 @@
 import type { AnalysisProgress, AnalysisResult } from './analysisTypes.js';
+import type { TimelineJobResult } from './timelineModel.js';
 
 /**
  * Video quality presets for download
@@ -521,6 +522,10 @@ export interface IElectronAPI {
   listCodexVisionModels: (binaryPath?: string) => Promise<CodexVisionModel[]>;
   pickCodexBinary?: () => Promise<string | null>;
   pickAnalysisVideo: () => Promise<string | null>;
+  pickTimelineJobDirectory: () => Promise<string | null>;
+  loadTimelineJob: (dir: string) => Promise<TimelineJobResult>;
+  /** A fresh `flucto-media://` URL for a video the user picks after the original moved. */
+  selectTimelineVideo: () => Promise<string | null>;
   pickAnalysisCraftDirectory: () => Promise<string | null>;
   getDefaultAnalysisOutputDirectory: () => Promise<string>;
   pickAnalysisOutputDirectory: () => Promise<string | null>;

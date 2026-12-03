@@ -56,6 +56,13 @@ export interface TimelineModel {
 
 export type ParseTimelineResult = { ok: true; model: TimelineModel } | { ok: false; errors: string[] };
 
+/** What `load-timeline-job` returns: the model plus the one `flucto-media://` URL the viewer may play. */
+export interface TimelineJobResult {
+  model: TimelineModel;
+  videoUrl: string | null;
+  videoMissing: boolean;
+}
+
 export interface BarItem {
   id: string;
   startS: number;

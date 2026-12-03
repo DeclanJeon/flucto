@@ -40,9 +40,13 @@ import {
   registerTrustedMainWindow,
   safeSend,
 } from "./security/ipcGuard.js";
+import { installMediaProtocol, registerMediaScheme } from './timelineViewer/mediaProtocol.js';
 import './handlers.js';
 import './transcript/transcriptHandlers.js';
 import { getXDownloadCookiesPath, getXApiToken, getXSearchCookiesPath } from './search/xSessionHandlers.js';
+// The timeline viewer's media scheme has to be privileged before app.ready.
+registerMediaScheme();
+
 const registry = createPlatformRegistry();
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -107,6 +111,7 @@ const DEV_CSP = [
   "base-uri 'self'",
   "frame-ancestors 'none'",
   "img-src 'self' data: https:",
+  "media-src 'self' flucto-media:",
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
   "font-src 'self' data: https://fonts.gstatic.com",
   "connect-src 'self' http://localhost:5173 ws://localhost:5173 https://api.github.com",
@@ -183,6 +188,8 @@ function createWindow(): void {
 
 // --- App Lifecycle ---
 app.whenReady().then(async () => {
+  installMediaProtocol();
+
   // 1. 시스템 무결성 검사
   const health = await checkSystemHealth();
 
