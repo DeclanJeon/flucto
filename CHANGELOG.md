@@ -1,5 +1,26 @@
 # Changelog
 
+## [1.28.0](https://github.com/DeclanJeon/flucto/compare/v1.27.1...v1.28.0) (2026-12-03)
+
+### Features
+
+* **analysis:** action_shots.csv를 DES-12 어휘에 맞춤 ([b84c440](https://github.com/DeclanJeon/flucto/commit/b84c4401ae4b7ccf97c03d227b4fc0a48231b750))
+* **analysis:** merge가 뷰어용 timeline.json을 작성 ([4bdeb30](https://github.com/DeclanJeon/flucto/commit/4bdeb3049ec293340b9c1923dafe52b3736e6388))
+* **viewer:** 데스크톱 타임라인 뷰어 화면 ([031340c](https://github.com/DeclanJeon/flucto/commit/031340c79f0e90e71e22881b3bc201cdad712df3))
+* **viewer:** 타임라인 뷰어 IPC와 토큰 기반 영상 프로토콜 ([0cb15be](https://github.com/DeclanJeon/flucto/commit/0cb15be4d9278571f75a390a1e3a347ac6d82acf))
+
+### Bug Fixes
+
+* **test:** macOS 임시 경로 심볼릭 링크를 고려해 경로 비교 ([3aaf00f](https://github.com/DeclanJeon/flucto/commit/3aaf00f624f4273e1499a8653748018caa06ad68))
+* **viewer:** 가까운 비트 라벨 겹침과 끝 위치 0초 컷 표시 개선 ([6583dc8](https://github.com/DeclanJeon/flucto/commit/6583dc8700359a270b364f16aeb81d6fbc8e6b79))
+* **viewer:** 막대 겹침·갭·0초 컷 처리와 라벨 검증 강화 ([872a420](https://github.com/DeclanJeon/flucto/commit/872a42030498a53d356226ce855137bbc06ae250))
+* **viewer:** 막대를 실제 시간 위치에 맞춤 ([9b0aa3e](https://github.com/DeclanJeon/flucto/commit/9b0aa3e9edda96ec7bf20f822d6a9f48141d5838))
+* **viewer:** 선택한 작업 폴더만 열도록 제한 ([6bc00b0](https://github.com/DeclanJeon/flucto/commit/6bc00b057fb6ee5becec8c06c8249dbc3a86a6b4))
+* **viewer:** 재생 오류 안내와 모달 포커스 관리 ([2ec5c35](https://github.com/DeclanJeon/flucto/commit/2ec5c35ace4e148e4dfba86b9876a222b5f5193b))
+* **viewer:** 추정값 배지와 DES-12 필드 표시 ([058a673](https://github.com/DeclanJeon/flucto/commit/058a6739b868374e9a866f8d0803d1005e7ed534))
+* **viewer:** 포커스 복원 effect의 ref 경고 제거 ([306d1ff](https://github.com/DeclanJeon/flucto/commit/306d1ffba084d96e96a60ac025a8f0ce5e38dfc3))
+* **viewer:** 프로덕션 CSP media-src와 Range 응답 지원 ([df449c0](https://github.com/DeclanJeon/flucto/commit/df449c0cb59280c6ad4dcd3fa492039f2de48eb6))
+
 ## [1.27.1](https://github.com/DeclanJeon/flucto/compare/v1.27.0...v1.27.1) (2026-12-03)
 
 ### Bug Fixes
