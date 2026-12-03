@@ -7,27 +7,44 @@
 import fs from 'fs';
 import path from 'path';
 
+export interface CsvWriteOptions {
+  /**
+   * Prefix a text cell a spreadsheet would execute (leading `=`, `+`, `-`, `@`, tab or CR)
+   * with an apostrophe. Opt-in: the legacy craft CSVs keep their exact bytes, while the
+   * agent-mode exports carry untrusted caption and label text.
+   */
+  guardFormulas?: boolean;
+}
+
+/** Text cells a spreadsheet would run as a formula; numbers are never prefixed. */
+const FORMULA_LEAD = /^[=+\-@\t\r]/;
+
 /** Escape one CSV cell per RFC 4180 (quote text containing comma/quote/CRLF). */
-export const toCsvValue = (value: string | number | null | undefined): string => {
+export const toCsvValue = (value: string | number | null | undefined, options: CsvWriteOptions = {}): string => {
   if (value === null || value === undefined) return '';
-  const raw = typeof value === 'number' ? String(value) : value;
+  if (typeof value === 'number') return String(value);
+  const raw = options.guardFormulas && FORMULA_LEAD.test(value) ? `'${value}` : value;
   if (/[",\r\n]/.test(raw)) {
     return `"${raw.replace(/"/g, '""')}"`;
   }
   return raw;
 };
 
-export const toCsvLine = (values: ReadonlyArray<string | number | null | undefined>): string => {
-  return values.map(toCsvValue).join(',');
+export const toCsvLine = (values: ReadonlyArray<string | number | null | undefined>, options: CsvWriteOptions = {}): string => {
+  return values.map((value) => toCsvValue(value, options)).join(',');
 };
 
-export const toCsvDocument = (columns: ReadonlyArray<string>, rows: ReadonlyArray<ReadonlyArray<string | number | null | undefined>>): string => {
+export const toCsvDocument = (
+  columns: ReadonlyArray<string>,
+  rows: ReadonlyArray<ReadonlyArray<string | number | null | undefined>>,
+  options: CsvWriteOptions = {},
+): string => {
   const lines = [toCsvLine(columns)];
   for (const row of rows) {
     if (row.length !== columns.length) {
       throw new Error(`CSV row width ${row.length} does not match column count ${columns.length}.`);
     }
-    lines.push(toCsvLine(row));
+    lines.push(toCsvLine(row, options));
   }
   return `${lines.join('\r\n')}\r\n`;
 };
@@ -36,8 +53,13 @@ export const toCsvDocument = (columns: ReadonlyArray<string>, rows: ReadonlyArra
  * Write a CSV document with UTF-8 BOM so Excel keeps Korean text intact.
  * BOM precedes the first line; CRLF separators; trailing CRLF terminates.
  */
-export const writeCsvFile = (filePath: string, columns: ReadonlyArray<string>, rows: ReadonlyArray<ReadonlyArray<string | number | null | undefined>>): void => {
-  const document = toCsvDocument(columns, rows);
+export const writeCsvFile = (
+  filePath: string,
+  columns: ReadonlyArray<string>,
+  rows: ReadonlyArray<ReadonlyArray<string | number | null | undefined>>,
+  options: CsvWriteOptions = {},
+): void => {
+  const document = toCsvDocument(columns, rows, options);
   const bom = '\uFEFF';
   const parent = path.dirname(filePath);
   fs.mkdirSync(parent, { recursive: true });

@@ -1049,6 +1049,36 @@ test('labelingStatus lists the batch without a label file and the invalid ones',
 const timelineShot = (shotId, startS, endS, label = null, extra = {}) => ({ shotId, sceneId: 'SC-A001', startS, endS, label, dialogue: [], camera: null, ...extra });
 const readCsvText = (file) => fs.readFileSync(file, 'utf8');
 const ACTION_SHOT_HEADER = 'cut,t_start,t_end,segment,zone,screen_dir,shot_size,angle,camera_move,threat_in_frame,beat_role,cause_chain,lineup';
+const TIMELINE_HEADER = 'shot_id,scene_id,start_s,end_s,duration_s,segment,shot_size,angle,composition,camera_motion,camera_axis,lens_feel,transition_in,technique,'
+  + 'lighting_type,light_direction,palette,contrast,characters,location,environment,time_of_day,background,props,direction_notes,narrative_function,screen_direction,zone,'
+  + 'threat_in_frame,lineup,confidence,beat_count,measured_pan_px_s,measured_tilt_px_s,measured_zoom_trend,dialogue_text';
+
+test('the agent timeline CSVs disarm spreadsheet formulas in text cells but not in numbers', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-timeline-formula-'));
+  try {
+    const shots = [timelineShot('S001', 0, 1.5, {
+      shotId: 'S001', directionNotes: '=HYPERLINK("http://evil","click")', zone: '@zone', screenDirection: '-L>R',
+      beats: [{ t: 0.5, event: '+타격', role: 'contact' }],
+    }, {
+      dialogue: [{ startS: 0.2, endS: 1, text: '=cmd|\' /c calc\'!A1', spansCut: false }],
+      camera: { panPxPerS: -18.4, tiltPxPerS: -2, zoomTrend: -0.1, method: 'vidstabdetect' },
+    })];
+    writeTimelineExports(dir, { shots, scenes: [], segmentation: { mode: 'full', reason: null } }, ['action-shots']);
+    const timeline = readCsvText(path.join(dir, 'timeline.csv')).slice(1).split('\r\n');
+    assert.equal(timeline[0], TIMELINE_HEADER);
+    assert.ok(timeline[1].includes("'=HYPERLINK"), timeline[1]);
+    assert.ok(timeline[1].includes('-18.4'), 'measured numbers are never prefixed');
+    assert.ok(!timeline[1].includes("'-18.4"), timeline[1]);
+    const dialogue = readCsvText(path.join(dir, 'dialogue.csv')).slice(1).split('\r\n');
+    assert.ok(dialogue[1].includes("'=cmd"), dialogue[1]);
+    const beats = readCsvText(path.join(dir, 'beats.csv')).slice(1).split('\r\n');
+    assert.ok(beats[1].endsWith("'+타격"), beats[1]);
+    const action = readCsvText(path.join(dir, 'action_shots.csv')).slice(1).split('\r\n');
+    assert.ok(action[1].includes("'@zone") && action[1].includes("'-L>R"), action[1]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test('writeTimelineExports writes DES-12 action_shots.csv with UNKNOWN for missing label fields', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-timeline-action-'));
@@ -1124,6 +1154,7 @@ test('writeTimelineExports writes beats, dialogue and timeline files; on-demand 
     assert.equal(dialogue[0], 'shot_id,start_s,end_s,text,spans_cut,source');
     assert.equal(dialogue[1], 'S001,10.2,11,"가자, ""지금""",true,platform-captions:ko:auto');
     const timeline = readCsvText(path.join(dir, 'timeline.csv')).slice(1).split('\r\n');
+    assert.equal(timeline[0], TIMELINE_HEADER);
     assert.ok(timeline[1].includes('가자, "지금"') || timeline[1].includes('"가자, ""지금"""'));
     assert.ok(timeline[2].startsWith('S002,SC-U001,11.5,13,1.5,'));
     const markdown = fs.readFileSync(path.join(dir, 'timeline.md'), 'utf8');
@@ -1179,6 +1210,24 @@ test('buildPromptBlocks splits a beat-free span over 3 s evenly and reports UNKN
   assert.ok(blocks.every((block) => block.camera === 'UNKNOWN' && block.shotIds[0] === 'S001'));
 });
 
+test('buildPromptBlocks stays within 3.000 s after the exported times are rounded to milliseconds', () => {
+  const cases = [
+    // Exactly 3.0 s long, but the start rounds down and the end rounds up.
+    [timelineShot('S001', 0.00049999, 3.0005)],
+    [timelineShot('S001', 0.4995, 3.4996)],
+    [timelineShot('S001', 0, 1.00049999), timelineShot('S002', 1.00049999, 3.0005)],
+    [timelineShot('S001', 0.0004, 9.0004, { shotId: 'S001', beats: [{ t: 4.49951, event: '중간', role: 'contact' }] })],
+    [timelineShot('S001', 0, 1.4995), timelineShot('S002', 1.4995, 3.0004)],
+  ];
+  for (const shots of cases) {
+    for (const block of buildPromptBlocks(shots)) {
+      assert.equal(block.startS, Math.round(block.startS * 1000) / 1000);
+      assert.equal(block.endS, Math.round(block.endS * 1000) / 1000);
+      assert.ok(block.endS - block.startS <= 3, `${block.startS}–${block.endS} is longer than 3.000 s`);
+    }
+  }
+});
+
 test('writeTimelineExports prompt_blocks.md lists Block sections with the draft notice', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-timeline-blocks-'));
   try {
@@ -1210,6 +1259,9 @@ test('mergeAgentLabels with exports action-shots and prompt-blocks writes every 
     const names = ['timeline.csv', 'beats.csv', 'dialogue.csv', 'timeline.md', 'action_shots.csv', 'prompt_blocks.md'];
     assert.deepEqual(result.timelinePaths.map((file) => path.basename(file)), names);
     for (const name of names) assert.ok(fs.existsSync(path.join(dir, name)), name);
+    const manifest = JSON.parse(fs.readFileSync(result.manifestPath, 'utf8'));
+    for (const name of names) assert.ok(manifest.artifactFiles.includes(name), `manifest must list ${name}`);
+    assert.ok(manifest.artifactFiles.every((name) => fs.existsSync(path.join(dir, name))), manifest.artifactFiles.join(','));
     const markdown = fs.readFileSync(path.join(dir, 'timeline.md'), 'utf8');
     assert.match(markdown, /## SC-A001 .* — 골목/);
     assert.match(markdown, /## SC-U001 .* — fallback: no agent scene proposal/);

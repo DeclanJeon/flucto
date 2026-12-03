@@ -250,6 +250,8 @@ export const writeStructuredAnalysisReport = async (input: {
   agent?: AgentReportInput;
   /** Hash recorded when the source was measured; skips re-reading a source that may have moved or changed. */
   sourceSha256?: string;
+  /** Files the caller already wrote into the same output dir (the agent-mode timeline exports); listed in the manifest. */
+  additionalArtifacts?: string[];
 }): Promise<StructuredReportResult> => {
   const { request, probe, observations, taxonomyRows, segmentationMode, startedAt, visionSummary, agent } = input;
   fs.mkdirSync(request.outputDir, { recursive: true });
@@ -609,6 +611,7 @@ export const writeStructuredAnalysisReport = async (input: {
   emitCsv('production_plan.csv', productionPlan as unknown as Array<Record<string, unknown>>, ['id', 'stage', 'dependsOn', 'instruction', 'input', 'output', 'acceptanceCriteria', 'promptDraft', 'evidenceIds', 'limitations', 'toolRecommendationIds']);
   emitCsv('tool_recommendations.csv', toolRecommendations, ['id', 'taskId', 'relatedTaskIds', 'category', 'name', 'version', 'catalogVersion', 'pricingStatus', 'licenseStatus', 'capability', 'claim', 'evidenceIds', 'sourceUrl', 'checkedAt', 'alternatives']);
   const toolRecommendationsPath = path.join(output, 'tool_recommendations.csv');
+  artifactPaths.push(...(input.additionalArtifacts ?? []));
   const manifestPath = path.join(output, 'manifest.json');
   fs.writeFileSync(manifestPath, `${JSON.stringify({ schemaVersion: '1.0.0', runId: analysis.runId, status: analysis.status, startedAt, completedAt: analysis.provenance.completedAt, sourceSha256, segmentationMode, shotCount: shots.length, sceneCount: scenes.length, evidenceCount: evidence.length, artifactFiles: [...artifactPaths.map((file) => path.basename(file)), 'manifest.json'], model: modelName ?? agentModelLabel, visionSummary: visionSummary ?? null, frameRequestAttempted: visionSummary?.frameRequestAttempted ?? false, frameRequestResponseReceived: visionSummary?.frameRequestResponseReceived ?? false, externalFrameRequestAttempted: visionSummary?.externalFrameRequestAttempted ?? false, localServerFrameRequestAttempted: visionSummary?.localServerFrameRequestAttempted ?? false, externalOnwardTransmission: visionSummary ? visionSummary.externalOnwardTransmission : false }, null, 2)}\n`, 'utf8');
   artifactPaths.push(manifestPath);

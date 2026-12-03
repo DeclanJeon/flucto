@@ -19,6 +19,9 @@ import type { SegmentationMode } from '../../shared/analysisTypes.js';
 import { formatTimecode } from '../../shared/analysisTypes.js';
 import { writeCsvFile } from '../analysis/csvWriter.js';
 
+/** Agent labels and platform captions are untrusted text; these CSVs are advertised for spreadsheets. */
+const CSV_OPTIONS = { guardFormulas: true } as const;
+
 export interface TimelineShot {
   shotId: string;
   sceneId: string;
@@ -103,18 +106,18 @@ const writeTimelineCsv = (filePath: string, shots: TimelineShot[]): void => {
       shot.camera?.panPxPerS, shot.camera?.tiltPxPerS, shot.camera?.zoomTrend,
       shot.dialogue.map((cue) => cue.text).join(' / '),
     ];
-  }));
+  }), CSV_OPTIONS);
 };
 
 const writeBeatsCsv = (filePath: string, shots: TimelineShot[]): void => {
   const rows = shots.flatMap((shot) => sortedBeats(shot.label).map((beat) => [shot.shotId, round3(beat.t), round3(beat.t - shot.startS), beat.role, beat.event]));
-  writeCsvFile(filePath, ['shot_id', 't', 't_rel', 'role', 'event'], rows);
+  writeCsvFile(filePath, ['shot_id', 't', 't_rel', 'role', 'event'], rows, CSV_OPTIONS);
 };
 
 const writeDialogueCsv = (filePath: string, shots: TimelineShot[], source: LabelingRequest['dialogueSource'] | undefined): void => {
   const sourceLabel = describeDialogueSource(source);
   const rows = shots.flatMap((shot) => shot.dialogue.map((cue) => [shot.shotId, round3(cue.startS), round3(cue.endS), cue.text, String(cue.spansCut), sourceLabel]));
-  writeCsvFile(filePath, ['shot_id', 'start_s', 'end_s', 'text', 'spans_cut', 'source'], rows);
+  writeCsvFile(filePath, ['shot_id', 'start_s', 'end_s', 'text', 'spans_cut', 'source'], rows, CSV_OPTIONS);
 };
 
 const writeActionShotsCsv = (filePath: string, shots: TimelineShot[]): void => {
@@ -128,7 +131,7 @@ const writeActionShotsCsv = (filePath: string, shots: TimelineShot[]): void => {
       beats.length > 0 ? beats.map((beat) => beat.event).join(' > ') : UNKNOWN,
       booleanOrUnknown(label?.lineup),
     ];
-  }));
+  }), CSV_OPTIONS);
 };
 
 const formatDuration = (seconds: number): string => `${round3(Math.max(0, seconds)).toFixed(2)}s`;
@@ -198,13 +201,19 @@ interface ShotPiece {
   isLast: boolean;
 }
 
-/** Splits a shot longer than the block limit at beat times; a beat-free stretch over the limit splits evenly. */
+/**
+ * Splits a shot longer than the block limit at beat times; a beat-free stretch over the limit
+ * splits evenly. Every bound is rounded to a millisecond first, so the exported block times
+ * (also rounded) can never add up to more than MAX_PROMPT_BLOCK_S.
+ */
 const splitShot = (shot: TimelineShot): ShotPiece[] => {
-  if (shot.endS - shot.startS <= MAX_PROMPT_BLOCK_S + EPSILON) return [{ shot, startS: shot.startS, endS: shot.endS, isFirst: true, isLast: true }];
-  const points = Array.from(new Set(sortedBeats(shot.label).map((beat) => beat.t).filter((t) => t > shot.startS + EPSILON && t < shot.endS - EPSILON))).concat(shot.endS);
+  const shotStartS = round3(shot.startS);
+  const shotEndS = round3(shot.endS);
+  if (shotEndS - shotStartS <= MAX_PROMPT_BLOCK_S + EPSILON) return [{ shot, startS: shotStartS, endS: shotEndS, isFirst: true, isLast: true }];
+  const points = Array.from(new Set(sortedBeats(shot.label).map((beat) => round3(beat.t)).filter((t) => t > shotStartS + EPSILON && t < shotEndS - EPSILON))).concat(shotEndS);
   const bounds: Array<[number, number]> = [];
-  let cursor = shot.startS;
-  while (cursor < shot.endS - EPSILON) {
+  let cursor = shotStartS;
+  while (cursor < shotEndS - EPSILON) {
     const reachable = points.filter((point) => point > cursor + EPSILON && point <= cursor + MAX_PROMPT_BLOCK_S + EPSILON);
     if (reachable.length > 0) {
       const next = reachable[reachable.length - 1];
@@ -212,12 +221,13 @@ const splitShot = (shot: TimelineShot): ShotPiece[] => {
       cursor = next;
       continue;
     }
-    const next = points.find((point) => point > cursor + EPSILON) ?? shot.endS;
+    const next = points.find((point) => point > cursor + EPSILON) ?? shotEndS;
     const count = Math.ceil((next - cursor) / MAX_PROMPT_BLOCK_S - EPSILON);
     const step = (next - cursor) / count;
     for (let index = 0; index < count; index += 1) bounds.push([cursor + step * index, index === count - 1 ? next : cursor + step * (index + 1)]);
     cursor = next;
   }
+  // Round each bound here so the piece lengths the grouping compares are already the exported ones.
   return bounds.map(([startS, endS], index) => ({ shot, startS: round3(startS), endS: round3(endS), isFirst: index === 0, isLast: index === bounds.length - 1 }));
 };
 
@@ -244,6 +254,7 @@ export const buildPromptBlocks = (shots: TimelineShot[]): PromptBlock[] => {
     }
   }
   return blocks.map((block) => {
+    // startS/endS come from already-rounded piece bounds, so round3 here only removes float noise.
     const beats = block.pieces.flatMap(beatsOfPiece);
     const dialogue: string[] = [];
     const seenCues = new Set<string>();

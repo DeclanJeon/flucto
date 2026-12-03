@@ -967,6 +967,10 @@ export const mergeAgentLabels = async (
     externalOnwardTransmission: null,
   };
 
+  // The timeline files are written first so the manifest can list them as artifacts.
+  progress('emit', observations.length, 'Writing the timeline exports');
+  const timelinePaths = writeTimelineExports(resolved, buildTimelineExportData(state, observations, labels, scenes), opts.exports);
+
   progress('emit', observations.length, 'Writing the analysis report');
   const structured = await writeStructuredAnalysisReport({
     // Report-only request: merge reuses prepare's measurements, so budget and vision settings are unused.
@@ -987,6 +991,7 @@ export const mergeAgentLabels = async (
     visionSummary,
     // The hash recorded by prepare: the source may have moved or changed since, and rehashing a multi-GB file is wasted work.
     sourceSha256: state.videoSha256,
+    additionalArtifacts: timelinePaths,
     agent: {
       labels,
       scenes,
@@ -996,9 +1001,6 @@ export const mergeAgentLabels = async (
       labeledBy: Array.from(labeledBy.values()),
     },
   });
-
-  progress('emit', observations.length, 'Writing the timeline exports');
-  const timelinePaths = writeTimelineExports(resolved, buildTimelineExportData(state, observations, labels, scenes), opts.exports);
 
   if (!opts.keepFrames) fs.rmSync(path.join(resolved, FRAMES_DIR), { recursive: true, force: true });
 
