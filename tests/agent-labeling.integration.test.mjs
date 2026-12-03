@@ -665,7 +665,11 @@ test('prepareAgentLabeling without any vidstab ffmpeg warns once and records no 
     });
     assert.equal(result.warnings.filter((warning) => warning.includes('vidstabdetect unavailable')).length, 1);
     assert.equal(readJson(path.join(root, 'job', 'prepare-state.json')).cameraMotionBinary, null);
-    assert.ok(!stages.some((message) => message.includes('Measuring camera motion')), 'no 0/N camera stage when nothing can measure');
+    assert.ok(stages.some((message) => message.includes('Estimating camera motion')), `the frame estimate must run without vid.stab: ${stages.join(',')}`);
+    assert.ok(!stages.some((message) => message.includes('Measuring camera motion')), 'the vid.stab stage must not run without a vidstab-capable ffmpeg');
+    // Flat colour frames carry no texture, so the estimate has nothing to match and stays unmeasured.
+    const request = readJson(path.join(root, 'job', 'labeling-request.json'));
+    assert.equal(request.shots[0].cameraMotionMeasured, null);
   } finally {
     if (savedEnv.override === undefined) delete process.env.FLUCTO_VIDSTAB_FFMPEG; else process.env.FLUCTO_VIDSTAB_FFMPEG = savedEnv.override;
     process.env.PATH = savedEnv.path;

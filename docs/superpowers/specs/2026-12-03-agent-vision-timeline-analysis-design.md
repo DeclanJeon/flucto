@@ -24,7 +24,7 @@
 ## 3. 제약
 - 신뢰도 규칙 유지: ffmpeg 측정 = `OBSERVED`, 에이전트 라벨 = `ESTIMATED`, 미측정 = `UNKNOWN`.
 - 기존 원칙 "프레임을 디스크에 쓰지 않는다"는 **이 모드에서만** 완화: 작업 폴더의 `frames/` 에 임시 저장하고 `merge` 성공 시(또는 `--keep-frames` 없으면) 삭제한다. 기존 `analyze` 경로의 메모리 파이프 불변식은 그대로 둔다.
-- 번들 ffmpeg 확인됨: `tile`, `drawtext`, `vidstabdetect`, `mestimate` 사용 가능 (`release/.../ffmpeg`). 시스템 ffmpeg는 `vidstabdetect` 부재 가능 → 없으면 카메라 움직임 수치를 `UNKNOWN`으로 둔다.
+- 번들 ffmpeg는 LGPL 빌드라 `vidstabdetect`가 없다(`tile`, `drawtext`, `mestimate`는 있음). 시스템 ffmpeg에도 없을 수 있다 → 그때는 같은 ffmpeg에서 작은 그레이스케일 프레임만 받아 Flucto가 직접 매칭해 추정하고 `method: frame-estimate`로 구분한다(GPL vid.stab 번들링은 라이선스 검토 미완으로 하지 않는다). 둘 다 실패한 샷만 `UNKNOWN`으로 둔다.
 - `schemas/analysis-run.v1.schema.json` 계약 호환: 신규 필드는 추가만 하고 v1 소비자를 깨지 않는다(필요하면 v1.1).
 
 ## 4. 접근안과 선택
@@ -60,7 +60,7 @@
 ### 5.3 타일 시트
 - 컷당 이미지 1장: 프레임을 시간순 격자(가로 2~4열)로 배치, 각 타일에 `drawtext`로 **절대 타임코드와 컷 상대 초**를 박는다. 타일 폭은 약 384px로 해 시트 한 장이 큰 해상도를 넘지 않게 한다.
 - 시트 상단 라벨: `S012 · 00:01:23.400–00:01:26.100`.
-- 카메라 움직임 수치(`vidstabdetect` 결과: 평행이동 x/y, 회전, 줌 추세)를 컷 신호에 추가 (`OBSERVED`, 단 "카메라 움직임 추정치"로 명명하고 피사체 움직임과 혼동 금지). 사용 불가 시 `UNKNOWN`.
+- 카메라 움직임 수치(평행이동 x/y, 줌 추세)를 컷 신호에 추가 (`OBSERVED`, 단 "카메라 움직임 추정치"로 명명하고 피사체 움직임과 혼동 금지). `method`는 `vidstabdetect`(GPL ffmpeg가 있을 때) 또는 `frame-estimate`(번들 LGPL ffmpeg로 직접 매칭)다. 둘 다 불가능한 샷만 `UNKNOWN`.
 
 ### 5.4 `labeling-request.json`
 - `instructions`: 에이전트가 따를 작성 지침(§5.5 스키마 설명, 보지 못한 것은 `null`, 추측 금지, 인물 신원·실존 인물 특정 금지).

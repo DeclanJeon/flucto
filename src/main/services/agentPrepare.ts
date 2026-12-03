@@ -22,7 +22,7 @@ import type {
 } from '../../shared/agentLabelTypes.js';
 import type { AnalysisProgress, ShotSignals } from '../../shared/analysisTypes.js';
 import { formatTimecode } from '../../shared/analysisTypes.js';
-import { measureShotCameraMotion, resolveVidstabFfmpeg } from '../analysis/cameraMotion.js';
+import { measureShotCameraMotion, measureShotCameraMotionEstimate, resolveVidstabFfmpeg } from '../analysis/cameraMotion.js';
 import { renderContactSheet, resolveSheetFont, tileSizeFor } from '../analysis/contactSheet.js';
 import { alignCuesToShots, segmentsToCues } from '../analysis/dialogueAlign.js';
 import {
@@ -555,31 +555,34 @@ export const prepareAgentLabeling = async (
   const camera: Record<string, CameraMotionMeasure | null> = {};
   for (const window of windows) camera[shotIdFor(window.index)] = null;
   const cameraMotionBinary = await resolveVidstabFfmpeg(deps.vidstabFfmpegPath ?? deps.ffmpegPath);
-  if (cameraMotionBinary) {
-    progress('detect', windows.length, 0, `Measuring camera motion for ${windows.length} shot(s)`);
-    let failedShots = 0;
-    let firstFailure = '';
-    let measuredShots = 0;
-    await mapWithConcurrency(windows, CAMERA_MOTION_CONCURRENCY, async (window) => {
-      const shotId = shotIdFor(window.index);
-      try {
-        camera[shotId] = await measureShotCameraMotion(
-          { ffmpegPath: cameraMotionBinary, videoPath: input.videoPath, probe },
-          { startS: window.startS, durationS: Math.max(0, window.endS - window.startS) },
-        );
-      } catch (error) {
-        failedShots += 1;
-        if (!firstFailure) firstFailure = messageOf(error);
-      }
-      measuredShots += 1;
-      progress('detect', windows.length, measuredShots, `Camera motion measured for ${measuredShots}/${windows.length} shot(s)`);
-    });
-    // A failed pass never fails prepare: those shots stay unmeasured.
-    if (failedShots > 0) {
-      warnings.push(`vidstabdetect failed for ${failedShots} of ${windows.length} shot(s) (first error: ${firstFailure}); their camera motion is not measured.`);
+  /** One pass per shot: vid.stab when the ffmpeg has it, otherwise the frame estimator over the same pipe. */
+  const cameraPass = cameraMotionBinary
+    ? { method: 'vidstabdetect' as const, verb: 'Measuring', ffmpegPath: cameraMotionBinary, measure: measureShotCameraMotion }
+    : { method: 'frame-estimate' as const, verb: 'Estimating', ffmpegPath: deps.ffmpegPath, measure: measureShotCameraMotionEstimate };
+  progress('detect', windows.length, 0, `${cameraPass.verb} camera motion for ${windows.length} shot(s)`);
+  let failedShots = 0;
+  let firstFailure = '';
+  let measuredShots = 0;
+  await mapWithConcurrency(windows, CAMERA_MOTION_CONCURRENCY, async (window) => {
+    const shotId = shotIdFor(window.index);
+    try {
+      camera[shotId] = await cameraPass.measure(
+        { ffmpegPath: cameraPass.ffmpegPath, videoPath: input.videoPath, probe },
+        { startS: window.startS, durationS: Math.max(0, window.endS - window.startS) },
+      );
+    } catch (error) {
+      failedShots += 1;
+      if (!firstFailure) firstFailure = messageOf(error);
     }
-  } else {
-    warnings.push('vidstabdetect unavailable: camera motion not measured');
+    measuredShots += 1;
+    progress('detect', windows.length, measuredShots, `Camera motion measured for ${measuredShots}/${windows.length} shot(s)`);
+  });
+  // A failed pass never fails prepare: those shots stay unmeasured.
+  if (failedShots > 0) {
+    warnings.push(`${cameraPass.method} failed for ${failedShots} of ${windows.length} shot(s) (first error: ${firstFailure}); their camera motion is not measured.`);
+  }
+  if (!cameraMotionBinary) {
+    warnings.push('vidstabdetect unavailable: camera motion is estimated from decoded frames (method frame-estimate)');
   }
 
   const sheetPlans: SheetRenderPlan[] = [];

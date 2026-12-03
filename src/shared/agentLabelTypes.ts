@@ -104,11 +104,13 @@ export interface SheetRef {
 }
 
 /**
- * Measured global image motion of one shot (ffmpeg vidstabdetect), in the
- * 480 px-wide analysis frame the signal passes use.
+ * Measured global image motion of one shot, in the 480 px-wide analysis frame
+ * the signal passes use. `method` says which pass produced it: `vidstabdetect`
+ * when the ffmpeg build carries vid.stab (GPL), `frame-estimate` when the
+ * bundled LGPL ffmpeg only handed over decoded frames and Flucto matched them.
  *
- * These are camera-motion ESTIMATES: vidstabdetect measures how the whole
- * image moved, so a pan and a large subject crossing the frame look the same.
+ * These are camera-motion ESTIMATES: neither pass can tell a camera move from a
+ * large subject crossing the frame, so a pan and a big moving object look the same.
  * Never report them as a confirmed camera move on their own.
  */
 export interface CameraMotionMeasure {
@@ -118,7 +120,7 @@ export interface CameraMotionMeasure {
   tiltPxPerS: number;
   /** Dimensionless scale change per second; > 0 means zooming in. A fast pan leaks a little into this value. null when the video's frame size is unknown. */
   zoomTrend: number | null;
-  method: 'vidstabdetect';
+  method: 'vidstabdetect' | 'frame-estimate';
 }
 
 export interface LabelingRequestShot {

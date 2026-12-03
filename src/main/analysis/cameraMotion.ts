@@ -17,6 +17,7 @@ import path from 'node:path';
 import type { CameraMotionMeasure } from '../../shared/agentLabelTypes.js';
 import type { VideoProbe } from '../../shared/analysisTypes.js';
 import { SIGNAL_PASS_MAX_WIDTH_PX } from './avCommands.js';
+import { buildGrayFrameArgs, estimateFrameSize, estimateMotionRows, estimateSampling, splitGrayFrames } from './cameraMotionEstimate.js';
 import { ensureBinaryOk, runBuffered } from './ffmpegSignals.js';
 
 /** Below this a shot holds too few frame pairs for a rate in px/s to mean anything. */
@@ -240,4 +241,37 @@ export const measureShotCameraMotion = async (
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+};
+
+/**
+ * Same measurement from the same ffmpeg, without vid.stab: it decodes small
+ * grayscale frames and matches them itself (see cameraMotionEstimate). Used
+ * when no vidstab-capable ffmpeg exists — e.g. the bundled LGPL build.
+ * Pan and tilt are lifted from the estimate width to the 480 px analysis width
+ * so both methods report the same unit; zoom is dimensionless already.
+ */
+export const measureShotCameraMotionEstimate = async (
+  source: CameraMotionSource,
+  shot: CameraMotionShot,
+): Promise<CameraMotionMeasure | null> => {
+  if (!(shot.durationS >= MIN_MEASURABLE_SHOT_S)) return null;
+  const size = estimateFrameSize(source.probe);
+  const analysis = analysisFrameSize(source.probe);
+  if (!size || !analysis) return null;
+  const sampling = estimateSampling(shot.durationS);
+  if (sampling.frames < 2) return null;
+  const args = buildGrayFrameArgs({
+    videoPath: source.videoPath,
+    startS: shot.startS,
+    durationS: shot.durationS,
+    ...size,
+    fps: sampling.fps,
+  });
+  const result = await runBuffered(source.ffmpegPath, args);
+  ensureBinaryOk({ ...result, command: 'ffmpeg frame estimate pass' });
+  const frames = splitGrayFrames(result.stdout, size);
+  const scale = analysis.width / size.width;
+  const rows = estimateMotionRows(frames, sampling.fps).map((row) => ({ ...row, dx: row.dx * scale, dy: row.dy * scale }));
+  const measure = summarizeCameraMotion(rows, shot.durationS, sampling.fps);
+  return measure ? { ...measure, method: 'frame-estimate' } : null;
 };

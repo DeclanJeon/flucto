@@ -13,7 +13,7 @@ Flucto는 컷 경계·타임코드·카메라 움직임 측정값·타임코드�
 1. `flucto --help`에 `analyze prepare|status|merge`가 있는지 확인한다. 없으면 만들어 쓰지 말고 CLI 버전이 낮다고 보고한다.
 2. **당신의 모델이 이미지를 읽을 수 없으면 즉시 중단**하고 “비전 불가”와 사유를 보고한다. 신호값만 보고 라벨을 추측해 채우지 않는다.
 3. 시트 이미지는 다른 서비스·API·원격 도구로 보내지 않는다. 이미지 읽기 도구(예: Pi `read`)로 로컬에서만 연다.
-4. 카메라 움직임 측정(`cameraMotionMeasured`)은 `vidstabdetect`가 있는 ffmpeg가 필요하다. 번들 ffmpeg에는 없을 수 있으며 `FLUCTO_VIDSTAB_FFMPEG` 또는 PATH의 ffmpeg를 쓴다. 없으면 측정값이 비고 컷·시트·라벨은 계속 동작한다. 측정값이 없는 이유를 보고서에 적는다.
+4. 카메라 움직임 측정(`cameraMotionMeasured`)은 `vidstabdetect`가 있는 ffmpeg가 있으면 그 측정을 쓴다(번들 ffmpeg에는 없으므로 `FLUCTO_VIDSTAB_FFMPEG` 또는 PATH의 ffmpeg). 없으면 Flucto가 같은 ffmpeg에서 작은 그레이스케일 프레임만 받아 직접 매칭해 추정한다(`method: frame-estimate`). 둘 다 실패한 경우에만 측정값이 비고, 컷·시트·라벨은 계속 동작한다. 어느 method였는지 보고서에 적는다.
 
 ## 절차
 

@@ -154,6 +154,9 @@ const agentLabelKeys = [
 ] as const;
 const AGENT_CLAIM_REASON = 'Agent vision interpretation of the rendered contact sheet; uncalibrated and not a verified production fact.';
 const CAMERA_MEASURE_REASON = 'vidstabdetect measurement of global image motion at the 480 px analysis width (pan > 0: content moves left, camera pans right; tilt > 0: content moves up, camera tilts down; zoom > 0: zooming in). It cannot tell a camera move from large subject motion, and a fast pan can leak into the zoom value (pan→zoom cross-talk).';
+const CAMERA_ESTIMATE_REASON = 'frame-matching estimate of global image motion, measured on decoded grayscale frames and lifted to the 480 px analysis width (pan > 0: content moves left, camera pans right; tilt > 0: content moves up, camera tilts down; zoom > 0: zooming in). It cannot tell a camera move from large subject motion, and a fast pan can leak into the zoom value (pan→zoom cross-talk).';
+/** Which pass produced the numbers, named in the claim so a reader can weigh them. */
+const cameraMeasureReason = (method: 'vidstabdetect' | 'frame-estimate'): string => (method === 'vidstabdetect' ? CAMERA_MEASURE_REASON : CAMERA_ESTIMATE_REASON);
 const AGENT_NO_VALUE_REASON = 'The agent reported no value for this field.';
 /** The schema only requires a number, so an out-of-range or non-finite score carries no usable confidence. */
 const reportedConfidence = (value: unknown): number | null =>
@@ -405,7 +408,7 @@ export const writeStructuredAnalysisReport = async (input: {
       audioRmsMean: observation.signals.audioRmsMean === null ? claim(null, 'UNKNOWN', [signalEvidenceId], 'No usable audio RMS measurements.') : claim(observation.signals.audioRmsMean, 'OBSERVED', [signalEvidenceId]),
       silenceRatio: observation.signals.silenceRatio === null ? claim(null, 'UNKNOWN', [signalEvidenceId], 'No audio stream was detected.') : claim(observation.signals.silenceRatio, 'OBSERVED', [signalEvidenceId]),
       motion: claim(null, 'UNKNOWN', [signalEvidenceId], 'Current proxy is luma variation, not measured camera or subject motion.'),
-      ...(measuredCamera ? { cameraMotionMeasured: claim(measuredCamera, 'OBSERVED', [signalEvidenceId], CAMERA_MEASURE_REASON) } : {}),
+      ...(measuredCamera ? { cameraMotionMeasured: claim(measuredCamera, 'OBSERVED', [signalEvidenceId], cameraMeasureReason(measuredCamera.method)) } : {}),
       shotBoundary: claim(observation.cutType, observation.cutType === 'UNKNOWN' ? 'UNKNOWN' : 'INFERRED', [signalEvidenceId], 'Scene detector candidate; boundary has not been independently frame-verified.'),
       ...labelClaims,
     };
