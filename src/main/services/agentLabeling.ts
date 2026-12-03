@@ -53,7 +53,7 @@ import {
 import { selectMotionFrameTimes, uniformFrameTimes } from '../analysis/framePlan.js';
 import type { CaptionNetworkOptions } from '../net/captionNetwork.js';
 import { extractTranscript, parseCaptionFile } from '../transcript/captionExtractor.js';
-import { PREPARE_STATE_FILE } from './agentLabelFiles.js';
+import { listLabelFiles, PREPARE_STATE_FILE } from './agentLabelFiles.js';
 import { AGENT_LABELING_INSTRUCTIONS } from './agentLabelingInstructions.js';
 import { assignAgentScenes, writeStructuredAnalysisReport } from './analysisReport.js';
 import { matchTechniques, segmentFromProbeAndRows, shotIdFor } from './cinematicAnalysis.js';
@@ -476,13 +476,29 @@ const reuseSummary = (
   warnings: [...(state.warnings ?? []), ...warnings, 'Reused the existing prepare state for the same source video; pass --force to regenerate.'],
 });
 
+/** A --detail range is capped at 20 sheets (240 tiles) per shot; past that the agent pass stops being affordable. */
+const MAX_DETAIL_SHEETS_PER_SHOT = 20;
+
+/** Caps the detail sheets of one shot; the dropped tail is named by its time range. */
+export const capDetailSheets = (shotId: string, chunks: number[][]): { chunks: number[][]; warning: string | null } => {
+  if (chunks.length <= MAX_DETAIL_SHEETS_PER_SHOT) return { chunks, warning: null };
+  const dropped = chunks.slice(MAX_DETAIL_SHEETS_PER_SHOT).flat();
+  return {
+    chunks: chunks.slice(0, MAX_DETAIL_SHEETS_PER_SHOT),
+    warning: `${shotId}: --detail planned ${chunks.length} sheets; only the first ${MAX_DETAIL_SHEETS_PER_SHOT} `
+      + `(${MAX_DETAIL_SHEETS_PER_SHOT * MAX_TILES_PER_SHEET} tiles) were rendered. `
+      + `${formatTimecode(dropped[0])}–${formatTimecode(dropped[dropped.length - 1])} has no detail sheet; `
+      + 'narrow --detail or prepare that range in its own job dir.',
+  };
+};
+
 export const prepareAgentLabeling = async (
   input: PrepareAgentLabelingInput,
   deps: PrepareAgentLabelingDeps,
 ): Promise<PrepareAgentLabelingResult> => {
   const dir = path.resolve(input.outputDir);
   const framesDir = path.join(dir, FRAMES_DIR);
-  const framesTmpDir = path.join(dir, `${FRAMES_DIR}.tmp-${process.pid}`);
+  const framesTmpDir = path.join(dir, `${FRAMES_TMP_PREFIX}${process.pid}`);
   const labelsDir = path.join(dir, LABELS_DIR);
   const statePath = path.join(dir, PREPARE_STATE_FILE);
   const requestPath = path.join(dir, LABELING_REQUEST_FILE);
@@ -609,7 +625,9 @@ export const prepareAgentLabeling = async (
     const chunks = chunkTimes(clamp(selectMotionFrameTimes(window, motionRows)), MAX_TILES_PER_SHEET);
     const detailRange = input.detail ? overlapRange(window, input.detail) : null;
     if (detailRange) {
-      chunks.push(...chunkTimes(clamp(uniformFrameTimes(detailRange.startS, detailRange.endS, DETAIL_FPS)), MAX_TILES_PER_SHEET));
+      const detail = capDetailSheets(shotId, chunkTimes(clamp(uniformFrameTimes(detailRange.startS, detailRange.endS, DETAIL_FPS)), MAX_TILES_PER_SHEET));
+      if (detail.warning) warnings.push(detail.warning);
+      chunks.push(...detail.chunks);
     }
     chunks.forEach((chunk, sheetIndex) => {
       sheetPlans.push({
@@ -743,8 +761,6 @@ export interface LabelingStatus {
 
 type LabelBatchRead = { ok: true; batch: AgentLabelBatch } | { ok: false; errors: string[] };
 
-const labelFileNameFor = (batchId: string): string => `${batchId}.json`;
-
 const statMtimeMs = (filePath: string): number | null => {
   try {
     return fs.statSync(filePath).mtimeMs;
@@ -875,25 +891,21 @@ export const mergeAgentLabels = async (
   const sceneIdByShotId = new Map<string, string>();
   const labeledBy = new Map<string, { agent: string; model: string }>();
 
-  // Only the request's own batch files, sorted by name: B001 before B002, so a later batch wins a repeated shot.
-  const presentFiles = fs.existsSync(labelsDir) ? fs.readdirSync(labelsDir).filter((name) => name.toLowerCase().endsWith('.json')) : [];
-  const requestedFiles = new Set(request.batches.map((batch) => labelFileNameFor(batch.batchId)));
-  const batchFiles = presentFiles.filter((name) => requestedFiles.has(name)).sort();
-  for (const name of presentFiles.filter((file) => !requestedFiles.has(file)).sort()) {
+  const labelFiles = listLabelFiles(labelsDir, request.batches.map((batch) => batch.batchId));
+  for (const name of labelFiles.unexpected) {
     labelWarnings.push(`${LABELS_DIR}/${name} is not a batch file of this prepare run (expected ${LABELS_DIR}/<batchId>.json); it was ignored.`);
   }
   const progress = (stage: AnalysisProgress['stage'], shotsDone: number, message: string): void => {
     deps.onProgress?.({ stage, shotsTotal: state.windows.length, shotsDone, status: 'running', message });
   };
-  progress('label', 0, `Reading ${batchFiles.length} label batch file(s)`);
+  progress('label', 0, `Reading ${labelFiles.byBatch.size} label batch file(s)`);
   const preparedAtMs = Date.parse(state.createdAt);
-  for (const fileName of batchFiles) {
-    const batchName = path.basename(fileName, path.extname(fileName));
-    const filePath = path.join(labelsDir, fileName);
+  // Sorted by name: B001 before B002, so a later batch wins a repeated shot.
+  for (const [batchName, filePath] of labelFiles.byBatch) {
     // prepare never deletes labels/, so a file older than the current prepare run may describe other shots.
     const writtenAtMs = statMtimeMs(filePath);
     if (Number.isFinite(preparedAtMs) && writtenAtMs !== null && writtenAtMs < preparedAtMs) {
-      labelWarnings.push(`${batchName}: ${LABELS_DIR}/${fileName} is older than this prepare run (${state.createdAt}); it may label the shots of an earlier run.`);
+      labelWarnings.push(`${batchName}: ${LABELS_DIR}/${path.basename(filePath)} is older than this prepare run (${state.createdAt}); it may label the shots of an earlier run.`);
     }
     const read = readLabelBatchFile(filePath);
     if (!read || !read.ok) {
@@ -1079,8 +1091,10 @@ export const labelingStatus = (dir: string): LabelingStatus => {
   const pendingBatches: string[] = [];
   const invalidBatches: LabelingStatus['invalidBatches'] = [];
   const validBatches: Array<{ batchId: string; shotIds: string[] }> = [];
+  const labelFiles = listLabelFiles(labelsDir, request.batches.map((batch) => batch.batchId));
   for (const batch of request.batches) {
-    const read = readLabelBatchFile(path.join(labelsDir, labelFileNameFor(batch.batchId)));
+    const filePath = labelFiles.byBatch.get(batch.batchId);
+    const read = filePath ? readLabelBatchFile(filePath) : null;
     if (!read) {
       pendingBatches.push(batch.batchId);
       continue;
@@ -1096,16 +1110,12 @@ export const labelingStatus = (dir: string): LabelingStatus => {
   const incompleteBatches = validBatches
     .map((batch) => ({ batchId: batch.batchId, missingShotIds: batch.shotIds.filter((shotId) => !labeledShotIds.has(shotId)) }))
     .filter((batch) => batch.missingShotIds.length > 0);
-  const requestedFiles = new Set(request.batches.map((batch) => labelFileNameFor(batch.batchId)));
-  const unexpectedFiles = (fs.existsSync(labelsDir) ? fs.readdirSync(labelsDir) : [])
-    .filter((name) => name.toLowerCase().endsWith('.json') && !requestedFiles.has(name))
-    .sort();
   return {
     shotCount: request.shots.length,
     labeledShots: labeledShotIds.size,
     pendingBatches,
     incompleteBatches,
     invalidBatches,
-    unexpectedFiles,
+    unexpectedFiles: labelFiles.unexpected,
   };
 };

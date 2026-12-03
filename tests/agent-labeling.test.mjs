@@ -198,6 +198,21 @@ test('uniformFrameTimes returns nothing for a non-positive fps or an empty windo
   assert.deepEqual(uniformFrameTimes(10, 10, 4), []);
 });
 
+test('capDetailSheets keeps 20 detail sheets per shot and names the dropped time range', async () => {
+  const { capDetailSheets } = await import('../dist-electron/main/services/agentLabeling.js');
+  const chunk = (index) => Array.from({ length: 12 }, (_, tile) => index * 3 + tile * 0.25);
+  const within = Array.from({ length: 20 }, (_, index) => chunk(index));
+  assert.deepEqual(capDetailSheets('S001', within), { chunks: within, warning: null });
+
+  const over = Array.from({ length: 23 }, (_, index) => chunk(index));
+  const capped = capDetailSheets('S001', over);
+  assert.equal(capped.chunks.length, 20);
+  assert.deepEqual(capped.chunks, over.slice(0, 20));
+  assert.match(capped.warning, /S001/);
+  assert.match(capped.warning, /--detail/);
+  assert.ok(capped.warning.includes('00:01:00.000') && capped.warning.includes('00:01:08.750'), capped.warning);
+});
+
 test('buildMotionProfileArgs samples at 4 fps without disk frame output', () => {
   const args = buildMotionProfileArgs({ ffmpegPath: 'ffmpeg', videoPath: '/tmp/in.mp4' });
   assert.ok(args.join(' ').includes('fps=4'));
@@ -1100,6 +1115,43 @@ test('mergeAgentLabels reads only the request batch files and reports the others
     assert.equal(result.labeledShots, 1, 'the stray file must not label S002');
     assert.ok(result.labelWarnings.some((warning) => warning.includes('B001-fixed.json') && /ignored/.test(warning)), result.labelWarnings.join('\n'));
     assert.equal(readAnalysis(result).shots.find((shot) => shot.id === 'S002').claims.shotSize.evidenceLevel, 'UNKNOWN');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('listLabelFiles matches <batchId>.json exactly and reports every other json as unexpected', async () => {
+  const { listLabelFiles } = await import('../dist-electron/main/services/agentLabelFiles.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-label-files-'));
+  try {
+    const labelsDir = path.join(dir, 'labels');
+    fs.mkdirSync(labelsDir);
+    for (const name of ['B001.json', 'b002.json', 'notes.json']) fs.writeFileSync(path.join(labelsDir, name), '{}', 'utf8');
+    const listed = listLabelFiles(labelsDir, ['B001', 'B002']);
+    assert.deepEqual([...listed.byBatch.keys()], ['B001']);
+    assert.equal(listed.byBatch.get('B001'), path.join(labelsDir, 'B001.json'));
+    assert.deepEqual(listed.unexpected, ['b002.json', 'notes.json'], 'a case-mismatched file is unexpected, not a batch file');
+
+    const missing = listLabelFiles(path.join(dir, 'absent'), ['B001']);
+    assert.equal(missing.byBatch.size, 0);
+    assert.deepEqual(missing.unexpected, []);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a case-mismatched label file is unexpected for both labelingStatus and mergeAgentLabels', async () => {
+  const dir = writeJobDir('flucto-label-case-');
+  try {
+    fs.writeFileSync(path.join(dir, 'labels', 'b001.json'), JSON.stringify(labelBatch('B001', [{ shotId: 'S001', shotSize: 'ms' }])), 'utf8');
+    const status = labelingStatus(dir);
+    assert.deepEqual(status.pendingBatches, ['B001', 'B002']);
+    assert.deepEqual(status.unexpectedFiles, ['b001.json']);
+    assert.equal(status.labeledShots, 0);
+
+    const result = await mergeAgentLabels(dir, { keepFrames: true, exports: [] }, {});
+    assert.equal(result.labeledShots, 0, 'merge reads the same files status reports');
+    assert.ok(result.labelWarnings.some((warning) => warning.includes('b001.json') && /ignored/.test(warning)), result.labelWarnings.join('\n'));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
