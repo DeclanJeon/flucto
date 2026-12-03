@@ -84,7 +84,7 @@ flucto analyze merge ./job --export action-shots,prompt-blocks --json
 
 - `--craft <taxonomy dir>`가 있으면 기법 매칭을 하고, 없으면 건너뛴다.
 - 성공하면 작업 폴더의 `frames/`는 삭제된다. 시트를 남기려면 `--keep-frames`.
-- 산출물: `analysis.json`(정본), `timeline.csv`, `beats.csv`, `dialogue.csv`, `timeline.md`, `--export`에 따라 `action_shots.csv`, `prompt_blocks.md`(초안).
+- 산출물: `analysis.json`(정본), `timeline.csv`, `beats.csv`, `dialogue.csv`, `timeline.md`, `timeline.json`(데스크톱 타임라인 뷰어용 모델), `--export`에 따라 `action_shots.csv`, `prompt_blocks.md`(초안).
 
 ## 근거 수준과 한계
 

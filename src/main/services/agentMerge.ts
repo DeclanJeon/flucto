@@ -30,7 +30,7 @@ import {
 import { assignAgentScenes, writeStructuredAnalysisReport, type AgentSceneProposalFromBatch } from './analysisReport.js';
 import { matchTechniques, shotIdFor } from './cinematicAnalysis.js';
 import { loadCraftTaxonomy } from './craftTaxonomy.js';
-import { writeTimelineExports, type TimelineExportData, type TimelineShot } from './timelineExports.js';
+import { writeTimelineExports, writeTimelineJson, type TimelineJsonData, type TimelineShot } from './timelineExports.js';
 
 /** A beat read off a tile timecode may land a frame outside the measured cut. */
 const BEAT_RANGE_TOLERANCE_S = 0.05;
@@ -112,13 +112,14 @@ const toSemanticLabels = (label: AgentShotLabel): ShotSemanticLabels => {
 
 const FALLBACK_SCENE_RATIONALE = 'fallback: no agent scene proposal';
 
-/** Timeline input with the final scene ids; shots the agent left out get a synthesized SC-U scene. */
-const buildTimelineExportData = (
+/** Timeline input (exports and viewer file) with the final scene ids; shots the agent left out get a synthesized SC-U scene. */
+const buildTimelineJsonData = (
   state: PrepareState,
   observations: ShotObservation[],
   labels: Map<string, AgentShotLabel>,
   proposals: AgentSceneProposal[],
-): TimelineExportData => {
+  labeledBy: Array<{ agent: string; model: string }>,
+): TimelineJsonData => {
   // Merge already applied the scene rule to these proposals; this only re-derives the ids.
   const assignment = assignAgentScenes(observations, proposals.map((proposal) => ({ batchId: null, proposal })));
   const shots: TimelineShot[] = observations.map((observation) => ({
@@ -131,12 +132,23 @@ const buildTimelineExportData = (
     camera: state.camera?.[observation.shotId] ?? null,
   }));
   const scenes: AgentSceneProposal[] = [];
+  const fallbackSceneIds = new Set<string>();
   for (const sceneId of new Set(shots.map((shot) => shot.sceneId))) {
     const shotIds = shots.filter((shot) => shot.sceneId === sceneId).map((shot) => shot.shotId);
     const proposal = assignment.proposalBySceneId.get(sceneId);
+    if (!proposal) fallbackSceneIds.add(sceneId);
     scenes.push(proposal ? { ...proposal, shotIds } : { sceneId, shotIds, rationale: FALLBACK_SCENE_RATIONALE });
   }
-  return { shots, scenes, segmentation: state.segmentation, videoName: path.basename(state.videoPath), dialogueSource: state.dialogueSource };
+  return {
+    shots,
+    scenes,
+    segmentation: state.segmentation,
+    videoName: path.basename(state.videoPath),
+    dialogueSource: state.dialogueSource,
+    source: { videoPath: state.videoPath, videoName: path.basename(state.videoPath), durationS: state.probe.durationS, sourceUrl: state.sourceUrl },
+    labeledBy,
+    fallbackSceneIds,
+  };
 };
 
 /**
@@ -279,7 +291,8 @@ export const mergeAgentLabels = async (
 
   // The timeline files are written first so the manifest can list them as artifacts.
   progress('emit', observations.length, 'Writing the timeline exports');
-  const timelinePaths = writeTimelineExports(resolved, buildTimelineExportData(state, observations, labels, scenes), opts.exports);
+  const timelineData = buildTimelineJsonData(state, observations, labels, scenes, Array.from(labeledBy.values()));
+  const timelinePaths = [...writeTimelineExports(resolved, timelineData, opts.exports), writeTimelineJson(resolved, timelineData)];
 
   progress('emit', observations.length, 'Writing the analysis report');
   const structured = await writeStructuredAnalysisReport({

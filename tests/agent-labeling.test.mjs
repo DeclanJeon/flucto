@@ -24,6 +24,7 @@ import { AGENT_LABELING_INSTRUCTIONS } from '../dist-electron/main/services/agen
 import { CAMERA_MOTIONS, SHOT_ANGLES, SHOT_BEAT_ROLES, SHOT_SIZES, THREAT_LEVELS } from '../dist-electron/shared/agentLabelTypes.js';
 import { labelingStatus, mergeAgentLabels } from '../dist-electron/main/services/agentLabeling.js';
 import { assignAgentScenes, writeStructuredAnalysisReport } from '../dist-electron/main/services/analysisReport.js';
+import { parseTimelineJson } from '../dist-electron/shared/timelineModel.js';
 import { buildPromptBlocks, writeTimelineExports } from '../dist-electron/main/services/timelineExports.js';
 
 const baseBatch = () => ({ batchId: 'B001', labeledBy: { agent: 'pi', model: 'm' }, shots: [{ shotId: 'S001' }] });
@@ -953,7 +954,7 @@ test('mergeAgentLabels rejects an unknown shotId and an out-of-range beat while 
     assert.equal(result.signalOnlyShots, 1);
     assert.equal(result.shotlogPath, null);
     assert.equal(result.techniquesPath, null);
-    assert.deepEqual(result.timelinePaths.map((file) => path.basename(file)), ['timeline.csv', 'beats.csv', 'dialogue.csv', 'timeline.md']);
+    assert.deepEqual(result.timelinePaths.map((file) => path.basename(file)), ['timeline.csv', 'beats.csv', 'dialogue.csv', 'timeline.md', 'timeline.json']);
     assert.ok(result.labelErrors.some((error) => error.includes('S999')), result.labelErrors.join('\n'));
     assert.ok(result.labelErrors.some((error) => /beat/i.test(error) && error.includes('S001')), result.labelErrors.join('\n'));
     const data = readAnalysis(result);
@@ -1655,7 +1656,7 @@ test('mergeAgentLabels with exports action-shots and prompt-blocks writes every 
   });
   try {
     const result = await mergeAgentLabels(dir, { keepFrames: false, exports: ['action-shots', 'prompt-blocks'] }, {});
-    const names = ['timeline.csv', 'beats.csv', 'dialogue.csv', 'timeline.md', 'action_shots.csv', 'prompt_blocks.md'];
+    const names = ['timeline.csv', 'beats.csv', 'dialogue.csv', 'timeline.md', 'action_shots.csv', 'prompt_blocks.md', 'timeline.json'];
     assert.deepEqual(result.timelinePaths.map((file) => path.basename(file)), names);
     for (const name of names) assert.ok(fs.existsSync(path.join(dir, name)), name);
     const manifest = JSON.parse(fs.readFileSync(result.manifestPath, 'utf8'));
@@ -1667,6 +1668,76 @@ test('mergeAgentLabels with exports action-shots and prompt-blocks writes every 
     assert.ok(!markdown.includes('범위 밖'), 'beats rejected by merge are not exported');
     assert.ok(readCsvText(path.join(dir, 'dialogue.csv')).includes('S001,0.2,1,첫 대사,false,subs-file:ko'));
     assert.ok(readCsvText(path.join(dir, 'beats.csv')).includes('S001,0.5,0.5,contact,타격'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('mergeAgentLabels writes a timeline.json the viewer can parse, with final scenes and filtered beats', async () => {
+  const dir = writeJobDir('flucto-merge-timeline-json-', {
+    batches: {
+      B001: labelBatch('B001', [
+        { shotId: 'S001', shotSize: 'ms', beats: [{ t: 0.5, event: '타격', role: 'contact' }, { t: 9, event: '범위 밖', role: 'release' }] },
+      ], [{ sceneId: 'SC-A001', shotIds: ['S001'], location: '골목', summary: '추격', rationale: '같은 장소' }]),
+    },
+    dialogue: { S001: [{ startS: 0.2, endS: 1, text: '첫 대사', spansCut: false }] },
+    camera: { S002: { panPxPerS: 3, tiltPxPerS: 0, zoomTrend: null, method: 'vidstabdetect' } },
+  });
+  try {
+    const result = await mergeAgentLabels(dir, { keepFrames: true, exports: [] }, {});
+    const jsonPath = path.join(dir, 'timeline.json');
+    assert.ok(result.timelinePaths.includes(jsonPath));
+    const parsed = parseTimelineJson(JSON.parse(fs.readFileSync(jsonPath, 'utf8')));
+    assert.equal(parsed.ok, true, parsed.ok ? '' : parsed.errors.join('\n'));
+    const { model } = parsed;
+    assert.equal(model.version, 1);
+    assert.deepEqual(model.source, {
+      videoPath: path.join(dir, 'input.mp4'), videoName: 'input.mp4', durationS: 3, sourceUrl: null,
+    });
+    assert.deepEqual(model.segmentationMode, { mode: 'full', reason: null });
+    assert.deepEqual(model.dialogueSource, { kind: 'subs-file', language: 'ko', automatic: null });
+    assert.deepEqual(model.labeledBy, [{ agent: 'pi', model: 'test-vision' }]);
+    assert.deepEqual(model.evidence, { labels: 'INFERRED', dialogue: 'SOURCE_CONFIRMED', cameraMotion: 'OBSERVED' });
+    assert.deepEqual(model.shots.map((shot) => [shot.shotId, shot.sceneId, shot.startS, shot.endS]), [
+      ['S001', 'SC-A001', 0, 1.5],
+      ['S002', 'SC-U001', 1.5, 3],
+    ]);
+    assert.deepEqual(model.scenes.map((scene) => [scene.sceneId, scene.shotIds, scene.fallback]), [
+      ['SC-A001', ['S001'], false],
+      ['SC-U001', ['S002'], true],
+    ]);
+    assert.equal(model.scenes[0].location, '골목');
+    assert.equal(model.scenes[0].summary, '추격');
+    assert.equal(model.scenes[0].rationale, '같은 장소');
+    assert.equal(model.scenes[1].location, null);
+    assert.equal(model.scenes[1].rationale, 'fallback: no agent scene proposal');
+    assert.equal(model.shots[0].label.shotSize, 'ms');
+    assert.deepEqual(model.shots[0].label.beats, [{ t: 0.5, tRel: 0.5, event: '타격', role: 'contact' }]);
+    assert.deepEqual(model.shots[0].dialogue, [{ startS: 0.2, endS: 1, text: '첫 대사', spansCut: false }]);
+    assert.equal(model.shots[0].camera, null);
+    assert.equal(model.shots[1].label, null);
+    assert.deepEqual(model.shots[1].camera, { panPxPerS: 3, tiltPxPerS: 0, zoomTrend: null, method: 'vidstabdetect' });
+    assert.ok(!JSON.stringify(model).includes('범위 밖'), 'beats rejected by merge are not exported');
+    const manifest = JSON.parse(fs.readFileSync(result.manifestPath, 'utf8'));
+    assert.ok(manifest.artifactFiles.includes('timeline.json'), manifest.artifactFiles.join(','));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('mergeAgentLabels writes timeline.json even with no labels, and a re-merge rewrites it identically', async () => {
+  const dir = writeJobDir('flucto-merge-timeline-json-empty-');
+  try {
+    await mergeAgentLabels(dir, { keepFrames: true, exports: [] }, {});
+    const first = fs.readFileSync(path.join(dir, 'timeline.json'), 'utf8');
+    const model = JSON.parse(first);
+    assert.deepEqual(model.labeledBy, []);
+    assert.ok(model.shots.every((shot) => shot.label === null));
+    assert.ok(model.scenes.every((scene) => scene.fallback === true));
+    await mergeAgentLabels(dir, { keepFrames: true, exports: [] }, {});
+    assert.equal(fs.readFileSync(path.join(dir, 'timeline.json'), 'utf8'), first);
+    const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
+    assert.equal(manifest.artifactFiles.filter((name) => name === 'timeline.json').length, 1);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

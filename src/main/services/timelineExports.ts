@@ -17,6 +17,15 @@ import type {
 import { CAMERA_MOTIONS, SHOT_ANGLES, SHOT_BEAT_ROLES, SHOT_SIZES, THREAT_LEVELS } from '../../shared/agentLabelTypes.js';
 import type { SegmentationMode } from '../../shared/analysisTypes.js';
 import { formatTimecode } from '../../shared/analysisTypes.js';
+import {
+  TIMELINE_EVIDENCE,
+  TIMELINE_JSON_FILE,
+  parseTimelineJson,
+  type TimelineModel,
+  type TimelineScene,
+  type TimelineShotLabel,
+  type TimelineShot as ViewerShot,
+} from '../../shared/timelineModel.js';
 import { writeCsvFile } from '../analysis/csvWriter.js';
 
 /** Agent labels and platform captions are untrusted text; these CSVs are advertised for spreadsheets. */
@@ -39,6 +48,14 @@ export interface TimelineExportData {
   /** Source file name shown in the timeline.md header. */
   videoName?: string;
   dialogueSource?: LabelingRequest['dialogueSource'];
+}
+
+/** What the viewer file needs beyond the CSV/markdown exports. */
+export interface TimelineJsonData extends TimelineExportData {
+  source: TimelineModel['source'];
+  labeledBy: TimelineModel['labeledBy'];
+  /** Scene ids merge synthesized because no agent proposal covered their shots. */
+  fallbackSceneIds: ReadonlySet<string>;
 }
 
 export type TimelineExportKind = 'action-shots' | 'prompt-blocks';
@@ -320,4 +337,61 @@ export const writeTimelineExports = (dir: string, data: TimelineExportData, expo
   if (exports.includes('action-shots')) writeActionShotsCsv(target('action_shots.csv'), data.shots);
   if (exports.includes('prompt-blocks')) fs.writeFileSync(target('prompt_blocks.md'), buildPromptBlocksMarkdown(data.shots), 'utf8');
   return paths;
+};
+
+/** Builds the viewer model; beats are the ones merge accepted, each with its offset from the shot start. */
+export const buildTimelineModel = (data: TimelineJsonData): TimelineModel => {
+  const shots: ViewerShot[] = data.shots.map((shot) => {
+    const { label } = shot;
+    let timelineLabel: TimelineShotLabel | null = null;
+    if (label) {
+      const { beats, ...rest } = label;
+      timelineLabel = beats ? { ...rest, beats: [...beats].sort((x, y) => x.t - y.t).map((beat) => ({ ...beat, tRel: round3(beat.t - shot.startS) })) } : rest;
+    }
+    return {
+      shotId: shot.shotId,
+      sceneId: shot.sceneId,
+      startS: shot.startS,
+      endS: shot.endS,
+      label: timelineLabel,
+      dialogue: shot.dialogue,
+      camera: shot.camera,
+    };
+  });
+  const shotById = new Map(shots.map((shot) => [shot.shotId, shot]));
+  const scenes: TimelineScene[] = data.scenes.map((scene) => {
+    const members = scene.shotIds.map((shotId) => shotById.get(shotId)).filter((shot): shot is ViewerShot => shot !== undefined);
+    return {
+      sceneId: scene.sceneId,
+      startS: Math.min(...members.map((shot) => shot.startS)),
+      endS: Math.max(...members.map((shot) => shot.endS)),
+      shotIds: scene.shotIds,
+      location: scene.location ?? null,
+      summary: scene.summary ?? null,
+      rationale: scene.rationale ?? null,
+      fallback: data.fallbackSceneIds.has(scene.sceneId),
+    };
+  });
+  return {
+    version: 1,
+    source: data.source,
+    segmentationMode: data.segmentation,
+    dialogueSource: data.dialogueSource ?? { kind: 'none', language: null, automatic: null },
+    labeledBy: data.labeledBy,
+    evidence: TIMELINE_EVIDENCE,
+    scenes,
+    shots,
+  };
+};
+
+/** Writes timeline.json (the only file the viewer reads) into `dir` and returns its path. */
+export const writeTimelineJson = (dir: string, data: TimelineJsonData): string => {
+  const model = buildTimelineModel(data);
+  // A model the viewer would reject is a bug in this writer, not bad input.
+  const check = parseTimelineJson(model);
+  if (!check.ok) throw new Error(`${TIMELINE_JSON_FILE} would be invalid: ${check.errors.join('; ')}`);
+  fs.mkdirSync(dir, { recursive: true });
+  const filePath = path.join(dir, TIMELINE_JSON_FILE);
+  fs.writeFileSync(filePath, `${JSON.stringify(model, null, 2)}\n`, 'utf8');
+  return filePath;
 };
