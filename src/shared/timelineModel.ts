@@ -88,21 +88,64 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 const isFiniteNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 const isString = (value: unknown): value is string => typeof value === 'string';
 const isNullableString = (value: unknown): boolean => value === null || isString(value);
+const isOptionalString = (value: unknown): boolean => value === undefined || isNullableString(value);
+const isOptionalStringArray = (value: unknown): boolean => value === undefined || (Array.isArray(value) && value.every(isString));
 
+/** A zero-length cut is allowed: a scene candidate at the very end of the video produces one. */
 const checkRange = (owner: Record<string, unknown>, label: string, errors: string[]): void => {
   const startOk = isFiniteNumber(owner.startS);
   const endOk = isFiniteNumber(owner.endS);
   if (!startOk) errors.push(`${label}: startS must be a finite number.`);
   if (!endOk) errors.push(`${label}: endS must be a finite number.`);
-  if (startOk && endOk && (owner.startS as number) >= (owner.endS as number)) errors.push(`${label}: startS must be less than endS.`);
+  if (startOk && endOk && (owner.startS as number) > (owner.endS as number)) errors.push(`${label}: startS must not be greater than endS.`);
 };
 
+/** Every scalar label field the detail panel prints as text. */
+const LABEL_TEXT_FIELDS = [
+  'shotId', 'shotSize', 'angle', 'composition', 'cameraMotion', 'cameraAxis', 'lensFeel', 'transitionIn',
+  'lightingType', 'lightDirection', 'palette', 'contrast', 'location', 'environment', 'timeOfDay',
+  'background', 'directionNotes', 'narrativeFunction', 'screenDirection', 'zone', 'segment', 'threatInFrame', 'beatRole',
+] as const;
+const LABEL_LIST_FIELDS = ['technique', 'props', 'unseen'] as const;
+const CHARACTER_TEXT_FIELDS = ['ref', 'role', 'expression', 'pose', 'gazeDirection', 'action'] as const;
+
+const checkCharacters = (characters: unknown, owner: string, errors: string[]): void => {
+  if (characters === undefined) return;
+  if (!Array.isArray(characters)) {
+    errors.push(`${owner}: label characters must be an array.`);
+    return;
+  }
+  characters.forEach((character, index) => {
+    if (!isRecord(character)) {
+      errors.push(`${owner}: label characters ${index} must be an object.`);
+      return;
+    }
+    const textOk = CHARACTER_TEXT_FIELDS.every((field) => isOptionalString(character[field]));
+    const speakerOk = character.speakerGuess === undefined || character.speakerGuess === null || typeof character.speakerGuess === 'boolean';
+    if (!textOk || !speakerOk) errors.push(`${owner}: label characters ${index} needs string or null fields.`);
+  });
+};
+
+/** Checks every label field the viewer renders, so a hand-edited file cannot crash the panel mid-render. */
 const checkLabel = (label: unknown, owner: string, errors: string[]): void => {
-  if (label === null) return;
+  if (label === null || label === undefined) return;
   if (!isRecord(label)) {
     errors.push(`${owner}: label must be an object or null.`);
     return;
   }
+  for (const field of LABEL_TEXT_FIELDS) {
+    if (!isOptionalString(label[field])) errors.push(`${owner}: label ${field} must be a string or null.`);
+  }
+  for (const field of LABEL_LIST_FIELDS) {
+    if (!isOptionalStringArray(label[field])) errors.push(`${owner}: label ${field} must be an array of strings.`);
+  }
+  if (!(label.lineup === undefined || label.lineup === null || typeof label.lineup === 'boolean')) {
+    errors.push(`${owner}: label lineup must be a boolean or null.`);
+  }
+  if (!(label.confidence === undefined || label.confidence === null || (isFiniteNumber(label.confidence) && label.confidence >= 0 && label.confidence <= 1))) {
+    errors.push(`${owner}: label confidence must be a number between 0 and 1, or null.`);
+  }
+  checkCharacters(label.characters, owner, errors);
   if (label.beats === undefined) return;
   if (!Array.isArray(label.beats)) {
     errors.push(`${owner}: label beats must be an array.`);
@@ -172,6 +215,7 @@ export const parseTimelineJson = (value: unknown): ParseTimelineResult => {
   if (!scenes) errors.push('scenes must be an array.');
   if (!shots) errors.push('shots must be an array.');
 
+  const shotRanges = new Map<string, { startS: number; endS: number }>();
   const shotRecords: Record<string, unknown>[] = [];
   for (const [index, shot] of (shots ?? []).entries()) {
     if (!isRecord(shot) || !isString(shot.shotId) || !isString(shot.sceneId)) {
@@ -185,6 +229,7 @@ export const parseTimelineJson = (value: unknown): ParseTimelineResult => {
     checkLabel(shot.label, owner, errors);
     checkDialogue(shot.dialogue, owner, errors);
     checkCamera(shot.camera, owner, errors);
+    if (isFiniteNumber(shot.startS) && isFiniteNumber(shot.endS)) shotRanges.set(owner, { startS: shot.startS, endS: shot.endS });
     shotRecords.push(shot);
   }
   shotRecords.forEach((shot, index) => {
@@ -207,6 +252,10 @@ export const parseTimelineJson = (value: unknown): ParseTimelineResult => {
     if (typeof scene.fallback !== 'boolean') errors.push(`${owner}: fallback must be a boolean.`);
     for (const shotId of scene.shotIds as string[]) {
       if (!shotIds.has(shotId)) errors.push(`${owner}: shotIds names ${shotId}, which is not a shot.`);
+      const range = shotRanges.get(shotId);
+      if (range && isFiniteNumber(scene.startS) && isFiniteNumber(scene.endS) && (scene.startS > range.startS || scene.endS < range.endS)) {
+        errors.push(`${owner}: startS and endS must span shot ${shotId} (${range.startS}–${range.endS}).`);
+      }
     }
   }
   for (const shot of shotRecords) {
@@ -216,12 +265,21 @@ export const parseTimelineJson = (value: unknown): ParseTimelineResult => {
   return errors.length > 0 ? { ok: false, errors } : { ok: true, model: value as unknown as TimelineModel };
 };
 
-/** The shot playing at time `t`: ranges are half-open [start, end); past the end the last shot, before 0 the first. */
+/**
+ * The shot playing at time `t`: ranges are half-open [start, end); before the first shot the first one.
+ * In a gap between shots, and past the end, the last shot that has already started.
+ */
 export const shotAt = (model: TimelineModel, t: number): TimelineShot | null => {
   const { shots } = model;
   if (shots.length === 0) return null;
   if (!(t >= shots[0].startS)) return shots[0];
-  return shots.find((shot) => t >= shot.startS && t < shot.endS) ?? shots[shots.length - 1];
+  const playing = shots.find((shot) => t >= shot.startS && t < shot.endS);
+  if (playing) return playing;
+  let started = shots[0];
+  for (const shot of shots) {
+    if (shot.startS <= t) started = shot;
+  }
+  return started;
 };
 
 /** The neighbouring shot, clamped at both ends; null when `shotId` is not in the model. */
@@ -236,7 +294,9 @@ const clampPct = (value: number): number => Math.min(100, Math.max(0, value));
 /**
  * Bar geometry in percent of the duration. A cut narrower than MIN_BAR_WIDTH_PCT is widened
  * to it and the wider cuts give up the difference, so the widths never add up to more than 100
- * and no bar reaches past the right edge.
+ * and no bar reaches past the right edge. Bars are then laid out left to right: a cut that
+ * continues the previous one starts where that one ended, so a widened cut pushes its
+ * neighbours right instead of being drawn over by them.
  */
 export const barSegments = (items: BarItem[], durationS: number): BarSegment[] => {
   if (!(durationS > 0) || !Number.isFinite(durationS)) return items.map((item) => ({ id: item.id, leftPct: 0, widthPct: 0 }));
@@ -252,11 +312,22 @@ export const barSegments = (items: BarItem[], durationS: number): BarSegment[] =
     const wideScale = wideTotal > roomForWide + PCT_EPSILON ? roomForWide / wideTotal : 1;
     widths = rawWidths.map((width, index) => (narrow[index] ? MIN_BAR_WIDTH_PCT : width * wideScale));
   }
-  return items.map((item, index) => ({
-    id: item.id,
-    leftPct: Math.min(clampPct((item.startS / durationS) * 100), 100 - widths[index]),
-    widthPct: widths[index],
-  }));
+  const lefts: number[] = [];
+  let cursor = 0;
+  items.forEach((item, index) => {
+    const previous = items[index - 1];
+    const contiguous = previous !== undefined && item.startS <= previous.endS + PCT_EPSILON;
+    const wanted = contiguous ? cursor : Math.max(clampPct((item.startS / durationS) * 100), cursor);
+    const left = Math.min(wanted, 100 - widths[index]);
+    lefts.push(left);
+    cursor = left + widths[index];
+  });
+  // A bar pushed off the right edge pulls its predecessors left; the widths total at most 100, so this stays inside the track.
+  for (let index = items.length - 2; index >= 0; index -= 1) {
+    const maxLeft = lefts[index + 1] - widths[index];
+    if (lefts[index] > maxLeft) lefts[index] = Math.max(0, maxLeft);
+  }
+  return items.map((item, index) => ({ id: item.id, leftPct: lefts[index], widthPct: widths[index] }));
 };
 
 /** Every accepted beat of every shot as one time-ordered list with its position on the timeline bar. */

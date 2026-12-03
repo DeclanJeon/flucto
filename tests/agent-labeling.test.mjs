@@ -763,7 +763,7 @@ const MERGE_SHOT_IDS = ['S001', 'S002'];
 const mergeSignals = () => ({ motion: 0.2, cutScoreMax: 0.9, lumaMean: 100, lumaStddev: 5, brightnessTrend: 0.1, audioRmsMean: null, silenceRatio: null });
 
 /** A prepare job dir without running ffmpeg: merge only reads prepare-state.json and labels/. */
-const writeJobDir = (prefix, { batches = {}, dialogue = {}, camera = {} } = {}) => {
+const writeJobDir = (prefix, { batches = {}, dialogue = {}, camera = {}, windows = MERGE_WINDOWS } = {}) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   const videoPath = path.join(dir, 'input.mp4');
   fs.writeFileSync(videoPath, 'test-video-placeholder');
@@ -776,7 +776,7 @@ const writeJobDir = (prefix, { batches = {}, dialogue = {}, camera = {} } = {}) 
     videoSha256: 'a'.repeat(64),
     probe: { path: videoPath, durationS: 3, width: 320, height: 240, fps: 10, hasAudio: false },
     segmentation,
-    windows: MERGE_WINDOWS,
+    windows,
     signals: Object.fromEntries(MERGE_SHOT_IDS.map((shotId) => [shotId, mergeSignals()])),
     camera: Object.fromEntries(MERGE_SHOT_IDS.map((shotId) => [shotId, camera[shotId] ?? null])),
     dialogue: Object.fromEntries(MERGE_SHOT_IDS.map((shotId) => [shotId, dialogue[shotId] ?? []])),
@@ -789,7 +789,7 @@ const writeJobDir = (prefix, { batches = {}, dialogue = {}, camera = {} } = {}) 
     version: 1, instructions: 'test', schemaPath: 'schema.json', labelsDir: path.join(dir, 'labels'), batchSize: 1,
     segmentationMode: segmentation, dialogueSource,
     batches: MERGE_SHOT_IDS.map((shotId, index) => ({ batchId: `B00${index + 1}`, shotIds: [shotId] })),
-    shots: MERGE_WINDOWS.map((window, index) => ({
+    shots: windows.map((window, index) => ({
       shotId: MERGE_SHOT_IDS[index], startS: window.startS, endS: window.endS,
       startTimecode: '00:00:00.000', endTimecode: '00:00:01.500', sheets: [], signals: mergeSignals(),
       cameraMotionMeasured: null, dialogue: state.dialogue[MERGE_SHOT_IDS[index]],
@@ -1720,6 +1720,24 @@ test('mergeAgentLabels writes a timeline.json the viewer can parse, with final s
     assert.ok(!JSON.stringify(model).includes('범위 밖'), 'beats rejected by merge are not exported');
     const manifest = JSON.parse(fs.readFileSync(result.manifestPath, 'utf8'));
     assert.ok(manifest.artifactFiles.includes('timeline.json'), manifest.artifactFiles.join(','));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('mergeAgentLabels still writes timeline.json when the last window has zero length', async () => {
+  const dir = writeJobDir('flucto-merge-timeline-json-zero-', {
+    windows: [
+      { index: 0, startS: 0, endS: 3, cutType: 'HARD-CUT', outgoingBoundaryCandidate: null },
+      { index: 1, startS: 3, endS: 3, cutType: 'HARD-CUT', outgoingBoundaryCandidate: null },
+    ],
+  });
+  try {
+    const result = await mergeAgentLabels(dir, { keepFrames: true, exports: [] }, {});
+    assert.ok(result.timelinePaths.includes(path.join(dir, 'timeline.json')));
+    const parsed = parseTimelineJson(JSON.parse(fs.readFileSync(path.join(dir, 'timeline.json'), 'utf8')));
+    assert.equal(parsed.ok, true, parsed.ok ? '' : parsed.errors.join('\n'));
+    assert.deepEqual(parsed.model.shots.map((shot) => [shot.shotId, shot.startS, shot.endS]), [['S001', 0, 3], ['S002', 3, 3]]);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

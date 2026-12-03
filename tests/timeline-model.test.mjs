@@ -68,7 +68,19 @@ test('parseTimelineJson rejects non-finite numbers and inverted ranges', () => {
   assert.match(parseErrors(inverted), /S002.*startS/);
   const equal = buildModel();
   equal.scenes[0] = { ...equal.scenes[0], endS: 0 };
-  assert.match(parseErrors(equal), /SC-A001.*startS/);
+  assert.match(parseErrors(equal), /SC-A001/);
+});
+
+test('parseTimelineJson accepts a zero-length shot but still requires its scene to span it', () => {
+  const zeroLength = buildModel();
+  zeroLength.shots[2] = { ...zeroLength.shots[2], startS: 10, endS: 10 };
+  zeroLength.scenes[1] = { ...zeroLength.scenes[1], startS: 10, endS: 10 };
+  const parsed = parseTimelineJson(zeroLength);
+  assert.equal(parsed.ok, true, parsed.ok ? '' : parsed.errors.join('\n'));
+
+  const tooShortScene = buildModel();
+  tooShortScene.scenes[1] = { ...tooShortScene.scenes[1], endS: 8 };
+  assert.match(parseErrors(tooShortScene), /SC-U001.*S003/);
 });
 
 test('parseTimelineJson rejects inconsistent shot and scene ids', () => {
@@ -81,6 +93,34 @@ test('parseTimelineJson rejects inconsistent shot and scene ids', () => {
   const duplicate = buildModel();
   duplicate.shots[1] = { ...duplicate.shots[1], shotId: 'S001' };
   assert.match(parseErrors(duplicate), /S001.*duplicate|duplicate.*S001/i);
+});
+
+test('parseTimelineJson rejects every label field the detail panel would render wrongly', () => {
+  const withLabel = (label) => {
+    const model = buildModel();
+    model.shots[1] = { ...model.shots[1], label: { shotId: 'S002', ...label } };
+    return model;
+  };
+  assert.match(parseErrors(withLabel({ segment: 5 })), /S002.*segment/i);
+  assert.match(parseErrors(withLabel({ shotSize: ['mcu'] })), /S002.*shotSize/i);
+  assert.match(parseErrors(withLabel({ threatInFrame: 1 })), /S002.*threatInFrame/i);
+  assert.match(parseErrors(withLabel({ beatRole: {} })), /S002.*beatRole/i);
+  assert.match(parseErrors(withLabel({ lineup: 'yes' })), /S002.*lineup/i);
+  assert.match(parseErrors(withLabel({ confidence: 2 })), /S002.*confidence/i);
+  assert.match(parseErrors(withLabel({ confidence: Number.NaN })), /S002.*confidence/i);
+  assert.match(parseErrors(withLabel({ props: 'x' })), /S002.*props/i);
+  assert.match(parseErrors(withLabel({ unseen: [3] })), /S002.*unseen/i);
+  assert.match(parseErrors(withLabel({ technique: {} })), /S002.*technique/i);
+  assert.match(parseErrors(withLabel({ characters: {} })), /S002.*characters/i);
+  assert.match(parseErrors(withLabel({ characters: ['주인공'] })), /S002.*characters/i);
+  assert.match(parseErrors(withLabel({ characters: [{ ref: '주인공', expression: 7 }] })), /S002.*characters/i);
+
+  const ok = parseTimelineJson(withLabel({
+    segment: 'action', shotSize: 'mcu', threatInFrame: 'full', beatRole: 'attack', lineup: true, confidence: 0.8,
+    props: ['칼'], unseen: ['배경'], technique: ['slow-motion'],
+    characters: [{ ref: '주인공', expression: null, action: '직진', speakerGuess: false }],
+  }));
+  assert.equal(ok.ok, true, ok.ok ? '' : ok.errors.join('\n'));
 });
 
 test('parseTimelineJson rejects malformed labels, beats, dialogue and camera', () => {
@@ -111,6 +151,18 @@ test('shotAt resolves half-open ranges and clamps outside the timeline', () => {
   assert.equal(shotAt(model, 99).shotId, 'S003');
   assert.equal(shotAt(model, -1).shotId, 'S001');
   assert.equal(shotAt({ ...model, shots: [], scenes: [] }, 1), null);
+});
+
+test('shotAt stays on the last cut that already started when the time falls in a gap', () => {
+  const gapped = buildModel();
+  gapped.shots[1] = { ...gapped.shots[1], startS: 2, endS: 3 };
+  gapped.scenes[0] = { ...gapped.scenes[0], endS: 3 };
+  gapped.scenes[1] = { ...gapped.scenes[1], startS: 6 };
+  const { model } = parseTimelineJson(gapped);
+  assert.equal(shotAt(model, 4).shotId, 'S002', 'a time in the gap belongs to the cut before it, not to the last cut');
+  assert.equal(shotAt(model, 5.99).shotId, 'S002');
+  assert.equal(shotAt(model, 6).shotId, 'S003');
+  assert.equal(shotAt(model, 99).shotId, 'S003');
 });
 
 test('adjacentShot steps by one and clamps at both ends', () => {
@@ -154,6 +206,43 @@ test('barSegments clamps to 0-100, keeps tiny cuts clickable and never exceeds 1
   const crowded = barSegments(Array.from({ length: 500 }, (_, index) => ({ id: `s${index}`, startS: index / 50, endS: (index + 1) / 50 })), 10);
   assert.ok(crowded.reduce((sum, segment) => sum + segment.widthPct, 0) <= 100 + 1e-9);
   for (const segment of crowded) assert.ok(segment.leftPct >= 0 && segment.leftPct + segment.widthPct <= 100 + 1e-9);
+});
+
+test('barSegments never lets one bar start before the previous one ends', () => {
+  const noOverlap = (segments, label) => {
+    for (const [index, segment] of segments.entries()) {
+      assert.ok(segment.leftPct >= -1e-9, `${label}: ${segment.id} starts at ${segment.leftPct}`);
+      assert.ok(segment.leftPct + segment.widthPct <= 100 + 1e-9, `${label}: ${segment.id} ends past 100`);
+      const previous = segments[index - 1];
+      if (previous) assert.ok(previous.leftPct + previous.widthPct <= segment.leftPct + 1e-9, `${label}: ${segment.id} overlaps ${previous.id}`);
+    }
+  };
+
+  const tiny = barSegments([
+    { id: 'a', startS: 0, endS: 4.999 },
+    { id: 'tiny', startS: 4.999, endS: 5 },
+    { id: 'b', startS: 5, endS: 10 },
+  ], 10);
+  noOverlap(tiny, 'tiny');
+  assert.ok(tiny[1].widthPct >= 0.4 - 1e-9);
+  assert.ok(tiny[1].leftPct >= 49.5, `the widened cut keeps its place in time (${tiny[1].leftPct})`);
+
+  const zeroLength = barSegments([
+    { id: 'a', startS: 0, endS: 9 },
+    { id: 'zero', startS: 10, endS: 10 },
+  ], 10);
+  noOverlap(zeroLength, 'zero length');
+  assert.ok(zeroLength[1].widthPct >= 0.4 - 1e-9, 'a zero-length cut still gets the minimum width');
+
+  const gapped = barSegments([
+    { id: 'a', startS: 0, endS: 1 },
+    { id: 'b', startS: 6, endS: 7 },
+  ], 10);
+  noOverlap(gapped, 'gapped');
+  assert.ok(Math.abs(gapped[1].leftPct - 60) < 1e-9, 'a cut after a gap keeps its real position');
+
+  const manyCuts = barSegments(Array.from({ length: 600 }, (_, index) => ({ id: `s${index}`, startS: index / 60, endS: (index + 1) / 60 })), 10);
+  noOverlap(manyCuts, '600 cuts');
 });
 
 test('barSegments tolerates a zero duration', () => {
