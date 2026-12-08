@@ -24,6 +24,9 @@ import {
   segmentShots,
   samplingWindows,
   computeShotSignals,
+  detectAudioOnsets,
+  detectSubcutCandidates,
+  detectTempoSegments,
   parseProbeJson,
 } from '../dist-electron/main/analysis/ffmpegSignals.js';
 import {
@@ -577,4 +580,89 @@ test('parseProbeJson clamps container duration to shorter video stream duration'
     format: { duration: '12.5' },
   });
   assert.equal(parseProbeJson(fallbackStdout, 'no-stream-dur.mp4').durationS, 12.5);
+});
+
+test('detectSubcutCandidates finds internal peaks in long shots (>4 s) and skips short shots', () => {
+  const motionRows = [
+    { frameIndex: 1, ptsS: 1.0, metrics: { 'lavfi.scene_score': 0.05 } },
+    { frameIndex: 2, ptsS: 2.0, metrics: { 'lavfi.scene_score': 0.22 } },
+    { frameIndex: 3, ptsS: 2.2, metrics: { 'lavfi.scene_score': 0.18 } }, // within 0.5 s of 2.0 -> merged
+    { frameIndex: 4, ptsS: 4.1, metrics: { 'lavfi.scene_score': 0.19 } },
+  ];
+  assert.deepEqual(detectSubcutCandidates({ startS: 0, endS: 6 }, motionRows), [2, 4.1]);
+  assert.deepEqual(detectSubcutCandidates({ startS: 0, endS: 4 }, motionRows), []);
+});
+
+test('detectAudioOnsets catches >=6 dB spikes above floor and ignores flat/silent audio', () => {
+  const audioRmsRows = [
+    { frameIndex: 0, ptsS: 0.25, metrics: { 'lavfi.astats.Overall.RMS_level': -36 } },
+    { frameIndex: 1, ptsS: 0.5, metrics: { 'lavfi.astats.Overall.RMS_level': -35 } },
+    { frameIndex: 2, ptsS: 0.75, metrics: { 'lavfi.astats.Overall.RMS_level': -18 } }, // +17 dB spike
+    { frameIndex: 3, ptsS: 1.0, metrics: { 'lavfi.astats.Overall.RMS_level': -34 } },
+    { frameIndex: 4, ptsS: 1.5, metrics: { 'lavfi.astats.Overall.RMS_level': -20 } }, // +14 dB spike
+  ];
+  assert.deepEqual(detectAudioOnsets({ startS: 0, endS: 2 }, audioRmsRows), [0.75, 1.5]);
+
+  const flatRows = [
+    { frameIndex: 0, ptsS: 0.25, metrics: { 'lavfi.astats.Overall.RMS_level': -25 } },
+    { frameIndex: 1, ptsS: 0.5, metrics: { 'lavfi.astats.Overall.RMS_level': -24 } },
+    { frameIndex: 2, ptsS: 0.75, metrics: { 'lavfi.astats.Overall.RMS_level': -23 } },
+  ];
+  assert.deepEqual(detectAudioOnsets({ startS: 0, endS: 2 }, flatRows), []);
+});
+
+test('detectTempoSegments detects slow_motion and fast_action inside active shots and skips static shots', () => {
+  const activeMotion = [
+    { frameIndex: 1, ptsS: 0.5, metrics: { 'lavfi.scene_score': 0.05 } },
+    { frameIndex: 2, ptsS: 0.75, metrics: { 'lavfi.scene_score': 0.01 } },
+    { frameIndex: 3, ptsS: 1.0, metrics: { 'lavfi.scene_score': 0.01 } },
+    { frameIndex: 4, ptsS: 1.25, metrics: { 'lavfi.scene_score': 0.01 } },
+    { frameIndex: 5, ptsS: 1.5, metrics: { 'lavfi.scene_score': 0.04 } },
+    { frameIndex: 6, ptsS: 1.75, metrics: { 'lavfi.scene_score': 0.12 } },
+    { frameIndex: 7, ptsS: 2.0, metrics: { 'lavfi.scene_score': 0.14 } },
+    { frameIndex: 8, ptsS: 2.25, metrics: { 'lavfi.scene_score': 0.04 } },
+  ];
+  const segments = detectTempoSegments({ startS: 0, endS: 3 }, activeMotion);
+  assert.equal(segments.length, 2);
+  assert.equal(segments[0].kind, 'slow_motion');
+  assert.equal(segments[0].startS, 0.75);
+  assert.equal(segments[0].endS, 1.25);
+  assert.equal(segments[1].kind, 'fast_action');
+  assert.equal(segments[1].startS, 1.75);
+  assert.equal(segments[1].endS, 2.0);
+
+  const staticMotion = activeMotion.map((row) => ({ ...row, metrics: { 'lavfi.scene_score': 0.005 } }));
+  assert.deepEqual(detectTempoSegments({ startS: 0, endS: 3 }, staticMotion), []);
+});
+
+test('computeShotSignals includes optional subcutCandidatesS, audioOnsetsS and tempoSegments only when present', () => {
+  const window = { index: 0, startS: 0, endS: 5, cutType: 'HARD-CUT' };
+  const plain = computeShotSignals(window, [], [], [], [], false, []);
+  assert.equal('subcutCandidatesS' in plain, false);
+  assert.equal('audioOnsetsS' in plain, false);
+  assert.equal('tempoSegments' in plain, false);
+
+  const rich = computeShotSignals(
+    window,
+    [],
+    [],
+    [],
+    [
+      { frameIndex: 0, ptsS: 0.25, metrics: { 'lavfi.astats.Overall.RMS_level': -35 } },
+      { frameIndex: 1, ptsS: 0.5, metrics: { 'lavfi.astats.Overall.RMS_level': -18 } },
+      { frameIndex: 2, ptsS: 0.75, metrics: { 'lavfi.astats.Overall.RMS_level': -32 } },
+    ],
+    true,
+    [
+      { frameIndex: 1, ptsS: 0.5, metrics: { 'lavfi.scene_score': 0.05 } },
+      { frameIndex: 2, ptsS: 0.75, metrics: { 'lavfi.scene_score': 0.01 } },
+      { frameIndex: 3, ptsS: 1.0, metrics: { 'lavfi.scene_score': 0.01 } },
+      { frameIndex: 4, ptsS: 1.25, metrics: { 'lavfi.scene_score': 0.01 } },
+      { frameIndex: 5, ptsS: 1.5, metrics: { 'lavfi.scene_score': 0.2 } },
+      { frameIndex: 6, ptsS: 1.75, metrics: { 'lavfi.scene_score': 0.22 } },
+    ],
+  );
+  assert.deepEqual(rich.subcutCandidatesS, [1.75]);
+  assert.deepEqual(rich.audioOnsetsS, [0.5]);
+  assert.equal(rich.tempoSegments?.length, 2);
 });

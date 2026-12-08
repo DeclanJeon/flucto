@@ -15,8 +15,15 @@ import type {
   ShotDialogue,
 } from '../../shared/agentLabelTypes.js';
 import { CAMERA_MOTIONS, SHOT_ANGLES, SHOT_BEAT_ROLES, SHOT_SIZES, THREAT_LEVELS } from '../../shared/agentLabelTypes.js';
-import type { SegmentationMode } from '../../shared/analysisTypes.js';
+import type { SegmentationMode, ShotSignals } from '../../shared/analysisTypes.js';
 import { formatTimecode } from '../../shared/analysisTypes.js';
+import {
+  formatCauseChain,
+  mapActionSegment,
+  type ActionLintSummary,
+  type ActionShotRow,
+} from '../analysis/actionLintSummary.js';
+import type { ContinuityDiffSummary, ContinuityTransitionDiff } from '../analysis/continuityDiff.js';
 import {
   TIMELINE_EVIDENCE,
   TIMELINE_JSON_FILE,
@@ -39,6 +46,7 @@ export interface TimelineShot {
   label: AgentShotLabel | null;
   dialogue: ShotDialogue[];
   camera: CameraMotionMeasure | null;
+  signals?: ShotSignals;
 }
 
 export interface TimelineExportData {
@@ -48,6 +56,8 @@ export interface TimelineExportData {
   /** Source file name shown in the timeline.md header. */
   videoName?: string;
   dialogueSource?: LabelingRequest['dialogueSource'];
+  continuityDiff?: ContinuityDiffSummary;
+  actionLintSummary?: ActionLintSummary | null;
 }
 
 /** What the viewer file needs beyond the CSV/markdown exports. */
@@ -58,7 +68,7 @@ export interface TimelineJsonData extends TimelineExportData {
   fallbackSceneIds: ReadonlySet<string>;
 }
 
-export type TimelineExportKind = 'action-shots' | 'prompt-blocks';
+export type TimelineExportKind = 'action-shots' | 'prompt-blocks' | 'vpr-draft';
 
 export interface PromptBlock {
   startS: number;
@@ -83,8 +93,7 @@ const DES12_SHOT_SIZES = new Set<string>(SHOT_SIZES.filter((value) => value !== 
 const DES12_ANGLES = new Set<string>(SHOT_ANGLES.filter((value) => value !== 'other'));
 const DES12_CAMERA_MOVES = new Set<string>(CAMERA_MOTIONS.filter((value) => value !== 'other' && value !== 'zoom'));
 
-/** `dialogue` is DES-12's release stretch; establishing/other/null have no DES-12 segment and become UNKNOWN. */
-const DES12_SEGMENTS = new Set<string>(['action', 'setpiece', 'release']);
+/** `dialogue` and `establishing` map to DES-12's release stretch; `other`/null become UNKNOWN. */
 const DES12_THREAT_LEVELS = new Set<string>(THREAT_LEVELS);
 const DES12_BEAT_ROLES = new Set<string>(SHOT_BEAT_ROLES);
 
@@ -93,7 +102,7 @@ const sortedBeats = (label: AgentShotLabel | null): AgentBeat[] => [...(label?.b
 const textOrUnknown = (value: string | null | undefined): string => (value && value.trim() ? value : UNKNOWN);
 /** action_lint wants `yes|no`, not `true|false`. */
 const yesNoOrUnknown = (value: boolean | null | undefined): string => (typeof value === 'boolean' ? (value ? 'yes' : 'no') : UNKNOWN);
-const segmentCell = (value: string | null | undefined): string => (value === 'dialogue' ? 'release' : des12OrUnknown(value, DES12_SEGMENTS));
+const segmentCell = (value: string | null | undefined): string => mapActionSegment(value);
 const des12OrUnknown = (value: string | null | undefined, vocabulary: Set<string>): string => (value && vocabulary.has(value) ? value : UNKNOWN);
 /** The schema bounds confidence to 0–1; an older batch file outside that range carries no usable score. */
 const confidenceCell = (value: number | null | undefined): number | '' =>
@@ -144,18 +153,32 @@ const writeDialogueCsv = (filePath: string, shots: TimelineShot[], source: Label
   writeCsvFile(filePath, ['shot_id', 'start_s', 'end_s', 'text', 'spans_cut', 'source'], rows, CSV_OPTIONS);
 };
 
+export const buildActionShotRows = (shots: TimelineShot[]): ActionShotRow[] => shots.map((shot) => {
+  const label = shot.label;
+  const beats = sortedBeats(label);
+  return {
+    cut: shot.shotId,
+    t_start: round3(shot.startS),
+    t_end: round3(shot.endS),
+    segment: segmentCell(label?.segment),
+    zone: textOrUnknown(label?.zone),
+    screen_dir: textOrUnknown(label?.screenDirection),
+    shot_size: des12OrUnknown(label?.shotSize, DES12_SHOT_SIZES),
+    angle: des12OrUnknown(label?.angle, DES12_ANGLES),
+    camera_move: des12OrUnknown(label?.cameraMotion, DES12_CAMERA_MOVES),
+    threat_in_frame: des12OrUnknown(label?.threatInFrame, DES12_THREAT_LEVELS),
+    beat_role: des12OrUnknown(label?.beatRole, DES12_BEAT_ROLES),
+    cause_chain: formatCauseChain(beats),
+    lineup: yesNoOrUnknown(label?.lineup),
+  };
+});
+
 const writeActionShotsCsv = (filePath: string, shots: TimelineShot[]): void => {
-  writeCsvFile(filePath, ACTION_SHOT_COLUMNS, shots.map((shot) => {
-    const label = shot.label;
-    const beats = sortedBeats(label);
-    return [
-      shot.shotId, round3(shot.startS), round3(shot.endS), segmentCell(label?.segment), textOrUnknown(label?.zone), textOrUnknown(label?.screenDirection),
-      des12OrUnknown(label?.shotSize, DES12_SHOT_SIZES), des12OrUnknown(label?.angle, DES12_ANGLES), des12OrUnknown(label?.cameraMotion, DES12_CAMERA_MOVES), des12OrUnknown(label?.threatInFrame, DES12_THREAT_LEVELS),
-      des12OrUnknown(label?.beatRole, DES12_BEAT_ROLES),
-      beats.length > 0 ? beats.map((beat) => beat.event).join(' > ') : UNKNOWN,
-      yesNoOrUnknown(label?.lineup),
-    ];
-  }), CSV_OPTIONS);
+  const rows = buildActionShotRows(shots);
+  writeCsvFile(filePath, ACTION_SHOT_COLUMNS, rows.map((row) => [
+    row.cut, row.t_start, row.t_end, row.segment, row.zone, row.screen_dir,
+    row.shot_size, row.angle, row.camera_move, row.threat_in_frame, row.beat_role, row.cause_chain, row.lineup,
+  ]), CSV_OPTIONS);
 };
 
 const formatDuration = (seconds: number): string => `${round3(Math.max(0, seconds)).toFixed(2)}s`;
@@ -186,6 +209,15 @@ const describeShotLines = (shot: TimelineShot): string[] => {
   if (shot.camera) {
     lines.push(`- 측정 카메라 움직임: pan ${shot.camera.panPxPerS} px/s, tilt ${shot.camera.tiltPxPerS} px/s, zoom ${shot.camera.zoomTrend ?? 'n/a'}`);
   }
+  if (shot.signals?.audioOnsetsS?.length) {
+    lines.push(`- 오디오 임팩트 후보(OBSERVED): ${shot.signals.audioOnsetsS.map((t) => `${t}s`).join(', ')}`);
+  }
+  if (shot.signals?.tempoSegments?.length) {
+    lines.push(`- 속도 변화 후보(OBSERVED): ${shot.signals.tempoSegments.map((seg) => `${seg.startS}–${seg.endS}s (${seg.kind}, x${seg.relativePace})`).join(', ')}`);
+  }
+  if (shot.signals?.subcutCandidatesS?.length) {
+    lines.push(`- 내부 컷 후보(OBSERVED): ${shot.signals.subcutCandidatesS.map((t) => `${t}s`).join(', ')}`);
+  }
   return lines;
 };
 
@@ -213,6 +245,36 @@ const buildTimelineMarkdown = (data: TimelineExportData): string => {
     for (const shot of group) {
       lines.push(`### ${shot.shotId} ${formatRange(shot.startS, shot.endS)} (${formatDuration(shot.endS - shot.startS)})`, ...describeShotLines(shot), '');
     }
+  }
+  const lint = data.actionLintSummary;
+  if (lint && (lint.metrics.actionCuts > 0 || lint.metrics.setpieceCuts > 0)) {
+    const pct = (value: number | null): string => (value === null ? 'n/a' : `${Math.round(value * 100)}%`);
+    lines.push(
+      '## DES-12 액션 리듬 요약',
+      '',
+      `- 액션/세트피스 컷: ${lint.metrics.actionCuts} / ${lint.metrics.setpieceCuts} (release ${lint.metrics.releaseCuts})`,
+      `- Action ASL: ${lint.metrics.actionAslS !== null ? `${lint.metrics.actionAslS.toFixed(2)}s` : 'n/a'} · Macro/ECU ${pct(lint.metrics.macroEcuRatio)} · Low/Top/POV ${pct(lint.metrics.dynamicAngleRatio)} · 위협 노출 ${pct(lint.metrics.threatRatio)} · 이동 카메라 ${pct(lint.metrics.movingCameraRatio)} · lineup ${lint.metrics.lineupCount}`,
+      `- 판정: ${lint.passed ? 'PASS (0 findings)' : `FAIL (${lint.findings.length} finding(s))`}`,
+    );
+    for (const finding of lint.findings.slice(0, 12)) {
+      lines.push(`  - [${finding.code}] ${finding.target}: ${finding.message}`);
+    }
+    lines.push('');
+  }
+  const continuity = data.continuityDiff;
+  if (continuity && continuity.changes.length > 0) {
+    lines.push('## 연속성 변화 요약', '');
+    for (const change of continuity.changes) {
+      const parts: string[] = [];
+      if (change.charactersAdded.length > 0) parts.push(`인물 +[${change.charactersAdded.join(', ')}]`);
+      if (change.charactersDropped.length > 0) parts.push(`인물 -[${change.charactersDropped.join(', ')}]`);
+      if (change.propsAdded.length > 0) parts.push(`소품 +[${change.propsAdded.join(', ')}]`);
+      if (change.propsDropped.length > 0) parts.push(`소품 -[${change.propsDropped.join(', ')}]`);
+      if (change.screenDirectionFlipped) parts.push('화면 방향 반전(180° 주의)');
+      const scope = change.sameScene ? '같은 씬' : '씬 전환';
+      lines.push(`- [${change.severity.toUpperCase()}] ${change.fromShotId} → ${change.toShotId} (${scope}): ${parts.join(' · ')}`);
+    }
+    lines.push('');
   }
   return `${lines.join('\n')}\n`;
 };
@@ -321,6 +383,174 @@ const buildPromptBlocksMarkdown = (shots: TimelineShot[]): string => {
   return `${lines.join('\n')}\n`;
 };
 
+const MAX_VPR_GEN_BLOCK_S = 15;
+
+const formatShortStamp = (seconds: number): string => {
+  const safe = Math.max(0, seconds);
+  const mins = Math.floor(safe / 60);
+  const secs = safe - mins * 60;
+  return `${String(mins).padStart(2, '0')}:${secs.toFixed(1).padStart(4, '0')}`;
+};
+
+const dominantValue = (values: Array<string | null | undefined>): string | null => {
+  const counts = new Map<string, number>();
+  for (const raw of values) {
+    const val = raw?.trim();
+    if (!val) continue;
+    counts.set(val, (counts.get(val) ?? 0) + 1);
+  }
+  let best: string | null = null;
+  let bestCount = 0;
+  for (const [val, count] of counts) {
+    if (count > bestCount) {
+      best = val;
+      bestCount = count;
+    }
+  }
+  return best;
+};
+
+const groupVprBlocks = (shots: TimelineShot[]): Array<{ genId: string; startS: number; endS: number; shots: TimelineShot[] }> => {
+  const blocks: Array<{ startS: number; endS: number; shots: TimelineShot[] }> = [];
+  for (const shot of shots) {
+    const current = blocks[blocks.length - 1];
+    if (current && shot.endS - current.startS <= MAX_VPR_GEN_BLOCK_S + EPSILON) {
+      current.endS = shot.endS;
+      current.shots.push(shot);
+    } else {
+      blocks.push({ startS: shot.startS, endS: shot.endS, shots: [shot] });
+    }
+  }
+  return blocks.map((block, index) => ({
+    genId: `GEN-${String(index + 1).padStart(2, '0')}`,
+    startS: round3(block.startS),
+    endS: round3(block.endS),
+    shots: block.shots,
+  }));
+};
+
+/** Builds a DES-45 action_timeline / VPR draft skeleton from merged shot labels & OBSERVED signals. */
+export const buildVprDraftMarkdown = (data: TimelineExportData): string => {
+  const lines: string[] = [
+    `# VPR / Action Timeline 초안${data.videoName ? ` — ${data.videoName}` : ''}`,
+    '',
+    '> 에이전트 추정(INFERRED) 라벨과 ffmpeg 측정(OBSERVED) 신호로 생성한 DES-45 타임라인 초안입니다.',
+    '> 대사 원문은 DES-12 §9에 따라 복제하지 않으며, 큐 존재 여부만 표시합니다.',
+    '',
+  ];
+
+  const castMap = new Map<string, { firstShot: string; roles: Set<string> }>();
+  const propMap = new Map<string, string[]>();
+  for (const shot of data.shots) {
+    for (const ch of shot.label?.characters ?? []) {
+      const ref = ch.ref.trim();
+      if (!ref) continue;
+      const entry = castMap.get(ref) ?? { firstShot: shot.shotId, roles: new Set<string>() };
+      if (ch.role?.trim()) entry.roles.add(ch.role.trim());
+      castMap.set(ref, entry);
+    }
+    for (const prop of shot.label?.props ?? []) {
+      const p = prop.trim();
+      if (!p) continue;
+      const list = propMap.get(p) ?? [];
+      if (!list.includes(shot.shotId)) list.push(shot.shotId);
+      propMap.set(p, list);
+    }
+  }
+
+  const dominantLoc = dominantValue(data.shots.map((s) => s.label?.location));
+  const dominantEnv = dominantValue(data.shots.map((s) => s.label?.environment));
+  const dominantLight = dominantValue(data.shots.map((s) => s.label?.lightingType));
+  const dominantPalette = dominantValue(data.shots.map((s) => s.label?.palette));
+
+  lines.push('## 1. Cast / Props / Look 기준 (자동 집계)', '');
+  if (castMap.size > 0) {
+    for (const [ref, info] of castMap) {
+      const roles = info.roles.size > 0 ? ` (${Array.from(info.roles).join(', ')})` : '';
+      lines.push(`- **Cast**: ${ref}${roles} — 첫 등장 ${info.firstShot}`);
+    }
+  } else {
+    lines.push('- **Cast**: 미라벨링');
+  }
+  if (propMap.size > 0) {
+    for (const [prop, shotIds] of propMap) {
+      lines.push(`- **Prop**: ${prop} (${shotIds.join(', ')})`);
+    }
+  }
+  const lookParts = [
+    dominantLoc ? `장소 ${dominantLoc}` : null,
+    dominantEnv ? `환경 ${dominantEnv}` : null,
+    dominantLight ? `조명 ${dominantLight}` : null,
+    dominantPalette ? `색감 ${dominantPalette}` : null,
+  ].filter(Boolean);
+  if (lookParts.length > 0) lines.push(`- **Look**: ${lookParts.join(' · ')}`);
+  lines.push('');
+
+  const diffByTargetShot = new Map<string, ContinuityTransitionDiff>();
+  for (const change of data.continuityDiff?.changes ?? []) {
+    diffByTargetShot.set(change.toShotId, change);
+  }
+
+  lines.push('## 2. DES-45 Action Timeline 블록 (≤15s 단위 초안)', '');
+  for (const block of groupVprBlocks(data.shots)) {
+    const dur = round3(block.endS - block.startS).toFixed(2);
+    lines.push(`## ${block.genId} (${formatShortStamp(block.startS)}–${formatShortStamp(block.endS)}, ${dur}s) · ${block.shots.map((s) => s.shotId).join(', ')}`, '');
+    for (const shot of block.shots) {
+      const label = shot.label;
+      const segTag = joinPresent([label?.segment, label?.beatRole], ' / ');
+      lines.push(`### ${formatShortStamp(shot.startS)}–${formatShortStamp(shot.endS)} | ${shot.shotId}${segTag ? ` [${segTag}]` : ''}`);
+
+      const camParts = joinPresent([label?.shotSize, label?.angle, label?.cameraMotion, label?.lensFeel], ' · ');
+      const measuredCam = shot.camera
+        ? `측정(${shot.camera.method}): pan ${shot.camera.panPxPerS}, tilt ${shot.camera.tiltPxPerS}, zoom ${shot.camera.zoomTrend ?? 'n/a'}`
+        : null;
+      const camLine = joinPresent([camParts || null, measuredCam], ' | ');
+      if (camLine) lines.push(`- Camera: ${camLine}`);
+
+      const castLine = (label?.characters ?? []).map(describeCharacter).join(', ');
+      if (castLine) lines.push(`- Cast: ${castLine}`);
+      if (label?.props?.length) lines.push(`- Props: ${label.props.join(', ')}`);
+
+      const beats = sortedBeats(label);
+      if (beats.length > 0) {
+        lines.push(`- Beats: ${beats.map((b) => `+${round3(b.t - shot.startS).toFixed(2)}s [${b.role}] ${b.event}`).join(' → ')}`);
+      }
+      if (shot.signals?.tempoSegments?.length) {
+        lines.push(`- Tempo(OBSERVED): ${shot.signals.tempoSegments.map((s) => `${s.startS}–${s.endS}s ${s.kind} (x${s.relativePace})`).join(', ')}`);
+      }
+      if (shot.signals?.audioOnsetsS?.length) {
+        lines.push(`- Audio Onsets(OBSERVED): ${shot.signals.audioOnsetsS.map((t) => `${t}s`).join(', ')}`);
+      }
+      const cont = diffByTargetShot.get(shot.shotId);
+      if (cont) {
+        const cParts: string[] = [];
+        if (cont.charactersAdded.length) cParts.push(`+${cont.charactersAdded.join(', ')}`);
+        if (cont.charactersDropped.length) cParts.push(`-${cont.charactersDropped.join(', ')}`);
+        if (cont.propsAdded.length) cParts.push(`소품+${cont.propsAdded.join(', ')}`);
+        if (cont.propsDropped.length) cParts.push(`소품-${cont.propsDropped.join(', ')}`);
+        if (cont.screenDirectionFlipped) cParts.push('화면방향 반전');
+        lines.push(`- Continuity(${cont.severity}): ${cParts.join(' · ')}`);
+      }
+      if (shot.dialogue.length > 0) {
+        lines.push(`- Dialogue: 대사 큐 ${shot.dialogue.length}개 (참고용, 원문 복제 금지)`);
+      }
+      const noteParts = joinPresent([label?.directionNotes, label?.location, label?.lightingType], ' · ');
+      if (noteParts) lines.push(`- Notes: ${noteParts}`);
+      lines.push('');
+    }
+  }
+
+  if (data.actionLintSummary && data.actionLintSummary.findings.length > 0) {
+    lines.push('## 3. DES-12 액션 린트 참고', '');
+    for (const finding of data.actionLintSummary.findings) {
+      lines.push(`- [${finding.code}] ${finding.target}: ${finding.message}`);
+    }
+    lines.push('');
+  }
+
+  return `${lines.join('\n')}\n`;
+};
+
 /** Writes the timeline files into `dir` and returns their absolute paths. */
 export const writeTimelineExports = (dir: string, data: TimelineExportData, exports: TimelineExportKind[]): string[] => {
   fs.mkdirSync(dir, { recursive: true });
@@ -336,6 +566,7 @@ export const writeTimelineExports = (dir: string, data: TimelineExportData, expo
   fs.writeFileSync(target('timeline.md'), buildTimelineMarkdown(data), 'utf8');
   if (exports.includes('action-shots')) writeActionShotsCsv(target('action_shots.csv'), data.shots);
   if (exports.includes('prompt-blocks')) fs.writeFileSync(target('prompt_blocks.md'), buildPromptBlocksMarkdown(data.shots), 'utf8');
+  if (exports.includes('vpr-draft')) fs.writeFileSync(target('vpr_draft.md'), buildVprDraftMarkdown(data), 'utf8');
   return paths;
 };
 

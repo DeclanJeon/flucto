@@ -33,7 +33,7 @@ export type CliCommand =
   | 'version';
 
 export type AnalyzeSubcommand = 'prepare' | 'merge' | 'status';
-export type AnalyzeExport = 'action-shots' | 'prompt-blocks';
+export type AnalyzeExport = 'action-shots' | 'prompt-blocks' | 'vpr-draft';
 
 export type CliUpdateAction = 'check' | 'download' | 'apply';
 
@@ -136,7 +136,7 @@ const commandAliases: Record<string, CliCommand | 'channel'> = {
 const commands = new Set(Object.keys(commandAliases));
 
 const analyzeSubcommands = new Set<string>(['prepare', 'merge', 'status']);
-const analyzeExports = new Set<string>(['action-shots', 'prompt-blocks']);
+const analyzeExports = new Set<string>(['action-shots', 'prompt-blocks', 'vpr-draft']);
 
 export const analyzeSubcommandOf = (options: Pick<CliOptions, 'command' | 'positional'>): AnalyzeSubcommand | undefined => {
   if (options.command !== 'analyze') return undefined;
@@ -288,7 +288,7 @@ const parseExports = (value: OptionValue): AnalyzeExport[] => {
   const parts = value.flatMap((entry) => entry.split(',')).map((part) => part.trim()).filter(Boolean);
   const invalid = parts.filter((part) => !analyzeExports.has(part));
   if (invalid.length > 0) {
-    throw new CliUsageError(`--export must be action-shots and/or prompt-blocks (got: ${invalid.join(', ')}).`);
+    throw new CliUsageError(`--export must be action-shots, prompt-blocks, and/or vpr-draft (got: ${invalid.join(', ')}).`);
   }
   return [...new Set(parts)] as AnalyzeExport[];
 };

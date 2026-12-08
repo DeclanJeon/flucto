@@ -27,7 +27,7 @@ ${c.bold('Usage')}
       ${c.dim('(URL downloads require --allow-download; --history indexes recent successful mp4s; --dry-run estimates cost)')}
   flucto analyze prepare <videoPath|supported-HTTPS-URL> [-o DIR] [--allow-download] [--subs FILE|--sub-lang LANG] [--detail A-B] [--batch-size N] [--force] [--json]
       ${c.dim('(measures shots/timecodes/motion and renders timecoded contact sheets for the calling agent to label; -o is the job dir itself, re-run to resume)')}
-  flucto analyze merge <dir> [--craft DIR] [--keep-frames] [--export action-shots,prompt-blocks] [--json]
+  flucto analyze merge <dir> [--craft DIR] [--keep-frames] [--export action-shots,prompt-blocks,vpr-draft] [--json]
       ${c.dim('(merges labels/<batchId>.json into analysis.json + timeline.md; frames/ is deleted unless --keep-frames)')}
   flucto analyze status <dir> [--json]
       ${c.dim('(labeled X/Y shots, pending batches, invalid batches)')}
@@ -110,7 +110,7 @@ ${c.bold('Global options')}
   --detail A-B          analyze prepare: uniform 4 fps detail sheets for seconds A to B
   --batch-size N        analyze prepare: shots per label batch (1-50, default 10)
   --keep-frames         analyze merge: keep frames/ after a successful merge
-  --export LIST         analyze merge: action-shots and/or prompt-blocks (repeatable or comma list)
+  --export LIST         analyze merge: action-shots, prompt-blocks, and/or vpr-draft (repeatable or comma list)
 
 ${c.dim('Tip: set NO_COLOR=1 to disable ANSI colors.')}
 `;

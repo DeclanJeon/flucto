@@ -641,7 +641,7 @@ export const prepareAgentLabeling = async (
   const dialogueRecord: Record<string, ShotDialogue[]> = {};
   const shots: LabelingRequestShot[] = windows.map((window) => {
     const shotId = shotIdFor(window.index);
-    const shotSignals = computeShotSignals(window, sceneRows, lumaRows, silences, audioRmsRows, probe.hasAudio);
+    const shotSignals = computeShotSignals(window, sceneRows, lumaRows, silences, audioRmsRows, probe.hasAudio, motionRows);
     const shotDialogue = dialogueByShot.get(shotId) ?? [];
     signals[shotId] = shotSignals;
     dialogueRecord[shotId] = shotDialogue;

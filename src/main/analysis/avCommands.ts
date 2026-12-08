@@ -120,14 +120,14 @@ export interface AudioRmsInput {
   videoPath: string;
 }
 
-/** One audio RMS value per 48k-sample window, streamed as metadata without writing audio. */
+/** One audio RMS value per 12k-sample window (~0.25 s at 48 kHz), streamed as metadata without writing audio. */
 export const buildAudioRmsArgs = ({ ffmpegPath, videoPath }: AudioRmsInput): string[] => [
   ffmpegPath,
   '-hide_banner',
   '-nostats',
   '-loglevel', 'info',
   '-i', videoPath,
-  '-af', 'asetnsamples=n=48000:p=1,astats=metadata=1:reset=1,ametadata=print:key=lavfi.astats.Overall.RMS_level:file=-',
+  '-af', 'asetnsamples=n=12000:p=1,astats=metadata=1:reset=1,ametadata=print:key=lavfi.astats.Overall.RMS_level:file=-',
   '-vn',
   '-f', 'null',
   '-',

@@ -43,4 +43,8 @@ export const AGENT_LABELING_INSTRUCTIONS = [
   '   (sceneId, shotIds[], location, summary, rationale).',
   '   sceneId는 SC001 형식으로, 영숫자로 시작하고 영숫자와 ._:- 만 쓰며 128자 이하여야 합니다.',
   '   한 컷은 한 씬에만 넣습니다(중복 배정은 merge에서 거부됩니다).',
+  '10) 내부 컷 분할과 리듬 신호 힌트: signals.subcutCandidatesS(4초 이상 컷 안의 2차 전환 후보 초),',
+  '   signals.audioOnsetsS(오디오 임팩트 급등 초), signals.tempoSegments(slow_motion/fast_action 후보 구간)는',
+  '   모두 ffmpeg 측정 힌트(OBSERVED)입니다. 시트를 보고 컷 내부에 실제 장면/카메라 컷이 더 있다고 판단하면',
+  '   해당 컷 라벨에 splitAt: [초, ...]을 제안할 수 있으며, merge가 자동으로 S003a, S003b 형태로 분할합니다.',
 ].join('\n');

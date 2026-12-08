@@ -7,7 +7,7 @@
  */
 
 import { spawn } from 'child_process';
-import type { CutType, ShotSignals, VideoProbe } from '../../shared/analysisTypes.js';
+import type { CutType, ShotSignals, TempoSegment, VideoProbe } from '../../shared/analysisTypes.js';
 import {
   buildAudioRmsArgs,
   buildKeyframeArgs,
@@ -413,6 +413,168 @@ export const segmentShots = (
   return { windows, mode: 'full', reason: null };
 };
 
+const round3 = (value: number): number => Math.round(value * 1000) / 1000;
+const round2 = (value: number): number => Math.round(value * 100) / 100;
+
+const percentile = (sorted: number[], p: number): number => {
+  if (sorted.length === 0) return 0;
+  const idx = Math.min(sorted.length - 1, Math.max(0, Math.floor((sorted.length - 1) * p)));
+  return sorted[idx];
+};
+
+/**
+ * Secondary cut/morph candidates inside long shots (>4 s) from 4 fps motion rows.
+ * Returned timestamps are sorted ascending; never promotes them to confirmed cuts.
+ */
+export const detectSubcutCandidates = (
+  window: Pick<ShotWindow, 'startS' | 'endS'>,
+  motionRows: MetadataRow[],
+  options?: { minShotDurationS?: number; minScore?: number; minGapS?: number; maxCandidates?: number },
+): number[] => {
+  const minShotDurationS = options?.minShotDurationS ?? 4.0;
+  const minScore = options?.minScore ?? 0.15;
+  const minGapS = options?.minGapS ?? 0.5;
+  const maxCandidates = options?.maxCandidates ?? 5;
+  if (window.endS - window.startS <= minShotDurationS) return [];
+
+  const peaks: Array<{ ptsS: number; score: number }> = [];
+  for (const row of motionRows) {
+    if (row.ptsS < window.startS + minGapS || row.ptsS > window.endS - minGapS) continue;
+    const score = row.metrics['lavfi.scene_score'] ?? 0;
+    if (!Number.isFinite(score) || score < minScore) continue;
+    const prev = peaks[peaks.length - 1];
+    if (prev && row.ptsS - prev.ptsS < minGapS) {
+      if (score > prev.score) peaks[peaks.length - 1] = { ptsS: row.ptsS, score };
+      continue;
+    }
+    peaks.push({ ptsS: row.ptsS, score });
+  }
+  return peaks
+    .sort((a, b) => b.score - a.score || a.ptsS - b.ptsS)
+    .slice(0, maxCandidates)
+    .map((peak) => round3(peak.ptsS))
+    .sort((a, b) => a - b);
+};
+
+/**
+ * Transient audio impact / onset timestamps from RMS dB jumps inside a shot.
+ */
+export const detectAudioOnsets = (
+  window: Pick<ShotWindow, 'startS' | 'endS'>,
+  audioRmsRows: MetadataRow[],
+  options?: { minJumpDb?: number; floorDb?: number; minGapS?: number; maxOnsets?: number },
+): number[] => {
+  const minJumpDb = options?.minJumpDb ?? 6.0;
+  const floorDb = options?.floorDb ?? -35;
+  const minGapS = options?.minGapS ?? 0.4;
+  const maxOnsets = options?.maxOnsets ?? 8;
+
+  const rows = audioRmsRows
+    .filter((row) => row.ptsS >= window.startS && row.ptsS <= window.endS)
+    .map((row) => ({ ptsS: row.ptsS, db: row.metrics['lavfi.astats.Overall.RMS_level'] }))
+    .filter((row): row is { ptsS: number; db: number } => typeof row.db === 'number' && Number.isFinite(row.db))
+    .sort((a, b) => a.ptsS - b.ptsS);
+
+  if (rows.length < 3) return [];
+  const sortedDb = rows.map((row) => row.db).sort((a, b) => a - b);
+  const medianDb = percentile(sortedDb, 0.5);
+
+  const candidates: Array<{ ptsS: number; delta: number }> = [];
+  for (let i = 1; i < rows.length; i += 1) {
+    const curr = rows[i];
+    const delta = curr.db - rows[i - 1].db;
+    const aboveMedian = curr.db - medianDb;
+    if (curr.db >= floorDb && delta >= minJumpDb && (aboveMedian >= 3.0 || delta >= 9.0)) {
+      const prev = candidates[candidates.length - 1];
+      if (prev && curr.ptsS - prev.ptsS < minGapS) {
+        if (delta > prev.delta) candidates[candidates.length - 1] = { ptsS: curr.ptsS, delta };
+        continue;
+      }
+      candidates.push({ ptsS: curr.ptsS, delta });
+    }
+  }
+
+  return candidates
+    .sort((a, b) => b.delta - a.delta || a.ptsS - b.ptsS)
+    .slice(0, maxOnsets)
+    .map((candidate) => round3(candidate.ptsS))
+    .sort((a, b) => a - b);
+};
+
+/**
+ * Speed-ramp / slow-motion / fast-action candidate windows from 4 fps motion rows.
+ */
+export const detectTempoSegments = (
+  window: Pick<ShotWindow, 'startS' | 'endS'>,
+  motionRows: MetadataRow[],
+  options?: { edgeInsetS?: number; maxSegments?: number },
+): TempoSegment[] => {
+  const edgeInsetS = options?.edgeInsetS ?? 0.15;
+  const maxSegments = options?.maxSegments ?? 6;
+
+  const rows = motionRows
+    .filter((row) => row.ptsS > window.startS + edgeInsetS && row.ptsS < window.endS - edgeInsetS)
+    .map((row) => ({ ptsS: row.ptsS, score: row.metrics['lavfi.scene_score'] }))
+    .filter((row): row is { ptsS: number; score: number } => typeof row.score === 'number' && Number.isFinite(row.score))
+    .sort((a, b) => a.ptsS - b.ptsS);
+
+  if (rows.length < 6) return [];
+  const sortedScores = rows.map((row) => row.score).sort((a, b) => a - b);
+  const medianScore = percentile(sortedScores, 0.5);
+  const p75 = percentile(sortedScores, 0.75);
+  if (p75 < 0.035) return [];
+
+  const baseline = Math.max(medianScore, 0.02);
+  const segments: TempoSegment[] = [];
+
+  let slowRun: typeof rows = [];
+  let fastRun: typeof rows = [];
+
+  const flushSlow = (): void => {
+    if (slowRun.length >= 3) {
+      const startS = round3(slowRun[0].ptsS);
+      const endS = round3(slowRun[slowRun.length - 1].ptsS);
+      if (endS > startS) {
+        const meanRun = mean(slowRun.map((item) => item.score));
+        segments.push({ startS, endS, kind: 'slow_motion', relativePace: round2(meanRun / baseline) });
+      }
+    }
+    slowRun = [];
+  };
+
+  const flushFast = (): void => {
+    if (fastRun.length >= 2) {
+      const startS = round3(fastRun[0].ptsS);
+      const endS = round3(fastRun[fastRun.length - 1].ptsS);
+      if (endS > startS) {
+        const meanRun = mean(fastRun.map((item) => item.score));
+        segments.push({ startS, endS, kind: 'fast_action', relativePace: round2(meanRun / baseline) });
+      }
+    }
+    fastRun = [];
+  };
+
+  const fastThreshold = Math.max(baseline * 2.0, 0.08);
+  const slowThreshold = p75 * 0.4;
+
+  for (const row of rows) {
+    if (row.score <= slowThreshold && row.score < 0.035) {
+      slowRun.push(row);
+    } else {
+      flushSlow();
+    }
+    if (row.score >= fastThreshold) {
+      fastRun.push(row);
+    } else {
+      flushFast();
+    }
+  }
+  flushSlow();
+  flushFast();
+
+  return segments.sort((a, b) => a.startS - b.startS).slice(0, maxSegments);
+};
+
 export const computeShotSignals = (
   window: ShotWindow,
   sceneRows: MetadataRow[],
@@ -420,6 +582,7 @@ export const computeShotSignals = (
   silences: SilenceInterval[],
   audioRmsRows: MetadataRow[] = [],
   hasAudio = silences.length > 0,
+  motionRows: MetadataRow[] = [],
 ): ShotSignals => {
   const windowEnd = Math.max(window.startS + 0.04, window.endS);
   const scoresInShot = sceneRows
@@ -444,6 +607,9 @@ export const computeShotSignals = (
   const trend = firstLuma === undefined || lastLuma === undefined || lumaInShot.length < 2
     ? 0
     : ((lastLuma - firstLuma) / (duration || 1)) / 128;
+  const subcutCandidatesS = detectSubcutCandidates(window, motionRows);
+  const audioOnsetsS = hasAudio ? detectAudioOnsets(window, audioRmsRows) : [];
+  const tempoSegments = detectTempoSegments(window, motionRows);
   return {
     motion: Number((stddev(lumaInShot) / 128).toFixed(4)),
     cutScoreMax: Number((scoresInShot.length > 0 ? Math.max(...scoresInShot) : 0).toFixed(4)),
@@ -452,5 +618,8 @@ export const computeShotSignals = (
     brightnessTrend: Number(trend.toFixed(4)),
     audioRmsMean: audioRmsMean === null ? null : Number(audioRmsMean.toFixed(6)),
     silenceRatio: silenceRatio === null ? null : Number(Math.min(1, silenceRatio).toFixed(4)),
+    ...(subcutCandidatesS.length > 0 ? { subcutCandidatesS } : {}),
+    ...(audioOnsetsS.length > 0 ? { audioOnsetsS } : {}),
+    ...(tempoSegments.length > 0 ? { tempoSegments } : {}),
   };
 };

@@ -555,10 +555,10 @@ test('CLI analyze prepare/merge/status parse subcommands, flags and usage errors
   assert.equal(parseCliArgs(['analyze', 'prepare', './ref.mp4', '--min-cut-gap', '0.2']).minCutGapS, 0.2);
   assert.throws(() => parseCliArgs(['analyze', 'prepare', './ref.mp4', '--min-cut-gap', '0.01']), /--min-cut-gap/);
 
-  const merge = parseCliArgs(['analyze', 'merge', '/tmp/job', '--keep-frames', '--export', 'action-shots', '--export', 'prompt-blocks,action-shots']);
+  const merge = parseCliArgs(['analyze', 'merge', '/tmp/job', '--keep-frames', '--export', 'action-shots', '--export', 'prompt-blocks,vpr-draft,action-shots']);
   assert.equal(merge.analyzeSubcommand, 'merge');
   assert.equal(merge.keepFrames, true);
-  assert.deepEqual(merge.exports, ['action-shots', 'prompt-blocks']);
+  assert.deepEqual(merge.exports, ['action-shots', 'prompt-blocks', 'vpr-draft']);
   const status = parseCliArgs(['analyze', 'status', '/tmp/job']);
   assert.equal(status.analyzeSubcommand, 'status');
   assert.equal(status.batchSize, 10);

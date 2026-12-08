@@ -98,6 +98,14 @@ export type VisionShotOutcome = 'not-requested' | 'skipped' | 'labeled' | 'no-la
 export type VisionFailureCode = 'timeout' | 'http-error' | 'network-error' | 'provider-unavailable' | 'provider-rejected' | 'malformed-response' | 'processing-error' | 'budget-exceeded';
 export type FrameRequestDestination = 'external-provider' | 'local-server' | 'codex-cli';
 
+export interface TempoSegment {
+  startS: number;
+  endS: number;
+  kind: 'slow_motion' | 'fast_action';
+  /** Mean 4 fps scene-score delta inside the segment relative to shot baseline. */
+  relativePace: number;
+}
+
 /** Deterministic signal aggregates for one shot. Frame data never persists. */
 export interface ShotSignals {
   /** Luma variation proxy only; not validated camera/subject motion. */
@@ -108,6 +116,9 @@ export interface ShotSignals {
   brightnessTrend: number;
   audioRmsMean: number | null;
   silenceRatio: number | null;
+  subcutCandidatesS?: number[];
+  audioOnsetsS?: number[];
+  tempoSegments?: TempoSegment[];
 }
 
 /** Optional vision-LLM semantic labels, all ESTIMATED at best. */

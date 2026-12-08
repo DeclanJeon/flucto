@@ -143,6 +143,9 @@ const checkLabel = (label: unknown, owner: string, errors: string[]): void => {
   if (!(label.confidence === undefined || label.confidence === null || (isFiniteNumber(label.confidence) && label.confidence >= 0 && label.confidence <= 1))) {
     errors.push(`${owner}: label confidence must be a number between 0 and 1, or null.`);
   }
+  if (label.splitAt !== undefined && (!Array.isArray(label.splitAt) || !label.splitAt.every(isFiniteNumber))) {
+    errors.push(`${owner}: label splitAt must be an array of finite numbers.`);
+  }
   checkCharacters(label.characters, owner, errors);
   if (label.beats === undefined) return;
   if (!Array.isArray(label.beats)) {

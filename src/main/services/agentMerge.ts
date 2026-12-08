@@ -15,8 +15,12 @@ import type {
   CraftTaxonomyRow,
   ShotObservation,
   ShotSemanticLabels,
+  ShotSignals,
 } from '../../shared/analysisTypes.js';
 import { formatTimecode } from '../../shared/analysisTypes.js';
+import { summarizeActionShots, type ActionLintSummary } from '../analysis/actionLintSummary.js';
+import { computeContinuityDiff, type ContinuityDiffSummary } from '../analysis/continuityDiff.js';
+import type { ShotWindow } from '../analysis/ffmpegSignals.js';
 import {
   FRAMES_DIR,
   LABELING_REQUEST_FILE,
@@ -30,10 +34,19 @@ import {
 import { assignAgentScenes, writeStructuredAnalysisReport, type AgentSceneProposalFromBatch } from './analysisReport.js';
 import { matchTechniques, shotIdFor } from './cinematicAnalysis.js';
 import { loadCraftTaxonomy } from './craftTaxonomy.js';
-import { writeTimelineExports, writeTimelineJson, type TimelineJsonData, type TimelineShot } from './timelineExports.js';
+import {
+  buildActionShotRows,
+  writeTimelineExports,
+  writeTimelineJson,
+  type TimelineExportKind,
+  type TimelineJsonData,
+  type TimelineShot,
+} from './timelineExports.js';
 
 /** A beat read off a tile timecode may land a frame outside the measured cut. */
 const BEAT_RANGE_TOLERANCE_S = 0.05;
+const SPLIT_EDGE_TOLERANCE_S = 0.05;
+const EPSILON = 1e-6;
 
 const round3 = (value: number): number => Math.round(value * 1000) / 1000;
 
@@ -41,7 +54,7 @@ export interface MergeAgentLabelsOptions {
   /** Craft taxonomy dir; without it merge skips technique matching. */
   craftDir?: string | null;
   keepFrames: boolean;
-  exports: Array<'action-shots' | 'prompt-blocks'>;
+  exports: TimelineExportKind[];
 }
 
 export interface MergeAgentLabelsDeps {
@@ -54,6 +67,8 @@ export interface AgentMergeResult extends AnalysisResult {
   /** Non-fatal notes (a later batch overriding an earlier label); they do not make the run partial. */
   labelWarnings: string[];
   timelinePaths: string[];
+  actionLintSummary?: ActionLintSummary | null;
+  continuityDiff: ContinuityDiffSummary;
 }
 
 const statMtimeMs = (filePath: string): number | null => {
@@ -119,6 +134,8 @@ const buildTimelineJsonData = (
   labels: Map<string, AgentShotLabel>,
   proposals: AgentSceneProposal[],
   labeledBy: Array<{ agent: string; model: string }>,
+  dialogueByShot: Record<string, ReturnType<typeof Array.prototype.slice>>,
+  cameraByShot: Record<string, PrepareState['camera'][string]>,
 ): TimelineJsonData => {
   // Merge already applied the scene rule to these proposals; this only re-derives the ids.
   const assignment = assignAgentScenes(observations, proposals.map((proposal) => ({ batchId: null, proposal })));
@@ -128,8 +145,9 @@ const buildTimelineJsonData = (
     startS: observation.startS,
     endS: observation.endS,
     label: labels.get(observation.shotId) ?? null,
-    dialogue: state.dialogue?.[observation.shotId] ?? [],
-    camera: state.camera?.[observation.shotId] ?? null,
+    dialogue: dialogueByShot[observation.shotId] ?? [],
+    camera: cameraByShot[observation.shotId] ?? null,
+    signals: observation.signals,
   }));
   const scenes: AgentSceneProposal[] = [];
   const fallbackSceneIds = new Set<string>();
@@ -149,6 +167,120 @@ const buildTimelineJsonData = (
     labeledBy,
     fallbackSceneIds,
   };
+};
+
+const subShotIdFor = (parentId: string, subIndex: number): string =>
+  subIndex < 26 ? `${parentId}${String.fromCharCode(97 + subIndex)}` : `${parentId}-${subIndex + 1}`;
+
+const sliceSignalsForRange = (signals: ShotSignals, startS: number, endS: number): ShotSignals => {
+  const subcutCandidatesS = (signals.subcutCandidatesS ?? []).filter((t) => t > startS + EPSILON && t < endS - EPSILON);
+  const audioOnsetsS = (signals.audioOnsetsS ?? []).filter((t) => t >= startS - EPSILON && t <= endS + EPSILON);
+  const tempoSegments = (signals.tempoSegments ?? [])
+    .map((segment) => ({
+      ...segment,
+      startS: round3(Math.max(startS, segment.startS)),
+      endS: round3(Math.min(endS, segment.endS)),
+    }))
+    .filter((segment) => segment.endS > segment.startS + EPSILON);
+  const { subcutCandidatesS: _s, audioOnsetsS: _a, tempoSegments: _t, ...base } = signals;
+  return {
+    ...base,
+    ...(subcutCandidatesS.length > 0 ? { subcutCandidatesS } : {}),
+    ...(audioOnsetsS.length > 0 ? { audioOnsetsS } : {}),
+    ...(tempoSegments.length > 0 ? { tempoSegments } : {}),
+  };
+};
+
+interface ResolvedWindow {
+  shotId: string;
+  window: ShotWindow;
+  signals: ShotSignals;
+  label: AgentShotLabel | null;
+  dialogue: PrepareState['dialogue'][string];
+  camera: PrepareState['camera'][string];
+}
+
+const expandSplitWindows = (
+  state: PrepareState,
+  rawLabels: Map<string, AgentShotLabel>,
+  splitsByShotId: Map<string, number[]>,
+): { entries: ResolvedWindow[]; splitMap: Map<string, string[]> } => {
+  const entries: ResolvedWindow[] = [];
+  const splitMap = new Map<string, string[]>();
+
+  for (const window of state.windows) {
+    const parentId = shotIdFor(window.index);
+    const parentSignals = state.signals[parentId];
+    if (!parentSignals) throw new Error(`${PREPARE_STATE_FILE} has no signals for ${parentId}; re-run analyze prepare with force.`);
+    const parentLabel = rawLabels.get(parentId) ?? null;
+    const parentDialogue = state.dialogue?.[parentId] ?? [];
+    const parentCamera = state.camera?.[parentId] ?? null;
+    const splits = splitsByShotId.get(parentId) ?? [];
+
+    if (splits.length === 0) {
+      const cleanLabel = parentLabel && parentLabel.splitAt !== undefined
+        ? (({ splitAt: _splitAt, ...rest }) => rest)(parentLabel)
+        : parentLabel;
+      entries.push({
+        shotId: parentId,
+        window,
+        signals: parentSignals,
+        label: cleanLabel,
+        dialogue: parentDialogue,
+        camera: parentCamera,
+      });
+      continue;
+    }
+
+    const bounds = [window.startS, ...splits, window.endS];
+    const subIds: string[] = [];
+    for (let i = 0; i < bounds.length - 1; i += 1) {
+      const subId = subShotIdFor(parentId, i);
+      const subStart = round3(bounds[i]);
+      const subEnd = round3(bounds[i + 1]);
+      const isFirst = i === 0;
+      const isLast = i === bounds.length - 2;
+      subIds.push(subId);
+
+      let subLabel: AgentShotLabel | null = null;
+      if (parentLabel) {
+        const { splitAt: _splitAt, beats, ...rest } = parentLabel;
+        const subBeats = beats
+          ? beats.filter((beat) => (isFirst || beat.t >= subStart - EPSILON) && (isLast || beat.t < subEnd - EPSILON))
+          : undefined;
+        subLabel = {
+          ...rest,
+          shotId: subId,
+          ...(subBeats ? { beats: subBeats } : {}),
+        };
+      }
+
+      const subDialogue = parentDialogue
+        .filter((cue) => cue.startS < subEnd - EPSILON && cue.endS > subStart + EPSILON)
+        .map((cue) => ({
+          ...cue,
+          spansCut: cue.startS < subStart - EPSILON || cue.endS > subEnd + EPSILON,
+        }));
+
+      entries.push({
+        shotId: subId,
+        window: {
+          index: entries.length,
+          startS: subStart,
+          endS: subEnd,
+          cutType: isLast ? window.cutType : 'ESTIMATED',
+          outgoingBoundaryCandidate: isLast ? window.outgoingBoundaryCandidate : null,
+        },
+        signals: sliceSignalsForRange(parentSignals, subStart, subEnd),
+        label: subLabel,
+        dialogue: subDialogue,
+        camera: parentCamera,
+      });
+    }
+    splitMap.set(parentId, subIds);
+  }
+
+  return { entries, splitMap };
 };
 
 /**
@@ -172,7 +304,8 @@ export const mergeAgentLabels = async (
 
   const labelErrors: string[] = [];
   const labelWarnings: string[] = [];
-  const labels = new Map<string, AgentShotLabel>();
+  const rawLabels = new Map<string, AgentShotLabel>();
+  const splitsByShotId = new Map<string, number[]>();
   const batchByShotId = new Map<string, string>();
   const proposedScenes: AgentSceneProposalFromBatch[] = [];
   const labeledBy = new Map<string, { agent: string; model: string }>();
@@ -213,24 +346,53 @@ export const mergeAgentLabels = async (
         if (!inRange) labelErrors.push(`${batchName}: ${label.shotId} beat t=${beat.t} is outside ${round3(window.startS)}–${round3(window.endS)} s; the beat was dropped.`);
         return inRange;
       });
-      labels.set(label.shotId, label.beats ? { ...label, beats } : label);
+      const validSplits: number[] = [];
+      for (const rawSplit of [...(label.splitAt ?? [])].sort((a, b) => a - b)) {
+        const split = round3(rawSplit);
+        if (!Number.isFinite(split) || split <= window.startS + SPLIT_EDGE_TOLERANCE_S || split >= window.endS - SPLIT_EDGE_TOLERANCE_S) {
+          labelErrors.push(`${batchName}: ${label.shotId} splitAt=${rawSplit} is outside (${round3(window.startS)}, ${round3(window.endS)}) s; the split was ignored.`);
+          continue;
+        }
+        const prev = validSplits[validSplits.length - 1];
+        if (prev !== undefined && split - prev < SPLIT_EDGE_TOLERANCE_S) continue;
+        validSplits.push(split);
+      }
+      if (validSplits.length > 0) splitsByShotId.set(label.shotId, validSplits);
+      else splitsByShotId.delete(label.shotId);
+
+      rawLabels.set(label.shotId, label.beats ? { ...label, beats } : label);
       batchByShotId.set(label.shotId, batchName);
     }
     for (const proposal of batch.scenes ?? []) proposedScenes.push({ batchId: batchName, proposal });
   }
 
+  const { entries, splitMap } = expandSplitWindows(state, rawLabels, splitsByShotId);
+  const labels = new Map<string, AgentShotLabel>();
+  const dialogueByShot: Record<string, PrepareState['dialogue'][string]> = {};
+  const cameraByShot: Record<string, PrepareState['camera'][string]> = {};
+  for (const entry of entries) {
+    if (entry.label) labels.set(entry.shotId, entry.label);
+    dialogueByShot[entry.shotId] = entry.dialogue;
+    cameraByShot[entry.shotId] = entry.camera;
+  }
+
+  const expandedScenes: AgentSceneProposalFromBatch[] = proposedScenes.map(({ batchId, proposal }) => ({
+    batchId,
+    proposal: {
+      ...proposal,
+      shotIds: proposal.shotIds.flatMap((shotId) => splitMap.get(shotId) ?? [shotId]),
+    },
+  }));
+
   const videoName = path.basename(state.videoPath);
-  const observations: ShotObservation[] = state.windows.map((window) => {
-    const shotId = shotIdFor(window.index);
-    const signals = state.signals[shotId];
-    if (!signals) throw new Error(`${PREPARE_STATE_FILE} has no signals for ${shotId}; re-run analyze prepare with force.`);
-    const label = labels.get(shotId) ?? null;
+  const observations: ShotObservation[] = entries.map((entry, index) => {
+    const { shotId, window, signals, label } = entry;
     return {
       videoPath: state.videoPath,
       videoName,
       shotId,
       sceneId: '',
-      index: window.index,
+      index,
       startS: window.startS,
       endS: window.endS,
       durationS: Math.max(0, window.endS - window.startS),
@@ -257,7 +419,7 @@ export const mergeAgentLabels = async (
   });
 
   // One rule decides scene membership; the report and the timeline exports replay it on what it kept.
-  const sceneAssignment = assignAgentScenes(observations, proposedScenes);
+  const sceneAssignment = assignAgentScenes(observations, expandedScenes);
   labelErrors.push(...sceneAssignment.warnings);
   const scenes = sceneAssignment.accepted;
 
@@ -291,7 +453,22 @@ export const mergeAgentLabels = async (
 
   // The timeline files are written first so the manifest can list them as artifacts.
   progress('emit', observations.length, 'Writing the timeline exports');
-  const timelineData = buildTimelineJsonData(state, observations, labels, scenes, Array.from(labeledBy.values()));
+  const timelineData = buildTimelineJsonData(
+    state,
+    observations,
+    labels,
+    scenes,
+    Array.from(labeledBy.values()),
+    dialogueByShot,
+    cameraByShot,
+  );
+  const continuityDiff = computeContinuityDiff(timelineData.shots);
+  const hasActionSegment = timelineData.shots.some((shot) => shot.label?.segment === 'action' || shot.label?.segment === 'setpiece');
+  const actionLintSummary = opts.exports.includes('action-shots') || hasActionSegment
+    ? summarizeActionShots(buildActionShotRows(timelineData.shots))
+    : null;
+  timelineData.continuityDiff = continuityDiff;
+  timelineData.actionLintSummary = actionLintSummary;
   const timelinePaths = [...writeTimelineExports(resolved, timelineData, opts.exports), writeTimelineJson(resolved, timelineData)];
 
   progress('emit', observations.length, 'Writing the analysis report');
@@ -318,8 +495,8 @@ export const mergeAgentLabels = async (
     agent: {
       labels,
       scenes,
-      dialogue: state.dialogue ?? {},
-      camera: state.camera ?? {},
+      dialogue: dialogueByShot,
+      camera: cameraByShot,
       dialogueSource: state.dialogueSource,
       labeledBy: Array.from(labeledBy.values()),
     },
@@ -349,5 +526,7 @@ export const mergeAgentLabels = async (
     labelErrors,
     labelWarnings,
     timelinePaths,
+    actionLintSummary,
+    continuityDiff,
   };
 };

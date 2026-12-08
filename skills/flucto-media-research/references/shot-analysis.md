@@ -47,7 +47,8 @@ flucto analyze prepare 'https://…' --allow-download --sub-lang ko -o ./job --j
   - `threatInFrame`: `none|shadow|part|full`(위협이 화면에 안 보임/그림자만/일부/전부 보임, 불리언 아님), `beatRole`: `setup|attack|crisis|counter|reaction|aftermath|emotion`(이 컷이 주고받기 한 바퀴에서 맡은 역할, 컷 단위; `beats[].role`과 별개)
   - `lineup`은 `true|false`
   - 목록에 없는 값은 `other`로 적고 설명은 `directionNotes`에 한국어로 쓴다. 자유 서술(`event`, `directionNotes`, `summary` 등)은 한국어를 쓴다.
-  - `action_shots.csv`는 DES-12 어휘만 받으므로 `other`와 `zoom`은 그 파일에서 `UNKNOWN`으로 나간다(`timeline.csv`에는 원래 값 그대로). 같은 파일에서 `segment`의 `dialogue`는 `release`로, `establishing`·`other`는 `UNKNOWN`으로, `lineup`은 `yes|no`로 나간다.
+  - `action_shots.csv`는 DES-12 어휘만 받으므로 `other`와 `zoom`은 그 파일에서 `UNKNOWN`으로 나간다(`timeline.csv`에는 원래 값 그대로). 같은 파일에서 `segment`의 `dialogue`·`establishing`은 `release`로, `other`는 `UNKNOWN`으로, `lineup`은 `yes|no`로 나간다.
+  - 4초 이상 롱샷에는 `signals.subcutCandidatesS`(내부 컷/모프 후보), 오디오에는 `signals.audioOnsetsS`(임팩트 급등 시점), 모션에는 `signals.tempoSegments`(`slow_motion`/`fast_action` 구간)가 `OBSERVED` 힌트로 붙는다. 시트를 보고 컷 내부를 실제로 나눠야 한다고 판단하면 해당 컷 라벨에 `splitAt: [초, ...]`를 적으면 `merge`가 `S003a`, `S003b` 형태로 자동 분할한다.
 
 ### 3. 배치별 라벨링 (한 번에 한 배치)
 
@@ -80,12 +81,13 @@ flucto analyze status ./job --json
 ### 5. merge
 
 ```bash
-flucto analyze merge ./job --export action-shots,prompt-blocks --json
+flucto analyze merge ./job --export action-shots,prompt-blocks,vpr-draft --json
 ```
 
 - `--craft <taxonomy dir>`가 있으면 기법 매칭을 하고, 없으면 건너뛴다.
 - 성공하면 작업 폴더의 `frames/`는 삭제된다. 시트를 남기려면 `--keep-frames`.
-- 산출물: `analysis.json`(정본), `timeline.csv`, `beats.csv`, `dialogue.csv`, `timeline.md`, `timeline.json`(데스크톱 타임라인 뷰어용 모델), `--export`에 따라 `action_shots.csv`, `prompt_blocks.md`(초안).
+- 산출물: `analysis.json`(정본), `timeline.csv`, `beats.csv`, `dialogue.csv`, `timeline.md`(연속성 변화 요약 `continuityDiff` 및 `DES-12 액션 리듬 요약` 포함), `timeline.json`(데스크톱 타임라인 뷰어용 모델), `--export`에 따라 `action_shots.csv`, `prompt_blocks.md`(초안), `vpr_draft.md`(DES-45 `≤15s` 액션 타임라인 초안).
+- `merge` JSON에는 `continuityDiff`(컷 간 인물/소품 추가·누락 및 180° 화면 방향 반전 경고)와 `actionLintSummary`(DES-12 `action_lint.py` 호환 리듬 지표/판정)도 포함된다.
 
 ## 근거 수준과 한계
 

@@ -1493,7 +1493,7 @@ test('writeTimelineExports maps segment, beat role, threat and lineup into the D
       [{ segment: 'dialogue' }, 3, 'release'],
       [{ segment: 'setpiece' }, 3, 'setpiece'],
       [{ segment: 'release' }, 3, 'release'],
-      [{ segment: 'establishing' }, 3, 'UNKNOWN'],
+      [{ segment: 'establishing' }, 3, 'release'],
       [{ segment: 'other' }, 3, 'UNKNOWN'],
       [{ segment: null }, 3, 'UNKNOWN'],
       [{ threatInFrame: 'shadow' }, 9, 'shadow'],
@@ -1759,6 +1759,153 @@ test('mergeAgentLabels writes timeline.json even with no labels, and a re-merge 
     assert.equal(fs.readFileSync(path.join(dir, 'timeline.json'), 'utf8'), first);
     const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
     assert.equal(manifest.artifactFiles.filter((name) => name === 'timeline.json').length, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('validateAgentLabelBatch accepts splitAt numbers and rejects non-numeric splitAt', () => {
+  const good = baseBatch();
+  good.shots[0].splitAt = [1.25, 2.5];
+  assert.equal(validateAgentLabelBatch(good).ok, true);
+
+  const bad = baseBatch();
+  bad.shots[0].splitAt = ['mid'];
+  const res = validateAgentLabelBatch(bad);
+  assert.equal(res.ok, false);
+  assert.ok(res.errors.some((err) => err.includes('splitAt')));
+});
+
+test('mergeAgentLabels applies splitAt to expand shots, partition beats/dialogue and expand scene shotIds', async () => {
+  const dir = writeJobDir('flucto-merge-split-', {
+    windows: [
+      { index: 0, startS: 0, endS: 4, cutType: 'HARD-CUT', outgoingBoundaryCandidate: null },
+      { index: 1, startS: 4, endS: 5.5, cutType: 'HARD-CUT', outgoingBoundaryCandidate: null },
+    ],
+    batches: {
+      B001: labelBatch('B001', [
+        {
+          shotId: 'S001',
+          shotSize: 'ms',
+          splitAt: [2.0, 9.0],
+          beats: [
+            { t: 0.8, event: '접근', role: 'launch' },
+            { t: 2.8, event: '충돌', role: 'contact' },
+          ],
+        },
+        { shotId: 'S002', shotSize: 'cu' },
+      ], [
+        { sceneId: 'SC-A001', shotIds: ['S001', 'S002'], location: '숲', rationale: '연속' },
+      ]),
+    },
+    dialogue: {
+      S001: [{ startS: 1.5, endS: 2.5, text: '조심해', spansCut: false }],
+    },
+  });
+  try {
+    const result = await mergeAgentLabels(dir, { keepFrames: true, exports: ['vpr-draft'] }, {});
+    assert.equal(result.shotCount, 3);
+    assert.ok(result.labelErrors.some((err) => err.includes('splitAt=9')));
+    const data = readAnalysis(result);
+    validateAnalysisRun(data);
+    assert.deepEqual(data.shots.map((s) => [s.id, s.range.startSeconds, s.range.endSeconds]), [
+      ['S001a', 0, 2],
+      ['S001b', 2, 4],
+      ['S002', 4, 5.5],
+    ]);
+    assert.deepEqual(data.scenes[0].shotIds, ['S001a', 'S001b', 'S002']);
+    assert.deepEqual(data.shots[0].claims.beats.value.map((b) => b.event), ['접근']);
+    assert.deepEqual(data.shots[1].claims.beats.value.map((b) => b.event), ['충돌']);
+    const parsed = parseTimelineJson(JSON.parse(fs.readFileSync(path.join(dir, 'timeline.json'), 'utf8')));
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.model.shots[0].dialogue[0].spansCut, true);
+    assert.equal(parsed.model.shots[1].dialogue[0].spansCut, true);
+    assert.ok(fs.existsSync(path.join(dir, 'vpr_draft.md')));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('summarizeActionShots and formatCauseChain align with DES-12 rules', async () => {
+  const { formatCauseChain, mapActionSegment, summarizeActionShots } = await import('../dist-electron/main/analysis/actionLintSummary.js');
+  assert.equal(mapActionSegment('establishing'), 'release');
+  assert.equal(mapActionSegment('dialogue'), 'release');
+  assert.equal(mapActionSegment('other'), 'UNKNOWN');
+  assert.equal(formatCauseChain([
+    { t: 1.0, event: '착지', role: 'reaction' },
+    { t: 1.0, event: '도약', role: 'launch' },
+    { t: 0.5, event: '준비', role: 'anticipation' },
+  ]), '준비 > 도약 > 착지');
+
+  const summary = summarizeActionShots([
+    {
+      cut: 'S001', t_start: 0, t_end: 1.2, segment: 'action', zone: 'Z1', screen_dir: 'L>R',
+      shot_size: 'ecu', angle: 'low', camera_move: 'handheld', threat_in_frame: 'part', beat_role: 'attack',
+      cause_chain: '준비 > 도약 > 타격 > 반응', lineup: 'no',
+    },
+    {
+      cut: 'S002', t_start: 1.2, t_end: 2.5, segment: 'release', zone: 'Z1', screen_dir: 'L>R',
+      shot_size: 'ws', angle: 'eye', camera_move: 'static', threat_in_frame: 'none', beat_role: 'emotion',
+      cause_chain: 'UNKNOWN', lineup: 'no',
+    },
+  ]);
+  assert.equal(summary.passed, true);
+  assert.equal(summary.metrics.actionCuts, 1);
+  assert.equal(summary.metrics.macroEcuRatio, 1);
+});
+
+test('computeContinuityDiff flags same-scene drops and screen-direction flips as warnings', async () => {
+  const { computeContinuityDiff } = await import('../dist-electron/main/analysis/continuityDiff.js');
+  const diff = computeContinuityDiff([
+    {
+      shotId: 'S001',
+      sceneId: 'SC001',
+      label: { shotId: 'S001', characters: [{ ref: '기사' }], props: ['검'], screenDirection: 'L>R' },
+    },
+    {
+      shotId: 'S002',
+      sceneId: 'SC001',
+      label: { shotId: 'S002', characters: [{ ref: '기사' }, { ref: '괴물' }], props: [], screenDirection: 'R>L' },
+    },
+  ]);
+  assert.equal(diff.transitionsChecked, 1);
+  assert.equal(diff.warningCount, 1);
+  assert.equal(diff.changes[0].severity, 'warning');
+  assert.deepEqual(diff.changes[0].charactersAdded, ['괴물']);
+  assert.deepEqual(diff.changes[0].propsDropped, ['검']);
+  assert.equal(diff.changes[0].screenDirectionFlipped, true);
+});
+
+test('writeTimelineExports vpr-draft writes GEN blocks, Cast/Props registry and omits verbatim dialogue', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-vpr-draft-'));
+  try {
+    const shots = [
+      timelineShot('S001', 0, 8, {
+        shotId: 'S001', segment: 'establishing', beatRole: 'setup', shotSize: 'ws', angle: 'eye', cameraMotion: 'pan',
+        characters: [{ ref: '수호자', role: '주인공' }], props: ['나무지팡이'], location: '안개 낀 숲', lightingType: 'soft',
+        beats: [{ t: 2.0, event: '숲 진입', role: 'launch' }],
+      }, {
+        dialogue: [{ startS: 1, endS: 3, text: '절대 복제 금지 대사 원문', spansCut: false }],
+        signals: {
+          motion: 0.1, cutScoreMax: 0.5, lumaMean: 90, lumaStddev: 10, brightnessTrend: 0, audioRmsMean: -20, silenceRatio: 0.1,
+          audioOnsetsS: [2.1], tempoSegments: [{ startS: 3, endS: 5, kind: 'slow_motion', relativePace: 0.3 }],
+        },
+      }),
+      timelineShot('S002', 8, 16, {
+        shotId: 'S002', segment: 'action', beatRole: 'attack', shotSize: 'ecu', angle: 'low', cameraMotion: 'handheld',
+        characters: [{ ref: '수호자' }, { ref: '침입자' }],
+      }),
+    ];
+    const paths = writeTimelineExports(dir, { shots, scenes: [], segmentation: { mode: 'full', reason: null }, videoName: 'forest.mp4' }, ['vpr-draft']);
+    assert.ok(paths.includes(path.join(dir, 'vpr_draft.md')));
+    const md = fs.readFileSync(path.join(dir, 'vpr_draft.md'), 'utf8');
+    assert.match(md, /## GEN-01 \(00:00\.0–00:08\.0, 8\.00s\)/);
+    assert.match(md, /## GEN-02 \(00:08\.0–00:16\.0, 8\.00s\)/);
+    assert.match(md, /\*\*Cast\*\*: 수호자 \(주인공\) — 첫 등장 S001/);
+    assert.match(md, /\*\*Prop\*\*: 나무지팡이 \(S001\)/);
+    assert.match(md, /Tempo\(OBSERVED\): 3–5s slow_motion/);
+    assert.match(md, /Audio Onsets\(OBSERVED\): 2\.1s/);
+    assert.doesNotMatch(md, /절대 복제 금지 대사 원문/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

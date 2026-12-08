@@ -43,6 +43,7 @@ import { searchJson } from './searchJson.js';
 import { discoverAiVideos } from '../main/services/aiVideoDiscovery.js';
 import { buildCraftTaxonomy } from '../main/services/craftTaxonomy.js';
 import { resolveFfprobePath } from '../main/analysis/avCommands.js';
+import { resolveVidstabFfmpeg } from '../main/analysis/cameraMotion.js';
 import {
   estimateAnalysisCost,
   runCraftAnalysis,
@@ -184,11 +185,16 @@ const runDoctor = async (options: CliOptions): Promise<number> => {
   const ffprobePath = resolveFfprobePath(binaries.ffmpegPath);
   const missing = [...health.missing, ...(!hasUsableFfprobe(binaries.ffmpegPath) ? ['ffprobe'] : [])];
   const valid = missing.length === 0;
+  const vidstabFfmpeg = health.missing.includes('ffmpeg') ? null : await resolveVidstabFfmpeg(binaries.ffmpegPath);
   const xSession = options.xCookies ? inspectXSession(options.xCookies) : null;
   const result = {
     valid,
     missing,
     paths: { ...health.paths, ffprobePath },
+    cameraMotion: {
+      method: vidstabFfmpeg ? 'vidstabdetect' : 'frame-estimate',
+      vidstabFfmpeg,
+    },
     fix: valid ? undefined : ffprobeSetupGuidance,
     ...(xSession ? { xSession } : {}),
     versions: {
@@ -205,6 +211,7 @@ const runDoctor = async (options: CliOptions): Promise<number> => {
     ok(`yt-dlp   ${c.white(result.versions.ytDlp ?? binaries.ytDlpPath)}`);
     ok(`ffmpeg   ${c.white((result.versions.ffmpeg ?? binaries.ffmpegPath).split(' ')[0] ?? '')}`);
     ok(`ffprobe  ${c.white((result.versions.ffprobe ?? ffprobePath).split(' ')[0] ?? '')}`);
+    ok(`camera   ${c.white(vidstabFfmpeg ? `vidstabdetect (${vidstabFfmpeg})` : 'frame-estimate (no libvidstab)')}`);
     if (xSession) renderXSessionStatus(xSession);
     writeStatus('');
   } else {
@@ -1084,6 +1091,12 @@ const runAnalyzeMerge = async (options: CliOptions): Promise<number> => {
       kv('labeled / signal-only', `${result.labeledShots} / ${result.signalOnlyShots}`);
       for (const message of result.labelErrors) writeError(message);
       for (const message of result.labelWarnings) info(message);
+      if (result.continuityDiff?.warningCount > 0) {
+        info(`continuity warnings: ${result.continuityDiff.warningCount} transition(s) with dropped cast/props or flipped direction`);
+      }
+      if (result.actionLintSummary) {
+        info(`DES-12 action lint: ${result.actionLintSummary.passed ? 'PASS' : `${result.actionLintSummary.findings.length} finding(s)`}`);
+      }
       if (result.analysisJsonPath) ok(`structured report: ${result.analysisJsonPath}`);
       for (const timelinePath of result.timelinePaths) ok(`timeline: ${timelinePath}`);
       const timelineMd = result.timelinePaths.find((timelinePath) => path.basename(timelinePath) === 'timeline.md');

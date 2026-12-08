@@ -181,15 +181,12 @@ const isFile = (candidate: string): boolean => {
   }
 };
 
-const sameFile = (left: string, right: string): boolean => {
-  const real = (target: string): string => {
-    try {
-      return fs.realpathSync(target);
-    } catch {
-      return path.resolve(target);
-    }
-  };
-  return real(left) === real(right);
+const realPathOf = (target: string): string => {
+  try {
+    return fs.realpathSync(target);
+  } catch {
+    return path.resolve(target);
+  }
 };
 
 /**
@@ -201,12 +198,16 @@ export const resolveVidstabFfmpeg = async (primary: string): Promise<string | nu
   const override = process.env.FLUCTO_VIDSTAB_FFMPEG?.trim();
   if (override && isFile(override) && (await hasVidstab(override))) return override;
   if (await hasVidstab(primary)) return primary;
+  const seen = new Set<string>([realPathOf(primary)]);
   const names = process.platform === 'win32' ? ['ffmpeg.exe', 'ffmpeg'] : ['ffmpeg'];
   for (const dir of (process.env.PATH ?? '').split(path.delimiter)) {
     if (!dir) continue;
     for (const name of names) {
       const candidate = path.join(dir, name);
-      if (!isFile(candidate) || sameFile(candidate, primary)) continue;
+      if (!isFile(candidate)) continue;
+      const resolved = realPathOf(candidate);
+      if (seen.has(resolved)) continue;
+      seen.add(resolved);
       if (await hasVidstab(candidate)) return candidate;
     }
   }

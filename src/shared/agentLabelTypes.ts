@@ -70,6 +70,7 @@ export interface AgentShotLabel {
   /** 0–1 as the agent reported it; null when it could not judge. */
   confidence?: number | null;
   unseen?: string[];
+  splitAt?: number[];
 }
 
 export interface AgentSceneProposal {

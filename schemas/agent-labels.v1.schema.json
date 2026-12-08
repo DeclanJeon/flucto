@@ -383,6 +383,12 @@
           "items": {
             "type": "string"
           }
+        },
+        "splitAt": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          }
         }
       }
     }

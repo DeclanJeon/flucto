@@ -824,7 +824,7 @@ test('prepare → labels in the DES-12 vocabulary → merge --export action-shot
     assert.deepEqual(action.slice(3, 11), ['action', 'Z1', 'L>R', 'ms', 'low', 'pan', 'part', 'attack']);
     assert.equal(action[11], '자세를 낮춤 > 도약 > 타격 > 쓰러짐');
     assert.equal(action[12], 'yes');
-    assert.deepEqual(cell(lines[3]).slice(3), ['UNKNOWN', 'UNKNOWN', 'UNKNOWN', 'ws', 'high', 'crane', 'full', 'setup', 'UNKNOWN', 'UNKNOWN']);
+    assert.deepEqual(cell(lines[3]).slice(3), ['release', 'UNKNOWN', 'UNKNOWN', 'ws', 'high', 'crane', 'full', 'setup', 'UNKNOWN', 'UNKNOWN']);
 
     const timeline = fs.readFileSync(path.join(outputDir, 'timeline.csv'), 'utf8').slice(1).split('\r\n');
     const header = timeline[0].split(',');
