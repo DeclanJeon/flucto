@@ -411,6 +411,7 @@ export const writeStructuredAnalysisReport = async (input: {
       ...(observation.signals.audioOnsetsS?.length ? { audioOnsetsS: claim(observation.signals.audioOnsetsS, 'OBSERVED', [signalEvidenceId], 'ffmpeg audio RMS transient spikes (>=6 dB jump, 0.25 s window).') } : {}),
       ...(observation.signals.tempoSegments?.length ? { tempoSegments: claim(observation.signals.tempoSegments, 'OBSERVED', [signalEvidenceId], '4 fps frame-difference speed-ramp / slow-motion / fast-action candidates.') } : {}),
       ...(observation.signals.subcutCandidatesS?.length ? { subcutCandidatesS: claim(observation.signals.subcutCandidatesS, 'OBSERVED', [signalEvidenceId], 'Secondary 4 fps scene-score peaks inside a long shot (>4 s).') } : {}),
+      ...(observation.signals.outgoingTransition ? { outgoingTransition: claim(observation.signals.outgoingTransition, 'INFERRED', [signalEvidenceId], 'Conservative 32x18 linear image change candidate; may be fade/dissolve or illumination change.') } : {}),
       ...(measuredCamera ? { cameraMotionMeasured: claim(measuredCamera, 'OBSERVED', [signalEvidenceId], cameraMeasureReason(measuredCamera.method)) } : {}),
       shotBoundary: claim(observation.cutType, observation.cutType === 'UNKNOWN' ? 'UNKNOWN' : 'INFERRED', [signalEvidenceId], 'Scene detector candidate; boundary has not been independently frame-verified.'),
       ...labelClaims,

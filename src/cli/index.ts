@@ -1040,6 +1040,7 @@ const runAnalyzePrepare = async (options: CliOptions): Promise<number> => {
       detail: options.detail ?? null,
       subsPath: options.subs ?? null,
       subLang: options.subLang ?? null,
+      transitions: options.transitions,
       force: options.force,
     }, {
       ffmpegPath: binaries.ffmpegPath,
@@ -1056,6 +1057,7 @@ const runAnalyzePrepare = async (options: CliOptions): Promise<number> => {
         batchCount: result.batchCount,
         sheetCount: result.sheetCount,
         dialogueCues: result.dialogueCues,
+        ...(result.transitions ? { transitions: result.transitions } : {}),
         warnings: result.warnings,
       });
     } else {
@@ -1064,6 +1066,9 @@ const runAnalyzePrepare = async (options: CliOptions): Promise<number> => {
       kv('label batches', String(result.batchCount));
       kv('contact sheets', String(result.sheetCount));
       kv('dialogue cues', String(result.dialogueCues));
+      if (result.transitions) {
+        kv('transitions', `${result.transitions.mode} (flash -${result.transitions.removedFlashCuts}, gradual +${result.transitions.addedGradualCuts})`);
+      }
       for (const warning of result.warnings) info(warning);
       ok(`job dir: ${result.dir}`);
       ok(`labeling request: ${result.requestPath}`);

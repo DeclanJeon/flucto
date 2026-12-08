@@ -1910,3 +1910,42 @@ test('writeTimelineExports vpr-draft writes GEN blocks, Cast/Props registry and 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('mergeAgentLabels emits INFERRED outgoingTransition claim and timeline/vpr_draft notes without breaking schema', async () => {
+  const dir = writeJobDir('flucto-merge-gradual-', {
+    batches: {
+      B001: labelBatch('B001', [{ shotId: 'S001', shotSize: 'ms', segment: 'establishing' }]),
+    },
+  });
+  try {
+    const statePath = path.join(dir, 'prepare-state.json');
+    const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+    state.windows[0].outgoingBoundaryCandidate = {
+      ptsS: 1.5,
+      score: 0,
+      cutType: 'ESTIMATED',
+      method: 'linear-image-change-candidate',
+      transitionRange: { startS: 1.0, endS: 2.0 },
+    };
+    state.signals.S001.outgoingTransition = {
+      startS: 1.0,
+      endS: 2.0,
+      timeS: 1.5,
+      method: 'linear-image-change-candidate',
+      reason: 'linear fade/dissolve',
+    };
+    fs.writeFileSync(statePath, JSON.stringify(state), 'utf8');
+
+    const result = await mergeAgentLabels(dir, { keepFrames: true, exports: ['vpr-draft'] }, {});
+    const data = readAnalysis(result);
+    validateAnalysisRun(data);
+    const shot = data.shots.find((s) => s.id === 'S001');
+    assert.equal(shot.boundaryCandidate, null, 'analysis-run schema boundaryCandidate const stays ffmpeg-lavfi-scene-score only');
+    assert.equal(shot.claims.outgoingTransition.evidenceLevel, 'INFERRED');
+    assert.equal(shot.claims.outgoingTransition.value.startS, 1.0);
+    assert.match(fs.readFileSync(path.join(dir, 'timeline.md'), 'utf8'), /전환 후보\(INFERRED\): linear fade\/dissolve 1–2s/);
+    assert.match(fs.readFileSync(path.join(dir, 'vpr_draft.md'), 'utf8'), /Transition\(INFERRED\): linear fade\/dissolve 1–2s/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

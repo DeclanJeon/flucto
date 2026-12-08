@@ -29,6 +29,7 @@ flucto analyze prepare 'https://…' --allow-download --sub-lang ko -o ./job --j
 - `--force`로 다시 만들어도 `labels/`는 지우지 않는다. 다른 영상·다른 분할로 다시 만들었다면 **이전 라벨 파일을 먼저 지운다**. prepare가 남아 있는 파일 이름을 경고하고, merge도 준비 시각보다 오래된 라벨 파일을 `labelWarnings`로 알린다.
 - 특정 구간을 촘촘히 보려면 `--detail 12.0-20.0`(초, 4fps 균등 시트). 해당 컷의 기본 시트는 그대로 두고 상세 시트가 **추가**된다. 배치 크기는 기본 10컷(`--batch-size 1-50`).
 - 액션 컷 분해의 기본 최소 컷 간격은 0.3초다. 더 촘촘한 후보가 필요하면 `--min-cut-gap 0.2`처럼 낮추고(0.05–2초), 반대로 노이즈가 많으면 높인다. 이 값을 바꾸면 기존 prepare 폴더는 재사용되지 않도록 `--force`가 필요하다.
+- 전환 정제 기본값은 `--transitions refined`다. 32×18 저해상도 패스로 0.2초 이내 플래시/섬광 오탐 컷을 제거하고 선형 페이드·디졸브 후보(`signals.outgoingTransition`)를 추가 탐지한다. 원시 `scene_score`만 쓰려면 `--transitions basic`.
 - 하위 명령에는 `--dry-run`을 쓸 수 없다.
 - JSON의 `shotCount`, `batchCount`, `sheetCount`, `warnings`를 확인한다. 컷이 300개를 넘으면 경고가 나오며, 사용자에게 구간을 좁힐지 확인한다.
 

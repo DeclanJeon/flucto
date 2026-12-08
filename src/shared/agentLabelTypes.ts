@@ -1,4 +1,4 @@
-import type { SegmentationMode, ShotSignals } from './analysisTypes.js';
+import type { SegmentationMode, ShotSignals, TransitionRefinementSummary } from './analysisTypes.js';
 
 export type BeatRole = 'anticipation' | 'launch' | 'contact' | 'reaction' | 'trace' | 'release' | 'other';
 export type ShotSegment = 'action' | 'release' | 'setpiece' | 'dialogue' | 'establishing' | 'other';
@@ -143,6 +143,7 @@ export interface LabelingRequest {
   labelsDir: string;
   batchSize: number;
   segmentationMode: SegmentationMode;
+  transitions?: TransitionRefinementSummary;
   dialogueSource: { kind: 'subs-file' | 'platform-captions' | 'none'; language: string | null; automatic: boolean | null };
   batches: Array<{ batchId: string; shotIds: string[] }>;
   shots: LabelingRequestShot[];

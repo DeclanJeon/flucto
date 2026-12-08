@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { AgentLabelBatch, CameraMotionMeasure, LabelingRequest, ShotDialogue } from '../../shared/agentLabelTypes.js';
-import type { SegmentationMode, ShotSignals, VideoProbe } from '../../shared/analysisTypes.js';
+import type { SegmentationMode, ShotSignals, TransitionMode, TransitionRefinementSummary, VideoProbe } from '../../shared/analysisTypes.js';
 import { validateAgentLabelBatch } from '../analysis/agentLabelValidation.js';
 import type { ShotWindow } from '../analysis/ffmpegSignals.js';
 
@@ -25,6 +25,8 @@ export interface PrepareOptions {
   detail: { startS: number; endS: number } | null;
   subsPath: string | null;
   subLang: string | null;
+  /** Transition refinement mode; absent in pre-option job dirs. */
+  transitions?: TransitionMode;
 }
 
 export interface PrepareState {
@@ -34,6 +36,7 @@ export interface PrepareState {
   videoSha256: string;
   probe: VideoProbe;
   segmentation: SegmentationMode;
+  transitions?: TransitionRefinementSummary;
   windows: ShotWindow[];
   signals: Record<string, ShotSignals>;
   /** Filled by the optional vidstabdetect pass; null until then. */

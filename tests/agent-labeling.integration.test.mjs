@@ -875,3 +875,58 @@ test('action_shots.csv from labels in the DES-12 vocabulary raises no AL00 findi
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('prepareAgentLabeling with transitions=refined removes brief flash false cuts', {
+  skip: prepareSkip,
+}, async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-flash-refine-'));
+  try {
+    const videoPath = path.join(root, 'flash.mp4');
+    execFileSync(ffmpegPath, [
+      '-hide_banner', '-loglevel', 'error',
+      '-f', 'lavfi', '-i', 'color=red:s=160x120:r=25:d=0.96',
+      '-f', 'lavfi', '-i', 'color=white:s=160x120:r=25:d=0.04',
+      '-f', 'lavfi', '-i', 'color=red:s=160x120:r=25:d=1.0',
+      '-filter_complex', '[0:v][1:v][2:v]concat=n=3:v=1:a=0[v]',
+      '-map', '[v]', '-pix_fmt', 'yuv420p', '-y', videoPath,
+    ]);
+    const basicDir = path.join(root, 'basic');
+    const basic = await prepareAgentLabeling(prepareInput(videoPath, basicDir, { transitions: 'basic' }), { ffmpegPath });
+    assert.ok(basic.shotCount >= 2, `basic mode should see raw flash split(s), got ${basic.shotCount}`);
+
+    const refinedDir = path.join(root, 'refined');
+    const refined = await prepareAgentLabeling(prepareInput(videoPath, refinedDir, { transitions: 'refined' }), { ffmpegPath });
+    assert.ok(refined.transitions.flashCandidates.length >= 1, JSON.stringify(refined.transitions));
+    assert.ok(refined.transitions.removedFlashCuts >= 1, JSON.stringify(refined.transitions));
+    assert.equal(refined.shotCount, 1, 'flash false cuts are removed so shot stays intact');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('prepareAgentLabeling with transitions=refined detects linear dissolve boundaries', {
+  skip: prepareSkip,
+}, async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'flucto-dissolve-refine-'));
+  try {
+    const videoPath = path.join(root, 'dissolve.mp4');
+    execFileSync(ffmpegPath, [
+      '-hide_banner', '-loglevel', 'error',
+      '-f', 'lavfi', '-i', 'color=red:s=160x120:r=25:d=2',
+      '-f', 'lavfi', '-i', 'color=blue:s=160x120:r=25:d=2',
+      '-filter_complex', '[0:v][1:v]xfade=transition=fade:duration=1:offset=1[v]',
+      '-map', '[v]', '-pix_fmt', 'yuv420p', '-y', videoPath,
+    ]);
+    const outputDir = path.join(root, 'job');
+    const prepared = await prepareAgentLabeling(prepareInput(videoPath, outputDir, { transitions: 'refined' }), { ffmpegPath });
+    assert.ok(prepared.transitions.gradualCandidates.length >= 1, JSON.stringify(prepared.transitions));
+    assert.ok(prepared.transitions.addedGradualCuts >= 1, JSON.stringify(prepared.transitions));
+    assert.equal(prepared.shotCount, 2);
+    const request = readJson(prepared.requestPath);
+    assert.equal(request.segmentationMode.mode, 'full');
+    assert.ok(Math.abs(request.shots[0].endS - 1.5) < 0.2, `expected dissolve midpoint ~1.5s, got ${request.shots[0].endS}`);
+    assert.equal(request.shots[0].signals.outgoingTransition?.method, 'linear-image-change-candidate');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

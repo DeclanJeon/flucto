@@ -6,6 +6,7 @@ import {
   DEFAULT_MAX_API_CALLS,
   DEFAULT_MIN_CUT_GAP_S,
   DEFAULT_SCENE_THRESHOLD,
+  type TransitionMode,
 } from '../shared/analysisTypes.js';
 
 type OptionValue = string | boolean | string[] | undefined;
@@ -91,6 +92,7 @@ export interface CliOptions {
   analyzeSubcommand?: AnalyzeSubcommand;
   subs?: string;
   subLang?: string;
+  transitions: TransitionMode;
   detail?: { startS: number; endS: number };
   batchSize: number;
   keepFrames: boolean;
@@ -271,6 +273,14 @@ const parseIntOption = (
   return parsed;
 };
 
+const parseTransitions = (value: OptionValue): TransitionMode => {
+  const raw = stringOption(value) ?? 'refined';
+  if (raw !== 'basic' && raw !== 'refined') {
+    throw new CliUsageError('--transitions must be refined or basic.');
+  }
+  return raw;
+};
+
 const parseDetailRange = (value: OptionValue): { startS: number; endS: number } | undefined => {
   const raw = stringOption(value);
   if (!raw) return undefined;
@@ -346,6 +356,7 @@ export const parseCliArgs = (argv: string[]): CliOptions => {
       'max-api-calls': { type: 'string' },
       subs: { type: 'string' },
       'sub-lang': { type: 'string' },
+      transitions: { type: 'string' },
       detail: { type: 'string' },
       'batch-size': { type: 'string' },
       'keep-frames': { type: 'boolean' },
@@ -448,6 +459,7 @@ const baseOptions = (
     analyzeSubcommand: analyzeSubcommandOf({ command, positional }),
     subs: stringOption(values.subs),
     subLang: stringOption(values['sub-lang']),
+    transitions: parseTransitions(values.transitions),
     detail: parseDetailRange(values.detail),
     batchSize: parseIntOption(values['batch-size'], DEFAULT_LABEL_BATCH_SIZE, 1, 50, '--batch-size'),
     keepFrames: booleanOption(values['keep-frames']),

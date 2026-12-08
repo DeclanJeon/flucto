@@ -218,6 +218,9 @@ const describeShotLines = (shot: TimelineShot): string[] => {
   if (shot.signals?.subcutCandidatesS?.length) {
     lines.push(`- 내부 컷 후보(OBSERVED): ${shot.signals.subcutCandidatesS.map((t) => `${t}s`).join(', ')}`);
   }
+  if (shot.signals?.outgoingTransition) {
+    lines.push(`- 전환 후보(INFERRED): linear fade/dissolve ${shot.signals.outgoingTransition.startS}–${shot.signals.outgoingTransition.endS}s`);
+  }
   return lines;
 };
 
@@ -520,6 +523,9 @@ export const buildVprDraftMarkdown = (data: TimelineExportData): string => {
       }
       if (shot.signals?.audioOnsetsS?.length) {
         lines.push(`- Audio Onsets(OBSERVED): ${shot.signals.audioOnsetsS.map((t) => `${t}s`).join(', ')}`);
+      }
+      if (shot.signals?.outgoingTransition) {
+        lines.push(`- Transition(INFERRED): linear fade/dissolve ${shot.signals.outgoingTransition.startS}–${shot.signals.outgoingTransition.endS}s`);
       }
       const cont = diffByTargetShot.get(shot.shotId);
       if (cont) {

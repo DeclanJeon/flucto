@@ -85,6 +85,30 @@ export interface CraftBuildManifest {
 }
 
 export type CutType = 'HARD-CUT' | 'ESTIMATED' | 'UNKNOWN';
+export type TransitionMode = 'basic' | 'refined';
+
+export interface FlashTransitionCandidate {
+  startS: number;
+  endS: number;
+  method: 'flash-or-returning-image';
+  reason: string;
+}
+
+export interface GradualTransitionCandidate {
+  startS: number;
+  endS: number;
+  timeS: number;
+  method: 'linear-image-change-candidate';
+  reason: string;
+}
+
+export interface TransitionRefinementSummary {
+  mode: TransitionMode;
+  flashCandidates: FlashTransitionCandidate[];
+  gradualCandidates: GradualTransitionCandidate[];
+  removedFlashCuts: number;
+  addedGradualCuts: number;
+}
 
 export interface BoundaryCandidate {
   timeSeconds: number;
@@ -119,6 +143,7 @@ export interface ShotSignals {
   subcutCandidatesS?: number[];
   audioOnsetsS?: number[];
   tempoSegments?: TempoSegment[];
+  outgoingTransition?: GradualTransitionCandidate;
 }
 
 /** Optional vision-LLM semantic labels, all ESTIMATED at best. */

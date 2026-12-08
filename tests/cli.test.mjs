@@ -552,6 +552,9 @@ test('CLI analyze prepare/merge/status parse subcommands, flags and usage errors
   assert.equal(prepare.batchSize, 5);
   assert.equal(prepare.outputDirExplicit, true);
   assert.equal(prepare.minCutGapS, 0.3);
+  assert.equal(prepare.transitions, 'refined');
+  assert.equal(parseCliArgs(['analyze', 'prepare', './ref.mp4', '--transitions', 'basic']).transitions, 'basic');
+  assert.throws(() => parseCliArgs(['analyze', 'prepare', './ref.mp4', '--transitions', 'magic']), /--transitions/);
   assert.equal(parseCliArgs(['analyze', 'prepare', './ref.mp4', '--min-cut-gap', '0.2']).minCutGapS, 0.2);
   assert.throws(() => parseCliArgs(['analyze', 'prepare', './ref.mp4', '--min-cut-gap', '0.01']), /--min-cut-gap/);
 

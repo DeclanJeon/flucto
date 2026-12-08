@@ -178,6 +178,28 @@ export const buildKeyframeArgs = ({ ffmpegPath, videoPath, startS, durationS, fr
   ];
 };
 
+export interface TransitionDecodeInput {
+  ffmpegPath: string;
+  videoPath: string;
+}
+
+/**
+ * 32x18 rgb24 rawvideo pipe with showinfo PTS metadata on stderr for conservative
+ * flash/linear-fade transition refinement (no disk writes).
+ */
+export const buildTransitionDecodeArgs = ({ ffmpegPath, videoPath }: TransitionDecodeInput): string[] => [
+  ffmpegPath,
+  '-hide_banner',
+  '-nostats',
+  '-loglevel', 'info',
+  '-i', videoPath,
+  '-an',
+  '-vf', 'scale=32:18,format=rgb24,showinfo',
+  '-fps_mode', 'passthrough',
+  '-f', 'rawvideo',
+  '-',
+];
+
 /** ffprobe sits next to the managed ffmpeg binary. */
 export const resolveFfprobePath = (ffmpegPath: string): string => {
   const windowsPath = /^[A-Za-z]:[\\/]/.test(ffmpegPath) || ffmpegPath.includes('\\');

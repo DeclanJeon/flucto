@@ -27,9 +27,11 @@ import type {
   ShotSemanticLabels,
   ShotSignals,
   TechniqueUsageRow,
+  TransitionRefinementSummary,
   VideoProbe,
   VisionFailureCode,
 } from '../../shared/analysisTypes.js';
+import { refineCutCandidates, type TransitionScanResult } from '../analysis/transitions.js';
 import {
   computeShotSignals,
   extractShotFrames,
@@ -350,8 +352,11 @@ export const segmentFromProbeAndRows = (
   probe: VideoProbe,
   sceneRows: MetadataRow[],
   minCutGapS: number = DEFAULT_MIN_CUT_GAP_S,
-): { windows: DetectionOutcome['windows']; segmentation: SegmentationMode } => {
-  const candidates = toCutCandidates(sceneRows, HARD_CUT_CONFIRM_THRESHOLD, minCutGapS);
+  transitionScan: TransitionScanResult | null = null,
+): { windows: DetectionOutcome['windows']; segmentation: SegmentationMode; transitions?: TransitionRefinementSummary } => {
+  const rawCandidates = toCutCandidates(sceneRows, HARD_CUT_CONFIRM_THRESHOLD, minCutGapS);
+  const refined = transitionScan ? refineCutCandidates(rawCandidates, transitionScan) : null;
+  const candidates = refined ? refined.candidates : rawCandidates;
   const segmentation = segmentShots(candidates, probe.durationS, {
     confirmThreshold: HARD_CUT_CONFIRM_THRESHOLD,
     maxShots: MAX_CUT_CANDIDATES,
@@ -360,6 +365,7 @@ export const segmentFromProbeAndRows = (
   return {
     windows: segmentation.windows,
     segmentation: { mode: segmentation.mode, reason: segmentation.reason },
+    ...(refined ? { transitions: refined.summary } : {}),
   };
 };
 
@@ -437,7 +443,7 @@ export const runCraftAnalysis = async (
       startTimecode: formatTimecode(startS),
       endTimecode: formatTimecode(endS),
       cutType: window.cutType,
-      outgoingBoundaryCandidate: window.outgoingBoundaryCandidate ? {
+      outgoingBoundaryCandidate: window.outgoingBoundaryCandidate?.method === 'ffmpeg-lavfi-scene-score' ? {
         timeSeconds: window.outgoingBoundaryCandidate.ptsS,
         score: window.outgoingBoundaryCandidate.score,
         method: window.outgoingBoundaryCandidate.method,

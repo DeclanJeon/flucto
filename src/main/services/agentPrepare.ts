@@ -20,7 +20,7 @@ import type {
   SheetRef,
   ShotDialogue,
 } from '../../shared/agentLabelTypes.js';
-import type { AnalysisProgress, ShotSignals } from '../../shared/analysisTypes.js';
+import type { AnalysisProgress, ShotSignals, TransitionMode, TransitionRefinementSummary } from '../../shared/analysisTypes.js';
 import { formatTimecode } from '../../shared/analysisTypes.js';
 import { measureShotCameraMotion, measureShotCameraMotionEstimate, resolveVidstabFfmpeg } from '../analysis/cameraMotion.js';
 import { renderContactSheet, resolveSheetFont, tileSizeFor } from '../analysis/contactSheet.js';
@@ -37,6 +37,7 @@ import {
   type SilenceInterval,
 } from '../analysis/ffmpegSignals.js';
 import { selectMotionFrameTimes, uniformFrameTimes } from '../analysis/framePlan.js';
+import { scanVideoTransitions, type TransitionScanResult } from '../analysis/transitions.js';
 import type { CaptionNetworkOptions } from '../net/captionNetwork.js';
 import { extractTranscript, parseCaptionFile } from '../transcript/captionExtractor.js';
 import {
@@ -81,6 +82,7 @@ export interface PrepareAgentLabelingInput {
   detail?: { startS: number; endS: number } | null;
   subsPath?: string | null;
   subLang?: string | null;
+  transitions?: TransitionMode;
   force: boolean;
 }
 
@@ -101,6 +103,7 @@ export interface PrepareAgentLabelingResult {
   batchCount: number;
   sheetCount: number;
   dialogueCues: number;
+  transitions?: TransitionRefinementSummary;
   warnings: string[];
 }
 
@@ -342,6 +345,7 @@ const PREPARE_OPTION_FLAGS: Array<[keyof PrepareOptions, string]> = [
   ['detail', '--detail'],
   ['subsPath', '--subs'],
   ['subLang', '--sub-lang'],
+  ['transitions', '--transitions'],
 ];
 
 /** CLI flags whose current value differs from the one the stored sheets and batches were built with. */
@@ -440,6 +444,7 @@ const reuseSummary = (
   batchCount: request.batches.length,
   sheetCount: request.shots.reduce((total, shot) => total + shot.sheets.length, 0),
   dialogueCues: countDialogueCues(state.dialogue),
+  ...(state.transitions ? { transitions: state.transitions } : {}),
   warnings: [...(state.warnings ?? []), ...warnings, 'Reused the existing prepare state for the same source video; pass --force to regenerate.'],
 });
 
@@ -469,6 +474,7 @@ export const prepareAgentLabeling = async (
   const labelsDir = path.join(dir, LABELS_DIR);
   const statePath = path.join(dir, PREPARE_STATE_FILE);
   const requestPath = path.join(dir, LABELING_REQUEST_FILE);
+  const transitionMode: TransitionMode = input.transitions ?? 'refined';
   const requestedOptions: PrepareOptions = {
     sceneThreshold: input.sceneThreshold,
     minCutGapS: input.minCutGapS,
@@ -476,6 +482,7 @@ export const prepareAgentLabeling = async (
     detail: input.detail ?? null,
     subsPath: input.subsPath ?? null,
     subLang: input.subLang ?? null,
+    transitions: transitionMode,
   };
   ensureDirReadyForPrepare(dir, { sourceUrl: input.sourceUrl ?? null, force: input.force });
   fs.mkdirSync(labelsDir, { recursive: true });
@@ -530,15 +537,32 @@ export const prepareAgentLabeling = async (
   }
   const probe = await probeVideo(deps.ffmpegPath, input.videoPath);
   progress('detect', 0, 0, `Scene, luma and motion passes (${probe.durationS.toFixed(0)}s video)`);
-  const [sceneRows, lumaRows, motionRows, silences, audioRmsRows] = await Promise.all([
+  let transitionScanError: string | null = null;
+  const [sceneRows, lumaRows, motionRows, silences, audioRmsRows, transitionScan] = await Promise.all([
     readSceneRows(deps.ffmpegPath, input.videoPath, input.sceneThreshold),
     readLumaRows(deps.ffmpegPath, input.videoPath),
     readMotionProfile(deps.ffmpegPath, input.videoPath),
     probe.hasAudio ? readSilences(deps.ffmpegPath, input.videoPath) : Promise.resolve([] as SilenceInterval[]),
     probe.hasAudio ? readAudioRmsRows(deps.ffmpegPath, input.videoPath) : Promise.resolve([] as MetadataRow[]),
+    transitionMode === 'refined'
+      ? scanVideoTransitions(deps.ffmpegPath, input.videoPath).catch((error): TransitionScanResult | null => {
+        transitionScanError = messageOf(error);
+        return null;
+      })
+      : Promise.resolve(null),
   ]);
+  if (transitionScanError) {
+    warnings.push(`Transition refinement fell back to basic mode: ${transitionScanError}`);
+  }
 
-  const segmented = segmentFromProbeAndRows(probe, sceneRows, input.minCutGapS);
+  const segmented = segmentFromProbeAndRows(probe, sceneRows, input.minCutGapS, transitionScan);
+  const transitionsSummary: TransitionRefinementSummary = segmented.transitions ?? {
+    mode: 'basic',
+    flashCandidates: [],
+    gradualCandidates: [],
+    removedFlashCuts: 0,
+    addedGradualCuts: 0,
+  };
   const windows = segmented.windows;
   progress('detect', windows.length, 0, `${windows.length} shot(s) (${segmented.segmentation.mode})`);
   if (segmented.segmentation.mode === 'sampled') {
@@ -641,7 +665,18 @@ export const prepareAgentLabeling = async (
   const dialogueRecord: Record<string, ShotDialogue[]> = {};
   const shots: LabelingRequestShot[] = windows.map((window) => {
     const shotId = shotIdFor(window.index);
-    const shotSignals = computeShotSignals(window, sceneRows, lumaRows, silences, audioRmsRows, probe.hasAudio, motionRows);
+    const baseSignals = computeShotSignals(window, sceneRows, lumaRows, silences, audioRmsRows, probe.hasAudio, motionRows);
+    const outgoingCandidate = window.outgoingBoundaryCandidate;
+    const outgoingTransition = outgoingCandidate?.method === 'linear-image-change-candidate' && outgoingCandidate.transitionRange
+      ? {
+        startS: outgoingCandidate.transitionRange.startS,
+        endS: outgoingCandidate.transitionRange.endS,
+        timeS: outgoingCandidate.ptsS,
+        method: 'linear-image-change-candidate' as const,
+        reason: 'Strongly aligned low-resolution temporal pixel changes; may be fade/dissolve or a scene illumination effect',
+      }
+      : undefined;
+    const shotSignals: ShotSignals = outgoingTransition ? { ...baseSignals, outgoingTransition } : baseSignals;
     const shotDialogue = dialogueByShot.get(shotId) ?? [];
     signals[shotId] = shotSignals;
     dialogueRecord[shotId] = shotDialogue;
@@ -665,6 +700,7 @@ export const prepareAgentLabeling = async (
     labelsDir,
     batchSize: input.batchSize,
     segmentationMode: segmented.segmentation,
+    transitions: transitionsSummary,
     dialogueSource: dialogue.source,
     batches: batchShotIds(shots.map((shot) => shot.shotId), input.batchSize),
     shots,
@@ -676,6 +712,7 @@ export const prepareAgentLabeling = async (
     videoSha256,
     probe,
     segmentation: segmented.segmentation,
+    transitions: transitionsSummary,
     windows,
     signals,
     camera,
@@ -696,6 +733,7 @@ export const prepareAgentLabeling = async (
     batchCount: request.batches.length,
     sheetCount: sheets.length,
     dialogueCues: countDialogueCues(dialogueRecord),
+    transitions: transitionsSummary,
     warnings,
   };
 };

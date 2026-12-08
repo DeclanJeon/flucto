@@ -295,7 +295,8 @@ export interface CutCandidate {
   ptsS: number;
   score: number;
   cutType: CutType;
-  method: 'ffmpeg-lavfi-scene-score';
+  method: 'ffmpeg-lavfi-scene-score' | 'linear-image-change-candidate';
+  transitionRange?: { startS: number; endS: number };
 }
 
 /**

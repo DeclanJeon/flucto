@@ -172,7 +172,7 @@ const buildTimelineJsonData = (
 const subShotIdFor = (parentId: string, subIndex: number): string =>
   subIndex < 26 ? `${parentId}${String.fromCharCode(97 + subIndex)}` : `${parentId}-${subIndex + 1}`;
 
-const sliceSignalsForRange = (signals: ShotSignals, startS: number, endS: number): ShotSignals => {
+const sliceSignalsForRange = (signals: ShotSignals, startS: number, endS: number, isLastSubShot: boolean): ShotSignals => {
   const subcutCandidatesS = (signals.subcutCandidatesS ?? []).filter((t) => t > startS + EPSILON && t < endS - EPSILON);
   const audioOnsetsS = (signals.audioOnsetsS ?? []).filter((t) => t >= startS - EPSILON && t <= endS + EPSILON);
   const tempoSegments = (signals.tempoSegments ?? [])
@@ -182,12 +182,13 @@ const sliceSignalsForRange = (signals: ShotSignals, startS: number, endS: number
       endS: round3(Math.min(endS, segment.endS)),
     }))
     .filter((segment) => segment.endS > segment.startS + EPSILON);
-  const { subcutCandidatesS: _s, audioOnsetsS: _a, tempoSegments: _t, ...base } = signals;
+  const { subcutCandidatesS: _s, audioOnsetsS: _a, tempoSegments: _t, outgoingTransition, ...base } = signals;
   return {
     ...base,
     ...(subcutCandidatesS.length > 0 ? { subcutCandidatesS } : {}),
     ...(audioOnsetsS.length > 0 ? { audioOnsetsS } : {}),
     ...(tempoSegments.length > 0 ? { tempoSegments } : {}),
+    ...(isLastSubShot && outgoingTransition ? { outgoingTransition } : {}),
   };
 };
 
@@ -271,7 +272,7 @@ const expandSplitWindows = (
           cutType: isLast ? window.cutType : 'ESTIMATED',
           outgoingBoundaryCandidate: isLast ? window.outgoingBoundaryCandidate : null,
         },
-        signals: sliceSignalsForRange(parentSignals, subStart, subEnd),
+        signals: sliceSignalsForRange(parentSignals, subStart, subEnd, isLast),
         label: subLabel,
         dialogue: subDialogue,
         camera: parentCamera,
@@ -399,7 +400,7 @@ export const mergeAgentLabels = async (
       startTimecode: formatTimecode(window.startS),
       endTimecode: formatTimecode(window.endS),
       cutType: window.cutType,
-      outgoingBoundaryCandidate: window.outgoingBoundaryCandidate ? {
+      outgoingBoundaryCandidate: window.outgoingBoundaryCandidate?.method === 'ffmpeg-lavfi-scene-score' ? {
         timeSeconds: window.outgoingBoundaryCandidate.ptsS,
         score: window.outgoingBoundaryCandidate.score,
         method: window.outgoingBoundaryCandidate.method,

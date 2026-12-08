@@ -25,7 +25,7 @@ ${c.bold('Usage')}
   flucto analyze [<videoPath|supported-HTTPS-URL>|--history N] --craft DIR [-o DIR] [--dry-run] [--allow-download] [--allow-vision-api] [--json]
       ${c.dim('(shot/craft analysis; writes CSV set + evidence-linked analysis.json and manifest.json)')}
       ${c.dim('(URL downloads require --allow-download; --history indexes recent successful mp4s; --dry-run estimates cost)')}
-  flucto analyze prepare <videoPath|supported-HTTPS-URL> [-o DIR] [--allow-download] [--subs FILE|--sub-lang LANG] [--detail A-B] [--batch-size N] [--force] [--json]
+  flucto analyze prepare <videoPath|supported-HTTPS-URL> [-o DIR] [--allow-download] [--subs FILE|--sub-lang LANG] [--transitions refined|basic] [--detail A-B] [--batch-size N] [--force] [--json]
       ${c.dim('(measures shots/timecodes/motion and renders timecoded contact sheets for the calling agent to label; -o is the job dir itself, re-run to resume)')}
   flucto analyze merge <dir> [--craft DIR] [--keep-frames] [--export action-shots,prompt-blocks,vpr-draft] [--json]
       ${c.dim('(merges labels/<batchId>.json into analysis.json + timeline.md; frames/ is deleted unless --keep-frames)')}
@@ -107,6 +107,7 @@ ${c.bold('Global options')}
   --max-api-calls N     Vision API call budget for the run (default 400)
   --subs FILE           analyze prepare: caption file (VTT/SRT) supplying dialogue cues
   --sub-lang LANG       analyze prepare: caption language to fetch for URL input
+  --transitions MODE    analyze prepare: refined (default, flash filter + fade/dissolve) or basic
   --detail A-B          analyze prepare: uniform 4 fps detail sheets for seconds A to B
   --batch-size N        analyze prepare: shots per label batch (1-50, default 10)
   --keep-frames         analyze merge: keep frames/ after a successful merge

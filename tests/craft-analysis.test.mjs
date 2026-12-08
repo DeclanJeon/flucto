@@ -13,9 +13,16 @@ import {
   buildLumaArgs,
   buildSilenceArgs,
   buildKeyframeArgs,
+  buildTransitionDecodeArgs,
   resolveFfprobePath,
   containsDiskFrameOutput,
 } from '../dist-electron/main/analysis/avCommands.js';
+import {
+  TRANSITION_FRAME_BYTES,
+  createTransitionScanner,
+  parseShowinfoPtsLine,
+  refineCutCandidates,
+} from '../dist-electron/main/analysis/transitions.js';
 import {
   parseMetadataPrint,
   parseSilenceEvents,
@@ -665,4 +672,59 @@ test('computeShotSignals includes optional subcutCandidatesS, audioOnsetsS and t
   assert.deepEqual(rich.subcutCandidatesS, [1.75]);
   assert.deepEqual(rich.audioOnsetsS, [0.5]);
   assert.equal(rich.tempoSegments?.length, 2);
+});
+
+test('buildTransitionDecodeArgs uses 32x18 rgb24 rawvideo stdout pipe without disk output', () => {
+  const args = buildTransitionDecodeArgs({ ffmpegPath: 'ffmpeg', videoPath: 'clip.mp4' });
+  assert.equal(containsDiskFrameOutput(args), false);
+  assert.equal(args[args.length - 1], '-');
+  assert.ok(args.includes('scale=32:18,format=rgb24,showinfo'));
+  assert.ok(parseShowinfoPtsLine('[Parsed_showinfo_2 @ 0x1] n:  12 pts:  1200 pts_time:0.480000 pos:123') === 0.48);
+  assert.equal(parseShowinfoPtsLine('unrelated stderr line'), null);
+});
+
+test('createTransitionScanner detects flash return and linear fade/dissolve and refineCutCandidates updates cuts', () => {
+  const solid = (value) => new Uint8Array(TRANSITION_FRAME_BYTES).fill(value);
+
+  // Flash: 20 -> 220 -> 20 within 0.08 s
+  const flashScanner = createTransitionScanner();
+  flashScanner.push(0.92, solid(20));
+  flashScanner.push(0.96, solid(20));
+  flashScanner.push(1.00, solid(220));
+  flashScanner.push(1.04, solid(20));
+  const flashScan = flashScanner.finish();
+  assert.equal(flashScan.flashCandidates.length, 1);
+  assert.equal(flashScan.gradualCandidates.length, 0);
+
+  const flashRefined = refineCutCandidates(
+    [
+      { ptsS: 1.0, score: 0.9, cutType: 'ESTIMATED', method: 'ffmpeg-lavfi-scene-score' },
+      { ptsS: 1.04, score: 0.9, cutType: 'ESTIMATED', method: 'ffmpeg-lavfi-scene-score' },
+      { ptsS: 3.0, score: 0.8, cutType: 'ESTIMATED', method: 'ffmpeg-lavfi-scene-score' },
+    ],
+    flashScan,
+  );
+  assert.equal(flashRefined.summary.removedFlashCuts, 2);
+  assert.deepEqual(flashRefined.candidates.map((c) => c.ptsS), [3.0]);
+
+  // Linear fade/dissolve: 0 -> 255 over 1.0 s (25 frames at 25 fps)
+  const fadeScanner = createTransitionScanner();
+  for (let i = 0; i < 25; i += 1) {
+    fadeScanner.push(1.0 + i * 0.04, solid(Math.round((i / 24) * 255)));
+  }
+  const fadeScan = fadeScanner.finish();
+  assert.equal(fadeScan.gradualCandidates.length, 1);
+  assert.ok(Math.abs(fadeScan.gradualCandidates[0].timeS - 1.48) < 0.1, String(fadeScan.gradualCandidates[0].timeS));
+
+  const fadeAdded = refineCutCandidates([], fadeScan);
+  assert.equal(fadeAdded.summary.addedGradualCuts, 1);
+  assert.equal(fadeAdded.candidates[0].method, 'linear-image-change-candidate');
+
+  // Existing cut inside gradual window is not duplicated
+  const fadeAlreadyCovered = refineCutCandidates(
+    [{ ptsS: 1.5, score: 0.7, cutType: 'ESTIMATED', method: 'ffmpeg-lavfi-scene-score' }],
+    fadeScan,
+  );
+  assert.equal(fadeAlreadyCovered.summary.addedGradualCuts, 0);
+  assert.equal(fadeAlreadyCovered.candidates.length, 1);
 });
