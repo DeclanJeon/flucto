@@ -182,14 +182,25 @@ const sliceSignalsForRange = (signals: ShotSignals, startS: number, endS: number
       endS: round3(Math.min(endS, segment.endS)),
     }))
     .filter((segment) => segment.endS > segment.startS + EPSILON);
-  const { subcutCandidatesS: _s, audioOnsetsS: _a, tempoSegments: _t, outgoingTransition, ...base } = signals;
+  const base: ShotSignals = { ...signals };
+  delete base.subcutCandidatesS;
+  delete base.audioOnsetsS;
+  delete base.tempoSegments;
+  delete base.outgoingTransition;
   return {
     ...base,
     ...(subcutCandidatesS.length > 0 ? { subcutCandidatesS } : {}),
     ...(audioOnsetsS.length > 0 ? { audioOnsetsS } : {}),
     ...(tempoSegments.length > 0 ? { tempoSegments } : {}),
-    ...(isLastSubShot && outgoingTransition ? { outgoingTransition } : {}),
+    ...(isLastSubShot && signals.outgoingTransition ? { outgoingTransition: signals.outgoingTransition } : {}),
   };
+};
+
+const stripSplitAt = (label: AgentShotLabel): AgentShotLabel => {
+  if (label.splitAt === undefined) return label;
+  const copy: AgentShotLabel = { ...label };
+  delete copy.splitAt;
+  return copy;
 };
 
 interface ResolvedWindow {
@@ -219,9 +230,7 @@ const expandSplitWindows = (
     const splits = splitsByShotId.get(parentId) ?? [];
 
     if (splits.length === 0) {
-      const cleanLabel = parentLabel && parentLabel.splitAt !== undefined
-        ? (({ splitAt: _splitAt, ...rest }) => rest)(parentLabel)
-        : parentLabel;
+      const cleanLabel = parentLabel ? stripSplitAt(parentLabel) : null;
       entries.push({
         shotId: parentId,
         window,
@@ -245,7 +254,7 @@ const expandSplitWindows = (
 
       let subLabel: AgentShotLabel | null = null;
       if (parentLabel) {
-        const { splitAt: _splitAt, beats, ...rest } = parentLabel;
+        const { beats, ...rest } = stripSplitAt(parentLabel);
         const subBeats = beats
           ? beats.filter((beat) => (isFirst || beat.t >= subStart - EPSILON) && (isLast || beat.t < subEnd - EPSILON))
           : undefined;
