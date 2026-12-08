@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.30.0](https://github.com/DeclanJeon/flucto/compare/v1.29.0...v1.30.0) (2026-12-08)
+
+### Features
+
+* **analyze:** add sub-cut splitAt, audio/tempo signals, DES-12 lint summary, continuityDiff, and vpr-draft export ([e9db5b2](https://github.com/DeclanJeon/flucto/commit/e9db5b227836a71d5c59691ee367bd1b93362cb0))
+* **analyze:** port shotspec 32x18 flash and linear fade/dissolve transition refinement ([fe2040f](https://github.com/DeclanJeon/flucto/commit/fe2040f317cb47f7858be2f4b4684b7e29bfa300))
+
+### Bug Fixes
+
+* **analysis:** clamp probe duration to video stream and align agent-labeling options ([6c1b2d8](https://github.com/DeclanJeon/flucto/commit/6c1b2d8a15be3e8dc1b2c9eb89d22df2ad012978))
+* **analyze:** remove unused destructured vars in agentMerge ([f7e0bb8](https://github.com/DeclanJeon/flucto/commit/f7e0bb8e84d830c69ddbb7e81e167e713fecd01f))
+
 ## [1.29.0](https://github.com/DeclanJeon/flucto/compare/v1.28.0...v1.29.0) (2026-12-03)
 
 ### Features
