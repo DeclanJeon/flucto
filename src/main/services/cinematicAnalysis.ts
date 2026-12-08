@@ -9,6 +9,7 @@
 import path from 'path';
 import {
   DEFAULT_FRAMES_PER_SHOT,
+  DEFAULT_MIN_CUT_GAP_S,
   DEFAULT_SCENE_THRESHOLD,
   MAX_CUT_CANDIDATES,
   formatSeconds,
@@ -348,8 +349,9 @@ export interface DetectionOutcome {
 export const segmentFromProbeAndRows = (
   probe: VideoProbe,
   sceneRows: MetadataRow[],
+  minCutGapS: number = DEFAULT_MIN_CUT_GAP_S,
 ): { windows: DetectionOutcome['windows']; segmentation: SegmentationMode } => {
-  const candidates = toCutCandidates(sceneRows, HARD_CUT_CONFIRM_THRESHOLD);
+  const candidates = toCutCandidates(sceneRows, HARD_CUT_CONFIRM_THRESHOLD, minCutGapS);
   const segmentation = segmentShots(candidates, probe.durationS, {
     confirmThreshold: HARD_CUT_CONFIRM_THRESHOLD,
     maxShots: MAX_CUT_CANDIDATES,
@@ -366,10 +368,11 @@ export const detectShotWindows = async (
   deps: CraftAnalysisDeps,
   videoPath: string,
   sceneThreshold: number = DEFAULT_SCENE_THRESHOLD,
+  minCutGapS: number = DEFAULT_MIN_CUT_GAP_S,
 ): Promise<DetectionOutcome> => {
   const probe = await probeVideo(deps.ffmpegPath, videoPath);
   const sceneRows = await readSceneRows(deps.ffmpegPath, videoPath, sceneThreshold);
-  const segmented = segmentFromProbeAndRows(probe, sceneRows);
+  const segmented = segmentFromProbeAndRows(probe, sceneRows, minCutGapS);
   return {
     probe,
     sceneRows,
@@ -414,7 +417,7 @@ export const runCraftAnalysis = async (
     probe.hasAudio ? readAudioRmsRows(deps.ffmpegPath, request.videoPath) : Promise.resolve([] as MetadataRow[]),
   ]);
 
-  const segmented = segmentFromProbeAndRows(probe, sceneRows);
+  const segmented = segmentFromProbeAndRows(probe, sceneRows, request.minCutGapS);
   const windows = segmented.windows;
   progress('detect', windows.length, 0, `${windows.length} shot segment(s) (${segmented.segmentation.mode})`);
 
@@ -704,7 +707,7 @@ const fmtNullable = (value: number | null | undefined): string | number => (
 );
 
 export const estimateAnalysisCost = async (
-  request: Pick<AnalysisRequest, 'videoPath' | 'sceneThreshold'>,
+  request: Pick<AnalysisRequest, 'videoPath' | 'sceneThreshold' | 'minCutGapS'>,
   deps: CraftAnalysisDeps,
 ): Promise<{
   fps: number;
@@ -718,7 +721,7 @@ export const estimateAnalysisCost = async (
 }> => {
   const probe = await probeVideo(deps.ffmpegPath, request.videoPath);
   const sceneRows = await readSceneRows(deps.ffmpegPath, request.videoPath, request.sceneThreshold ?? DEFAULT_SCENE_THRESHOLD);
-  const segmented = segmentFromProbeAndRows(probe, sceneRows);
+  const segmented = segmentFromProbeAndRows(probe, sceneRows, request.minCutGapS);
   const shots = segmented.windows.length;
   const visionEnabled = Boolean(resolveVisionProviderConfig());
   return {

@@ -24,6 +24,7 @@ import {
   segmentShots,
   samplingWindows,
   computeShotSignals,
+  parseProbeJson,
 } from '../dist-electron/main/analysis/ffmpegSignals.js';
 import {
   validateBookExtracts,
@@ -151,6 +152,16 @@ test('cut candidates merge nearby clusters and remain estimated without two-side
     { ptsS: 2.05, score: 0.3, cutType: 'ESTIMATED', method: 'ffmpeg-lavfi-scene-score' }
   ]);
   assert.equal(toCutCandidates([], 0.55).length, 0);
+});
+
+test('cut candidates preserve boundaries exactly 0.3 s apart by default and honor a custom gap', () => {
+  const rows = [1.0, 1.3, 1.6].map((ptsS) => ({
+    frameIndex: 0,
+    ptsS,
+    metrics: { 'lavfi.scene_score': 0.7 },
+  }));
+  assert.deepEqual(toCutCandidates(rows, 0.55).map((candidate) => candidate.ptsS), [1.0, 1.3, 1.6]);
+  assert.deepEqual(toCutCandidates(rows, 0.55, 0.35).map((candidate) => candidate.ptsS), [1.0, 1.6]);
 });
 
 test('segmentShots fills windows between boundaries and degrades to sampled mode past the cap', () => {
@@ -546,4 +557,24 @@ test('computeShotSignals computes cutScoreMax as the maximum scene score in the 
   ];
   const signals = computeShotSignals(window, sceneRows, lumaRows, []);
   assert.equal(signals.cutScoreMax, 0.9);
+});
+
+test('parseProbeJson clamps container duration to shorter video stream duration', () => {
+  const stdout = JSON.stringify({
+    streams: [
+      { codec_type: 'video', width: 1920, height: 1080, avg_frame_rate: '60/1', duration: '30.058644' },
+      { codec_type: 'audio', duration: '30.116281' },
+    ],
+    format: { duration: '30.116281' },
+  });
+  const probe = parseProbeJson(stdout, 'tail.mp4');
+  assert.equal(probe.durationS, 30.058644);
+  assert.equal(probe.hasAudio, true);
+
+  // Falls back to format.duration when video stream duration is absent
+  const fallbackStdout = JSON.stringify({
+    streams: [{ codec_type: 'video', width: 1280, height: 720, avg_frame_rate: '24/1' }],
+    format: { duration: '12.5' },
+  });
+  assert.equal(parseProbeJson(fallbackStdout, 'no-stream-dur.mp4').durationS, 12.5);
 });

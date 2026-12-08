@@ -76,6 +76,7 @@ export interface PrepareAgentLabelingInput {
   /** The job dir itself: prepare writes straight into it so re-runs can resume. */
   outputDir: string;
   sceneThreshold: number;
+  minCutGapS: number;
   batchSize: number;
   detail?: { startS: number; endS: number } | null;
   subsPath?: string | null;
@@ -336,6 +337,7 @@ const renderSheetsAtomically = async (
 
 const PREPARE_OPTION_FLAGS: Array<[keyof PrepareOptions, string]> = [
   ['sceneThreshold', '--scene-threshold'],
+  ['minCutGapS', '--min-cut-gap'],
   ['batchSize', '--batch-size'],
   ['detail', '--detail'],
   ['subsPath', '--subs'],
@@ -346,7 +348,7 @@ const PREPARE_OPTION_FLAGS: Array<[keyof PrepareOptions, string]> = [
 const changedPrepareOptions = (stored: PrepareOptions | undefined, requested: PrepareOptions): string[] => {
   if (!stored) return [];
   return PREPARE_OPTION_FLAGS
-    .filter(([key]) => JSON.stringify(stored[key] ?? null) !== JSON.stringify(requested[key] ?? null))
+    .filter(([key]) => stored[key] !== undefined && JSON.stringify(stored[key] ?? null) !== JSON.stringify(requested[key] ?? null))
     .map(([, flag]) => flag);
 };
 
@@ -469,6 +471,7 @@ export const prepareAgentLabeling = async (
   const requestPath = path.join(dir, LABELING_REQUEST_FILE);
   const requestedOptions: PrepareOptions = {
     sceneThreshold: input.sceneThreshold,
+    minCutGapS: input.minCutGapS,
     batchSize: input.batchSize,
     detail: input.detail ?? null,
     subsPath: input.subsPath ?? null,
@@ -535,7 +538,7 @@ export const prepareAgentLabeling = async (
     probe.hasAudio ? readAudioRmsRows(deps.ffmpegPath, input.videoPath) : Promise.resolve([] as MetadataRow[]),
   ]);
 
-  const segmented = segmentFromProbeAndRows(probe, sceneRows);
+  const segmented = segmentFromProbeAndRows(probe, sceneRows, input.minCutGapS);
   const windows = segmented.windows;
   progress('detect', windows.length, 0, `${windows.length} shot(s) (${segmented.segmentation.mode})`);
   if (segmented.segmentation.mode === 'sampled') {

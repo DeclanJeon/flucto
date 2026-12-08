@@ -4,6 +4,7 @@ import { VIDEO_SEARCH_PLATFORM_IDS } from '../shared/videoSearchPlatforms.js';
 import {
   DEFAULT_FRAMES_PER_SHOT,
   DEFAULT_MAX_API_CALLS,
+  DEFAULT_MIN_CUT_GAP_S,
   DEFAULT_SCENE_THRESHOLD,
 } from '../shared/analysisTypes.js';
 
@@ -77,6 +78,8 @@ export interface CliOptions {
   dryRun: boolean;
   history?: string;
   sceneThreshold: number;
+  /** Minimum spacing between accepted cut candidates in seconds. */
+  minCutGapS: number;
   maxFramesPerShot: number;
   maxApiCalls: number;
   agent?: string;
@@ -338,6 +341,7 @@ export const parseCliArgs = (argv: string[]): CliOptions => {
       'if-missing': { type: 'boolean' },
       history: { type: 'string' },
       'scene-threshold': { type: 'string' },
+      'min-cut-gap': { type: 'string' },
       'max-frames-per-shot': { type: 'string' },
       'max-api-calls': { type: 'string' },
       subs: { type: 'string' },
@@ -438,6 +442,7 @@ const baseOptions = (
     ifMissing: booleanOption(values['if-missing']),
     history: stringOption(values.history),
     sceneThreshold: parseFloatOption(values['scene-threshold'], DEFAULT_SCENE_THRESHOLD, 0, 1, '--scene-threshold'),
+    minCutGapS: parseFloatOption(values['min-cut-gap'], DEFAULT_MIN_CUT_GAP_S, 0.05, 2, '--min-cut-gap'),
     maxFramesPerShot: parseIntOption(values['max-frames-per-shot'], DEFAULT_FRAMES_PER_SHOT, 1, 10, '--max-frames-per-shot'),
     maxApiCalls: parseIntOption(values['max-api-calls'], DEFAULT_MAX_API_CALLS, 0, 5000, '--max-api-calls'),
     analyzeSubcommand: analyzeSubcommandOf({ command, positional }),

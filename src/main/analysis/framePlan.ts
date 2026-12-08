@@ -7,7 +7,7 @@ import type { MetadataRow } from './ffmpegSignals.js';
 
 const MIN_FRAME_GAP_S = 0.25;
 const EDGE_INSET_S = 0.05;
-const SHORT_SHOT_S = 0.5;
+const SHORT_SHOT_S = 0.3;
 const MIN_FRAMES = 4;
 const MAX_FRAMES = 8;
 const EPSILON = 1e-9;
@@ -17,7 +17,7 @@ export const MOTION_SCORE_FLOOR = 0.02;
 
 const round3 = (value: number): number => Math.round(value * 1000) / 1000;
 
-/** duration < 0.5 s → 1 (mid); otherwise clamp(4 + floor((dur − 1) × 2), 4, 8). */
+/** duration < 0.3 s → 1 (mid); otherwise clamp(4 + floor((dur − 1) × 2), 4, 8), subject to the 0.25 s frame gap. */
 export const framesBudgetFor = (durationS: number): number => {
   if (durationS < SHORT_SHOT_S) return 1;
   return Math.min(MAX_FRAMES, Math.max(MIN_FRAMES, MIN_FRAMES + Math.floor((durationS - 1) * 2)));

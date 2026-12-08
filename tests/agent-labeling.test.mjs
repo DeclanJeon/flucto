@@ -163,7 +163,7 @@ const minGap = (times) => times.slice(1).reduce((min, t, i) => Math.min(min, t -
 const near = (times, target) => times.some((t) => Math.abs(t - target) <= 0.001);
 
 test('framesBudgetFor follows the per-shot frame budget', () => {
-  assert.equal(framesBudgetFor(0.3), 1);
+  assert.equal(framesBudgetFor(0.3), 4);
   assert.equal(framesBudgetFor(1), 4);
   assert.equal(framesBudgetFor(1.6), 5);
   assert.equal(framesBudgetFor(2.5), 7);
@@ -200,8 +200,11 @@ test('selectMotionFrameTimes keeps only first and last for a 0.5 s shot', () => 
   assert.ok(times.length <= framesBudgetFor(0.5));
 });
 
-test('selectMotionFrameTimes returns the midpoint for very short shots', () => {
-  assert.deepEqual(selectMotionFrameTimes({ startS: 10, endS: 10.3 }, []), [10.15]);
+test('selectMotionFrameTimes keeps first and last for a 0.3 s shot and uses the midpoint only below that', () => {
+  const times = selectMotionFrameTimes({ startS: 10, endS: 10.3 }, []);
+  assert.ok(near(times, 10.05), times.join(','));
+  assert.ok(near(times, 10.25), times.join(','));
+  assert.deepEqual(selectMotionFrameTimes({ startS: 10, endS: 10.29 }, []), [10.145]);
 });
 
 test('selectMotionFrameTimes falls back to uniform fill without motion rows', () => {

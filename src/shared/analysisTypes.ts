@@ -202,6 +202,8 @@ export interface AnalysisRequest {
     provider: VisionProviderRequestConfig | null;
   };
   sceneThreshold: number;
+  /** Minimum spacing between accepted cut candidates; omitted means DEFAULT_MIN_CUT_GAP_S. */
+  minCutGapS?: number;
 }
 
 export type AnalysisStage = 'download' | 'probe' | 'detect' | 'label' | 'emit';
@@ -249,6 +251,8 @@ export interface AnalysisResult {
 
 export const MAX_CUT_CANDIDATES = 2000;
 export const DEFAULT_SCENE_THRESHOLD = 0.3;
+/** Default minimum spacing between detected cut boundaries; 0.3 s action cutting must survive candidate merging. */
+export const DEFAULT_MIN_CUT_GAP_S = 0.3;
 export const DEFAULT_FRAMES_PER_SHOT = 3;
 export const DEFAULT_MAX_API_CALLS = 400;
 export const FRAME_BUFFER_MAX_PX = 768;

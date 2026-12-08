@@ -158,8 +158,13 @@ export const parseProbeJson = (
   if (!numerator || !denominator) {
     throw new Error(`Unreadable frame rate for ${videoPath}`);
   }
-  const durationRaw = document.format?.duration ?? video.duration ?? null;
-  const durationS = durationRaw === null ? Number.NaN : Number.parseFloat(durationRaw);
+  const formatDuration = document.format?.duration ? Number.parseFloat(document.format.duration) : Number.NaN;
+  const videoDuration = video.duration ? Number.parseFloat(video.duration) : Number.NaN;
+  // Clamp to video stream duration when valid so audio-only container tails never
+  // push contact-sheet frame seeks past video EOF (ffmpeg exit 234).
+  const durationS = Number.isFinite(videoDuration) && videoDuration > 0
+    ? (Number.isFinite(formatDuration) && formatDuration > 0 ? Math.min(videoDuration, formatDuration) : videoDuration)
+    : formatDuration;
   if (isEmpty(durationS)) {
     throw new Error(`No duration reported for ${videoPath}`);
   }
@@ -297,7 +302,7 @@ export interface CutCandidate {
  * Detector rows → candidate boundaries. A scene score alone never confirms
  * a hard cut; all candidates remain ESTIMATED until both-side verification is implemented. Nearby candidates merge.
  */
-export const toCutCandidates = (sceneRows: MetadataRow[], confirmThreshold: number, minGapS = 0.35): CutCandidate[] => {
+export const toCutCandidates = (sceneRows: MetadataRow[], confirmThreshold: number, minGapS = 0.3): CutCandidate[] => {
   // Kept as an API compatibility parameter; it must not promote detector-only evidence.
   void confirmThreshold;
   const candidateRows = sceneRows

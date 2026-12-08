@@ -19,6 +19,8 @@ export const LABELS_DIR = 'labels';
 /** Prepare-time options the sheets, batches and dialogue depend on; a reuse run compares them. */
 export interface PrepareOptions {
   sceneThreshold: number;
+  /** Minimum spacing between accepted cut candidates; absent in pre-option job dirs. */
+  minCutGapS?: number;
   batchSize: number;
   detail: { startS: number; endS: number } | null;
   subsPath: string | null;

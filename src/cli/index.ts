@@ -916,7 +916,7 @@ const runAnalyze = async (options: CliOptions): Promise<number> => {
     const sceneThreshold = options.sceneThreshold;
 
     if (options.dryRun) {
-      const estimate = await estimateAnalysisCost({ videoPath, sceneThreshold }, deps);
+      const estimate = await estimateAnalysisCost({ videoPath, sceneThreshold, minCutGapS: options.minCutGapS }, deps);
       if (options.json) {
         writeJson({ success: true, dryRun: true, videoPath, ...estimate });
       } else {
@@ -949,6 +949,7 @@ const runAnalyze = async (options: CliOptions): Promise<number> => {
         provider: options.allowVisionApi ? resolveVisionProviderConfig() : null,
       },
       sceneThreshold,
+      minCutGapS: options.minCutGapS,
     };
     const result = await runCraftAnalysis(request, deps);
     if (options.json) {
@@ -1027,6 +1028,7 @@ const runAnalyzePrepare = async (options: CliOptions): Promise<number> => {
       ...(source.sourceUrl ? { sourceUrl: source.sourceUrl } : {}),
       outputDir,
       sceneThreshold: options.sceneThreshold,
+      minCutGapS: options.minCutGapS,
       batchSize: options.batchSize,
       detail: options.detail ?? null,
       subsPath: options.subs ?? null,

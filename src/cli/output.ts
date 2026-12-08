@@ -102,6 +102,7 @@ ${c.bold('Global options')}
   --dry-run             Probe + segment only; estimate shots/frames/API calls without labeling
                          For skill install, show destinations without writing.
   --scene-threshold N   ffmpeg scene-detect threshold 0..1 (default 0.3)
+  --min-cut-gap N       minimum spacing between detected cuts in seconds (0.05-2, default 0.3)
   --max-frames-per-shot N  Frames sampled per shot for vision labeling (default 3, max 10)
   --max-api-calls N     Vision API call budget for the run (default 400)
   --subs FILE           analyze prepare: caption file (VTT/SRT) supplying dialogue cues
