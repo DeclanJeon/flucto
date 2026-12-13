@@ -8,6 +8,7 @@ import { searchVkvideo } from '../search/vkvideo.js';
 import { searchYouTube } from '../search/youtube.js';
 import { searchReddit } from '../search/reddit.js';
 import { searchVimeo } from '../search/vimeo.js';
+import { searchInstagram } from '../search/instagram.js';
 import { searchSocialVideos } from '../search/socialSearch.js';
 import { searchX, xSearchFailureHint, type XProbeFn } from '../search/xSearch.js';
 import type { BinaryResolver } from './binaryResolver.js';
@@ -40,7 +41,16 @@ const providers: Record<VideoSearchPlatform, SearchProvider> = {
     xCookiesPath: deps.xCookiesPath,
     xApiToken: deps.xApiToken,
   }),
-  instagram: (query, limit) => searchSocialVideos('instagram', query, limit),
+  instagram: async (query, limit) => {
+    try {
+      return await searchInstagram(query, limit);
+    } catch (error: unknown) {
+      console.warn(`Instagram native ranked-reels search failed, falling back to public-index search: ${error instanceof Error ? error.message : String(error)}`);
+      return searchSocialVideos('instagram', query, limit, {
+        nativeError: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
   reddit: (query, limit, deps) => searchReddit(query, limit, { fetchImpl: deps.redditFetch }),
   bilibili: searchBilibili,
   dailymotion: searchDailymotion,

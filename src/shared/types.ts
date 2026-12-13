@@ -197,6 +197,8 @@ export interface VideoInfo {
   duration: number;
   uploader: string;
   view_count?: number;
+  /** Unix epoch seconds when the platform exposes/implies publication time. */
+  timestamp?: number;
   originalUrl?: string; // Store original URL with parameters
   aiDisclosures?: AiVideoDisclosure[];
   aiDisclosureMetadataAvailable?: boolean;

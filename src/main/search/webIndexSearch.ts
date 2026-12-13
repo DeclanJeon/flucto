@@ -44,6 +44,8 @@ export interface WebIndexDeps {
   runPage?: (url: string) => Promise<IndexPageRun>;
   /** Ground-truth check for a Threads post (search verification). */
   verifyThreadsPost?: (url: string) => Promise<{ isVideo: boolean; username?: string; text?: string }>;
+  /** Error from a native provider attempted before this public-index fallback. */
+  nativeError?: string;
 }
 
 export class WebIndexSearchError extends Error {
