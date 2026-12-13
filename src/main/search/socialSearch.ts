@@ -191,7 +191,11 @@ export async function searchSocialVideos(platform: SocialSearchPlatform, query: 
   } else if (trimmed) {
     nativeError = NATIVE_SEARCH_BOUNDARY[platform];
   }
-  if (deps.nativeError) nativeError = deps.nativeError;
+  if (deps.nativeError) {
+    nativeError = nativeError
+      ? `${deps.nativeError}; browser-native fallback: ${nativeError}`
+      : deps.nativeError;
+  }
 
   try {
     const result = await searchWebIndex(platform, trimmed, boundedLimit, deps);

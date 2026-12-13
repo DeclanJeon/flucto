@@ -10,6 +10,7 @@ import { searchReddit } from '../search/reddit.js';
 import { searchVimeo } from '../search/vimeo.js';
 import { searchInstagram } from '../search/instagram.js';
 import { searchSocialVideos } from '../search/socialSearch.js';
+import { searchThreadsNativeGraphql } from '../search/threads.js';
 import { searchX, xSearchFailureHint, type XProbeFn } from '../search/xSearch.js';
 import type { BinaryResolver } from './binaryResolver.js';
 import { WebIndexSearchError } from '../search/webIndexSearch.js';
@@ -57,7 +58,16 @@ const providers: Record<VideoSearchPlatform, SearchProvider> = {
   nicovideo: searchNicovideo,
   ok: searchOk,
   vkvideo: searchVkvideo,
-  threads: (query, limit) => searchSocialVideos('threads', query, limit),
+  threads: async (query, limit) => {
+    try {
+      return await searchThreadsNativeGraphql(query, limit);
+    } catch (error: unknown) {
+      console.warn(`Threads native GraphQL search failed, falling back to browser/index search: ${error instanceof Error ? error.message : String(error)}`);
+      return searchSocialVideos('threads', query, limit, {
+        nativeError: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
   tiktok: (query, limit) => searchSocialVideos('tiktok', query, limit),
   vimeo: (query, limit) => searchVimeo(query, limit),
 };
