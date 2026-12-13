@@ -125,11 +125,11 @@ const searchUrlFor = (query: string): string => `https://www.instagram.com/popul
 const buildVariables = (query: string, after: string | null) => ({
   keyword: query,
   media_count: PAGE_SIZE,
-  related_keywords_count: 0,
+  related_keywords_count: 10,
   include_reel_experience_fields: true,
-  include_description: false,
+  include_description: !after,
   include_trending_pills: false,
-  debug: false,
+  debug: null,
   after,
 });
 
@@ -151,7 +151,6 @@ export const searchInstagram = async (
   const wanted = Math.max(1, Math.min(50, Math.floor(limit) || 1));
   const csrfToken = randomToken(32);
   const lsdToken = randomToken(32);
-  const requestTag = randomToken(2);
   const videos = new Map<string, VideoInfo>();
   let after: string | null = null;
 
@@ -161,8 +160,10 @@ export const searchInstagram = async (
       __d: 'www',
       __user: '0',
       __a: '1',
-      __req: requestTag,
-      dpr: '2',
+      __comet_req: '7',
+      lsd: lsdToken,
+      jazoest: '2100',
+      fb_api_caller_class: 'RelayModern',
       fb_api_req_friendly_name: QUERY_NAME,
       variables: JSON.stringify(buildVariables(trimmed, cursor)),
       server_timestamps: 'true',
@@ -176,9 +177,15 @@ export const searchInstagram = async (
         'accept-language': 'en-US,en;q=0.9',
         'content-type': 'application/x-www-form-urlencoded',
         cookie: `csrftoken=${csrfToken}`,
+        origin: 'https://www.instagram.com',
+        referer: 'https://www.instagram.com/',
+        'sec-fetch-dest': 'empty',
+        'sec-fetch-mode': 'cors',
+        'sec-fetch-site': 'same-origin',
         'user-agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36',
         'x-asbd-id': ASBD_ID,
         'x-csrftoken': csrfToken,
+        'x-fb-friendly-name': QUERY_NAME,
         'x-fb-lsd': lsdToken,
         'x-ig-app-id': APP_ID,
       },
@@ -186,9 +193,10 @@ export const searchInstagram = async (
     });
     if (!response.ok) throw new Error(`Instagram logged-out popular search returned HTTP ${response.status}.`);
     const text = await response.text();
+    const jsonText = text.startsWith('for (;;);') ? text.slice('for (;;);'.length) : text;
     let payload: unknown;
     try {
-      payload = JSON.parse(text);
+      payload = JSON.parse(jsonText);
     } catch {
       throw new Error('Instagram logged-out popular search returned non-JSON content.');
     }

@@ -110,12 +110,33 @@ test('Instagram native search sends the logged-out persisted query contract', as
   const variables = JSON.parse(seen.body.get('variables'));
   assert.equal(variables.keyword, '제품 촬영');
   assert.equal(variables.media_count, 12);
+  assert.equal(variables.related_keywords_count, 10);
   assert.equal(variables.include_reel_experience_fields, true);
+  assert.equal(variables.include_description, true);
+  assert.equal(variables.debug, null);
+  assert.equal(seen.body.get('lsd'), 'x'.repeat(32));
+  assert.equal(seen.body.get('jazoest'), '2100');
+  assert.equal(seen.body.get('__comet_req'), '7');
+  assert.equal(seen.body.get('fb_api_caller_class'), 'RelayModern');
   const headers = new Headers(seen.init.headers);
   assert.equal(headers.get('x-ig-app-id'), '936619743392459');
   assert.equal(headers.get('x-asbd-id'), '129477');
   assert.equal(headers.get('x-csrftoken'), 'x'.repeat(32));
+  assert.equal(headers.get('x-fb-friendly-name'), 'PolarisLoggedOutPopularSearchPageQuery');
+  assert.equal(headers.get('origin'), 'https://www.instagram.com');
+  assert.equal(headers.get('referer'), 'https://www.instagram.com/');
+  assert.equal(headers.get('sec-fetch-site'), 'same-origin');
   assert.match(headers.get('cookie') ?? '', /csrftoken=x+/);
+});
+
+
+test('Instagram native search accepts the anti-XSSI prefix used by /api/graphql', async () => {
+  const body = `for (;;);${JSON.stringify(payload([reel('2384288897814875714', 'XSSI1')]))}`;
+  const result = await searchInstagram('coffee', 5, {
+    randomToken: token,
+    fetchImpl: async () => new Response(body, { status: 200, headers: { 'content-type': 'application/x-javascript' } }),
+  });
+  assert.deepEqual(result.videos.map(video => video.id), ['XSSI1']);
 });
 
 test('Instagram native search treats execution errors and non-json blocks as native failures', async () => {
