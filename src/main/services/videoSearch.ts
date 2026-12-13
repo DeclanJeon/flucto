@@ -11,6 +11,7 @@ import { searchVimeo } from '../search/vimeo.js';
 import { searchInstagram } from '../search/instagram.js';
 import { searchSocialVideos } from '../search/socialSearch.js';
 import { searchThreadsNativeGraphql } from '../search/threads.js';
+import { searchTikTok } from '../search/tiktok.js';
 import { searchX, xSearchFailureHint, type XProbeFn } from '../search/xSearch.js';
 import type { BinaryResolver } from './binaryResolver.js';
 import { WebIndexSearchError } from '../search/webIndexSearch.js';
@@ -68,7 +69,16 @@ const providers: Record<VideoSearchPlatform, SearchProvider> = {
       });
     }
   },
-  tiktok: (query, limit) => searchSocialVideos('tiktok', query, limit),
+  tiktok: async (query, limit) => {
+    try {
+      return await searchTikTok(query, limit);
+    } catch (error: unknown) {
+      console.warn(`TikTok signed web search failed, falling back to public-index search: ${error instanceof Error ? error.message : String(error)}`);
+      return searchSocialVideos('tiktok', query, limit, {
+        nativeError: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
   vimeo: (query, limit) => searchVimeo(query, limit),
 };
 
