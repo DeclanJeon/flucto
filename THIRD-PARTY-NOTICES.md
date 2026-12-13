@@ -25,3 +25,11 @@ The `tar` npm package is used to inspect/extract expected TAR members. It is lic
 ## Ajv and ajv-formats
 
 The JSON Schema validator uses [Ajv](https://github.com/ajv-validator/ajv) and [ajv-formats](https://github.com/ajv-validator/ajv-formats), both licensed under the MIT License. Their full license texts are included in their respective npm packages.
+
+## Social search provider references
+
+Flucto's native Instagram, Threads, and TikTok search providers are clean TypeScript reimplementations of public request contracts and algorithms documented by the following projects. No upstream source is vendored.
+
+- [omkarcloud/instagram-scraper](https://github.com/omkarcloud/instagram-scraper) (MIT): Instagram logged-out popular reels GraphQL search contract.
+- [omkarcloud/threads-scraper](https://github.com/omkarcloud/threads-scraper) (MIT): Threads logged-out search GraphQL contract and shortcode encoding.
+- [tamnd/tiktok-cli](https://github.com/tamnd/tiktok-cli) (Apache-2.0): `msToken` and `X-Bogus` signing algorithm used by `src/main/search/tiktokSign.ts`.

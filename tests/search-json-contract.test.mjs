@@ -17,3 +17,14 @@ test('no results and source failure are distinct',()=>{
  assert.equal(searchJson({videos:[],sources:[src('tiktok',0,'search unavailable')]}).status,'failed');
  assert.equal(searchJson({videos:[],sources:[src('instagram',0),src('tiktok',0,'search unavailable')]}).status,'partial');
 });
+
+test('native social results preserve numeric views and ISO publishedAt',()=>{
+ const native=(platform)=>({platform,count:1,method:'native',session:'anonymous'});
+ const vids=['instagram','tiktok','threads'].map((platform)=>({platform,originalUrl:`https://example.com/${platform}`,view_count:1234,timestamp:1775837312}));
+ const result=searchJson({videos:vids,sources:['instagram','tiktok','threads'].map(native)});
+ for(const v of result.videos) assert.deepEqual(v.metrics,{views:1234,publishedAt:'2026-04-10T16:08:32.000Z'});
+});
+test('native social results without values emit null metrics, failed native falls back to null',()=>{
+ const result=searchJson({videos:[{platform:'tiktok',originalUrl:'https://www.tiktok.com/x'}],sources:[{platform:'tiktok',count:1,method:'native'}]});
+ assert.deepEqual(result.videos[0].metrics,{views:null,publishedAt:null});
+});
