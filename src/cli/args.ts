@@ -438,7 +438,7 @@ const baseOptions = (
     platform: parseSearchScope(values.platform),
     cookies: stringOption(values.cookies),
     cookiesFromBrowser: stringOption(values['cookies-from-browser']),
-    xCookies: stringOption(values['x-cookies']),
+    xCookies: stringOption(values['x-cookies']) ?? (process.env.FLUCTO_X_COOKIES || undefined),
     xItems: parseXItems(values['x-items']),
     proxy: stringOption(values.proxy),
     impersonate: stringOption(values.impersonate),
