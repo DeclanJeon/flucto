@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.31.0](https://github.com/DeclanJeon/flucto/compare/v1.30.0...v1.31.0) (2026-12-15)
+
+### Features
+
+* **cli:** read X session cookie path from FLUCTO_X_COOKIES ([bde2a0b](https://github.com/DeclanJeon/flucto/commit/bde2a0bf32b529447062f1446ce50ef905f16cf8))
+* **search:** add anonymous Instagram reels search ([580e8ba](https://github.com/DeclanJeon/flucto/commit/580e8ba0aa5540cd1010d25612ef2c0157ff64dc))
+* **search:** add anonymous Threads graph search ([b6979b9](https://github.com/DeclanJeon/flucto/commit/b6979b9e5d130aea8fd665d087773d1c231ea8df))
+* **search:** add signed anonymous TikTok search ([55b8b62](https://github.com/DeclanJeon/flucto/commit/55b8b624f5da063f4cd5bf6c82c027d97906811b))
+* **search:** expose native social search metrics ([86928b9](https://github.com/DeclanJeon/flucto/commit/86928b97a1c4d8fc49a25616b4dfeaf6c4620032))
+
+### Bug Fixes
+
+* **search:** keep Threads likes out of view metrics ([5ea1503](https://github.com/DeclanJeon/flucto/commit/5ea15032ee6fc33c955fdb202f327e18db5a5d2a))
+* **search:** match Instagram logged-out graphql contract ([b07646a](https://github.com/DeclanJeon/flucto/commit/b07646a53cf9b37527587ecbf36ef2cb41c79f83))
+
 ## [1.30.0](https://github.com/DeclanJeon/flucto/compare/v1.29.0...v1.30.0) (2026-12-08)
 
 ### Features
