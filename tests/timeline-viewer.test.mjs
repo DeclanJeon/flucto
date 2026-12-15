@@ -47,8 +47,9 @@ test('createMediaTokenRegistry rejects tampered, foreign and extended token urls
   const registry = createMediaTokenRegistry();
   const url = registry.issue('/videos/input.mp4');
   const token = url.slice(url.lastIndexOf('/') + 1);
+  const tamperedToken = `${token.slice(0, -1)}${token.endsWith('0') ? '1' : '0'}`;
   assert.equal(registry.resolve(`flucto-media://video/${token.toUpperCase()}`), null, 'token comparison must be case-sensitive');
-  assert.equal(registry.resolve(`flucto-media://video/${token.slice(0, -1)}0`), null);
+  assert.equal(registry.resolve(`flucto-media://video/${tamperedToken}`), null);
   assert.equal(registry.resolve(`flucto-media://file/${token}`), null, 'only the video host is served');
   assert.equal(registry.resolve(`flucto-media://video/${token}/../../etc/passwd`), null);
   assert.equal(registry.resolve(`flucto-media://video/${token}/extra`), null);
