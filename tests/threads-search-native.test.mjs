@@ -73,7 +73,7 @@ test('Threads GraphQL search extracts video posts and filters image/text-only me
   assert.equal(result.videos[0].uploader, '@user_vid1');
   assert.equal(result.videos[0].thumbnail, 'https://cdn.example/VID1.jpg');
   assert.equal(result.videos[0].duration, 0);
-  assert.equal(result.videos[0].view_count, 321);
+  assert.equal(result.videos[0].view_count, undefined);
   assert.equal(result.videos[0].timestamp, 1789986243);
 });
 

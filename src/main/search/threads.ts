@@ -138,7 +138,7 @@ const toVideoInfo = (postValue: unknown): VideoInfo | null => {
     thumbnail: bestImage(post),
     duration: 0,
     uploader: `@${username}`,
-    view_count: asNumber(post.view_count) ?? asNumber(post.play_count) ?? asNumber(post.like_count),
+    view_count: asNumber(post.view_count) ?? asNumber(post.play_count),
     timestamp: asNumber(post.taken_at),
     originalUrl: `${SITE}/@${username}/post/${code}`,
   };
